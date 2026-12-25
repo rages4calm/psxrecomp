@@ -986,7 +986,8 @@ scale
 720p is 3x, 1080p is 5x (1200 lines, area-resolved to 1080), 1440p 6x, 4K 9x,
 5K 12x and 8K 18x. A 480-line interlaced screen renders at twice the target
 and is resolved down. **Match display** takes the monitor's pixel height,
-measured from the game window's display when it opens. The backend clamps S
+measured from the game window's display when it opens. The shorter side counts
+as the height, so a phone gives the same number upright and sideways. The backend clamps S
 to what it can allocate (below); `video_info` over TCP reports both numbers.
 PGXP Precision's sub-pixel geometry needs S >= 2 (720p and up at 240 lines) to
 be visible: at native resolution the corrected positions round back to the

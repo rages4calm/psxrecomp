@@ -1533,6 +1533,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_link_libraries(mouse_binding_suppression_test PRIVATE ${PSX_SDL_LIBRARIES})
     add_test(NAME mouse_binding_suppression_test COMMAND mouse_binding_suppression_test)
 
+    # "Match display" on a display that stands upright.
+    add_executable(display_pixel_height_test tests/test_display_pixel_height.c)
+    target_include_directories(display_pixel_height_test PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(display_pixel_height_test PRIVATE
+        SDL_MAIN_HANDLED $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(display_pixel_height_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME display_pixel_height_test COMMAND display_pixel_height_test)
+
     # Generic external replacement-pack core. The renderer integration is a
     # separate consumer; this target pins pack discovery, deterministic keying,
     # VRAM residency, portable tracking state, and bounded asynchronous decode.
