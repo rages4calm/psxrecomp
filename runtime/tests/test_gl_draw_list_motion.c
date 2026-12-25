@@ -221,6 +221,7 @@ static uint8_t *post_input(GLuint fbo, GLuint rb, int w, int h, int x, int y, in
         pfx_depth_map(0, r, 0, W * s_res, H * s_res);
         p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_depth_fbo);
 #if defined(PSX_GL_ES)
+        es_fb_use(1);
         es_ReadPixels(0, 0, W * s_res, H * s_res, GL_RGBA, GL_FLOAT, p);   /* glReadPixels: bytes only */
 #else
         glReadPixels(0, 0, W * s_res, H * s_res, GL_RGBA, GL_FLOAT, p);

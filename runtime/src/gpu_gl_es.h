@@ -7,7 +7,9 @@
  *   - every entry point is loaded at run time (no GL library is linked);
  *   - BGRA uploads and readbacks, RGB and 16-bit integer readbacks, and
  *     copies out of a window without alpha, none of which ES guarantees;
- *   - "#version 330" shaders become "#version 300 es" ones (ES_SHADER_PREFIX).
+ *   - "#version 330" shaders become "#version 300 es" ones (ES_SHADER_PREFIX);
+ *   - a framebuffer is bound when something uses it, and the drawing is pushed
+ *     out where a phone driver is known to need it.
  *
  * Dual-source blending and noperspective are in desktop GL 3.3, but in ES only
  * as extensions. Many phones lack them, and Qualcomm's compiler offers
@@ -64,6 +66,14 @@
     X(void, DeleteFramebuffers, (GLsizei, const GLuint *)) \
     X(void, FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) \
     X(void, GenFramebuffers, (GLsizei, GLuint *)) \
+    X(GLenum, CheckFramebufferStatus, (GLenum)) \
+    X(void, FramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint)) \
+    X(void, RenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei)) \
+    X(void, DeleteRenderbuffers, (GLsizei, const GLuint *)) \
+    X(void *, FenceSync, (GLenum, GLbitfield)) \
+    X(GLenum, ClientWaitSync, (void *, GLbitfield, uint64_t)) \
+    X(void, WaitSync, (void *, GLbitfield, uint64_t)) \
+    X(void, DeleteSync, (void *)) \
     X(void, GetBufferParameteriv, (GLenum, GLenum, GLint *)) \
     X(void *, MapBufferRange, (GLenum, ptrdiff_t, ptrdiff_t, GLbitfield))
 
@@ -74,6 +84,149 @@ ES_ENTRY_POINTS(ES_DECLARE)
 static int s_es_float_target, s_es_srgb_control, s_es_read_u16;
 
 static int es_has_float_target(void) { return s_es_float_target; }
+
+#define ES_FB       0x8D40
+#define ES_READ_FB  0x8CA8
+#define ES_DRAW_FB  0x8CA9
+#define ES_COLOR0   0x8CE0
+
+/* A tile-based GPU writes its tiles to memory when another framebuffer is
+ * bound, and some do so at the bind itself. The renderer binds the window after
+ * every batch; the driver only hears of a binding that something uses. */
+static GLuint s_es_want[2], s_es_bound[2];   /* draw, read */
+static void es_fb_use(int read) {
+    if (s_es_bound[read] == s_es_want[read]) return;
+    es_BindFramebuffer(read ? ES_READ_FB : ES_DRAW_FB, s_es_want[read]);
+    s_es_bound[read] = s_es_want[read];
+}
+static void APIENTRY es_bind_framebuffer(GLenum target, GLuint fbo) {
+    if (target != ES_READ_FB) s_es_want[0] = fbo;
+    if (target != ES_DRAW_FB) s_es_want[1] = fbo;
+}
+/* Around code that makes its own GL calls (the title's menu), and before a
+ * swap: the driver's bindings are the renderer's, and the other way round. */
+static void es_fb_out(void) { es_fb_use(0); es_fb_use(1); }
+static void es_fb_in(void) {
+    GLint draw = 0, read = 0;
+    es_GetIntegerv(0x8CA6 /* DRAW_FRAMEBUFFER_BINDING */, &draw);
+    es_GetIntegerv(0x8CAA /* READ_FRAMEBUFFER_BINDING */, &read);
+    s_es_want[0] = s_es_bound[0] = (GLuint)draw;
+    s_es_want[1] = s_es_bound[1] = (GLuint)read;
+}
+static void es_get_integerv(GLenum name, GLint *out) {
+    if (name == 0x8CA6) *out = (GLint)s_es_want[0];
+    else if (name == 0x8CAA) *out = (GLint)s_es_want[1];
+    else es_GetIntegerv(name, out);
+}
+
+/* Send the drawing off now. glFlush alone may be put off (ANGLE's
+ * forcefullyFlush). Adreno drivers need it before a surface that was drawn to
+ * is deleted or gets new storage, PowerVR ones before such a surface is read
+ * back (ANGLE b46274b25c08, 5f8a2dd957fe). */
+static void es_push(void) {
+    void *sync = es_FenceSync(0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0);
+    if (!sync) { es_Flush(); return; }
+    es_ClientWaitSync(sync, 0x0001 /* SYNC_FLUSH_COMMANDS_BIT */, 0);
+    es_DeleteSync(sync);
+}
+
+/* PowerVR drivers may start a pass before the one whose picture it samples has
+ * ended (PPSSPP bdf3f3683373). Elsewhere the wait would only cut a pass in two. */
+static int s_es_powervr;
+static void es_wait_for_passes(void) {
+    void *sync = s_es_powervr ? es_FenceSync(0x9117, 0) : NULL;
+    if (!sync) return;
+    es_Flush();
+    es_WaitSync(sync, 0, ~(uint64_t)0 /* TIMEOUT_IGNORED */);
+    es_DeleteSync(sync);
+}
+
+/* The textures that are or were drawn to. A full list counts every one. */
+static GLuint s_es_drawn[64];
+static int s_es_drawn_n;
+static int es_was_drawn(GLuint tex) {
+    for (int i = 0; i < s_es_drawn_n; ++i) if (s_es_drawn[i] == tex) return 1;
+    return s_es_drawn_n == (int)(sizeof s_es_drawn / sizeof *s_es_drawn);
+}
+static void APIENTRY es_framebuffer_texture(GLenum target, GLenum at, GLenum kind, GLuint tex, GLint level) {
+    if (tex && !es_was_drawn(tex)) s_es_drawn[s_es_drawn_n++] = tex;
+    es_fb_use(target == ES_READ_FB);
+    es_FramebufferTexture2D(target, at, kind, tex, level);
+}
+static void APIENTRY es_framebuffer_renderbuffer(GLenum target, GLenum at, GLenum kind, GLuint buffer) {
+    es_fb_use(target == ES_READ_FB);
+    es_FramebufferRenderbuffer(target, at, kind, buffer);
+}
+static GLenum APIENTRY es_check_framebuffer(GLenum target) {
+    es_fb_use(target == ES_READ_FB);
+    return es_CheckFramebufferStatus(target);
+}
+static void APIENTRY es_renderbuffer_storage(GLenum target, GLenum format, GLsizei w, GLsizei h) {
+    es_push();
+    es_RenderbufferStorage(target, format, w, h);
+}
+static void APIENTRY es_delete_renderbuffers(GLsizei n, const GLuint *buffers) {
+    es_push();
+    es_fb_out();
+    es_DeleteRenderbuffers(n, buffers);
+}
+/* PowerVR drivers keep the framebuffer that was bound before the current one,
+ * also when it is deleted (ANGLE 4ec9d79e3b15): make that one a lasting one. */
+static GLuint s_es_spare_fbo;
+static void APIENTRY es_delete_framebuffers(GLsizei n, const GLuint *fbos) {
+    es_push();
+    if (!s_es_spare_fbo) es_GenFramebuffers(1, &s_es_spare_fbo);
+    es_BindFramebuffer(ES_FB, s_es_spare_fbo);
+    es_BindFramebuffer(ES_FB, 0);
+    s_es_bound[0] = s_es_bound[1] = 0;
+    for (GLsizei i = 0; i < n; ++i)
+        for (int k = 0; k < 2; ++k) if (s_es_want[k] == fbos[i]) s_es_want[k] = 0;
+    es_DeleteFramebuffers(n, fbos);
+}
+static void APIENTRY es_blit_framebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0,
+                                         GLint dx1, GLint dy1, GLbitfield mask, GLenum filter) {
+    es_fb_out();
+    es_BlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter);
+}
+static void es_clear(GLbitfield mask) { es_fb_use(0); es_Clear(mask); }
+static void es_draw_arrays(GLenum mode, GLint first, GLsizei count) { es_fb_use(0); es_DrawArrays(mode, first, count); }
+static void es_read_buffer(GLenum from) { es_fb_use(1); es_ReadBuffer(from); }
+
+/* Lasting framebuffers for textures that a picture is copied into or read out
+ * of, which happens at every present. */
+static struct { GLuint tex, fbo; } s_es_copy[4];
+static int s_es_copy_next;
+static GLuint es_fbo_of(GLuint tex) {
+    const int n = (int)(sizeof s_es_copy / sizeof *s_es_copy);
+    const GLuint draw = s_es_want[0];
+    int i = 0;
+    while (i < n && !(s_es_copy[i].fbo && s_es_copy[i].tex == tex)) ++i;
+    if (i < n) return s_es_copy[i].fbo;
+    i = s_es_copy_next;
+    s_es_copy_next = (i + 1) % n;
+    if (!s_es_copy[i].fbo) es_GenFramebuffers(1, &s_es_copy[i].fbo);
+    s_es_copy[i].tex = tex;
+    s_es_want[0] = s_es_copy[i].fbo;
+    es_framebuffer_texture(ES_DRAW_FB, ES_COLOR0, GL_TEXTURE_2D, tex, 0);
+    s_es_want[0] = draw;
+    return s_es_copy[i].fbo;
+}
+static void es_delete_textures(GLsizei n, const GLuint *tex) {
+    int drawn = 0;
+    for (GLsizei i = 0; i < n; ++i) {
+        if (!tex[i]) continue;
+        drawn |= es_was_drawn(tex[i]);
+        for (int k = 0; k < (int)(sizeof s_es_copy / sizeof *s_es_copy); ++k)
+            if (s_es_copy[k].fbo && s_es_copy[k].tex == tex[i]) {
+                es_delete_framebuffers(1, &s_es_copy[k].fbo);
+                s_es_copy[k].fbo = s_es_copy[k].tex = 0;
+            }
+        for (int k = 0; k < s_es_drawn_n; ++k)
+            if (s_es_drawn[k] == tex[i]) { s_es_drawn[k] = s_es_drawn[--s_es_drawn_n]; break; }
+    }
+    if (drawn) { es_push(); es_fb_out(); }
+    es_DeleteTextures(n, tex);
+}
 
 /* Load everything for the context that is current. NULL, or why it is not a
  * usable ES 3.0. */
@@ -93,6 +246,15 @@ static const char *es_load(void) {
                         SDL_GL_ExtensionSupported("GL_EXT_color_buffer_float") ? 1 : 0;
     s_es_srgb_control = SDL_GL_ExtensionSupported("GL_EXT_sRGB_write_control") ? 1 : 0;
     s_es_read_u16 = -1;
+    memset(s_es_want, 0, sizeof s_es_want);
+    memset(s_es_bound, 0, sizeof s_es_bound);
+    memset(s_es_copy, 0, sizeof s_es_copy);
+    s_es_copy_next = s_es_drawn_n = 0;
+    s_es_spare_fbo = 0;
+    {
+        const char *vendor = (const char *)es_GetString(GL_VENDOR);
+        s_es_powervr = vendor && strstr(vendor, "Imagination") != NULL;
+    }
     {   /* Test the path of plainer devices on one that has these. */
         const char *e = getenv("PSX_GL_ES_PLAIN");
         if (e && *e && *e != '0') s_es_float_target = s_es_read_u16 = 0;
@@ -101,9 +263,6 @@ static const char *es_load(void) {
 }
 
 #define ES_FRAMEBUFFER_SRGB 0x8DB9
-#define ES_READ_FB          0x8CA8
-#define ES_DRAW_FB          0x8CA9
-#define ES_COLOR0           0x8CE0
 
 /* ES writes linear unless the extension adds the switch. */
 static inline void es_enable(GLenum cap) {
@@ -127,6 +286,11 @@ static void es_tex_image(GLenum target, GLint level, GLint internal, GLsizei w, 
     if (level == 0) es_swizzle(target, format == GL_BGRA);
     if (format == GL_BGRA) format = GL_RGBA;
     if (internal == GL_RGB8 && format == GL_RGBA) internal = GL_RGBA8;
+    {
+        GLint tex = 0;
+        es_GetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        if (es_was_drawn((GLuint)tex)) es_push();
+    }
     es_TexImage2D(target, level, internal, w, h, border, format, type, px);
 }
 static void es_tex_sub_image(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
@@ -162,6 +326,8 @@ static uint8_t *es_pack_row(const EsPack *p, void *out, GLsizei w, size_t bpp, G
  * the driver. The other layouts the renderer asks for are made here. */
 static void es_read_pixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void *out) {
     const int u16 = format == 0x8D94 /* RED_INTEGER */ && type == GL_UNSIGNED_SHORT;
+    if (s_es_want[1]) es_push();
+    es_fb_use(1);
     if (w <= 0 || h <= 0 || (format == GL_RGBA && type == GL_UNSIGNED_BYTE)) {
         es_ReadPixels(x, y, w, h, format, type, out);
         return;
@@ -208,35 +374,24 @@ static void es_read_pixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format
     }
 }
 
-/* Attach a texture to a framebuffer for one operation. */
-static GLuint es_attach(GLenum target, GLuint tex) {
-    GLuint fbo = 0;
-    es_GenFramebuffers(1, &fbo);
-    es_BindFramebuffer(target, fbo);
-    es_FramebufferTexture2D(target, ES_COLOR0, GL_TEXTURE_2D, tex, 0);
-    return fbo;
-}
-
 /* A copy from a window without alpha into an RGBA texture is an error in ES;
  * a blit is not. Copies out of the renderer's own surfaces are plain copies. */
 static void es_copy_tex_sub_image(GLenum target, GLint level, GLint dx, GLint dy, GLint x, GLint y,
                                   GLsizei w, GLsizei h) {
-    GLint from = 0, draw = 0, tex = 0;
+    const GLuint draw = s_es_want[0];
+    GLint tex = 0;
     GLboolean scissor;
-    GLuint fbo;
-    es_GetIntegerv(0x8CAA /* READ_FRAMEBUFFER_BINDING */, &from);
-    if (from != 0) {
+    if (s_es_want[1] != 0) {
+        es_fb_use(1);
         es_CopyTexSubImage2D(target, level, dx, dy, x, y, w, h);
         return;
     }
-    es_GetIntegerv(0x8CA6 /* DRAW_FRAMEBUFFER_BINDING */, &draw);
     es_GetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
     scissor = es_IsEnabled(GL_SCISSOR_TEST);
     if (scissor) es_Disable(GL_SCISSOR_TEST);
-    fbo = es_attach(ES_DRAW_FB, (GLuint)tex);
-    es_BlitFramebuffer(x, y, x + w, y + h, dx, dy, dx + w, dy + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    es_BindFramebuffer(ES_DRAW_FB, (GLuint)draw);
-    es_DeleteFramebuffers(1, &fbo);
+    s_es_want[0] = es_fbo_of((GLuint)tex);
+    es_blit_framebuffer(x, y, x + w, y + h, dx, dy, dx + w, dy + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    s_es_want[0] = draw;
     if (scissor) es_Enable(GL_SCISSOR_TEST);
 }
 static void es_copy_tex_image(GLenum target, GLint level, GLenum internal, GLint x, GLint y,
@@ -247,14 +402,12 @@ static void es_copy_tex_image(GLenum target, GLint level, GLenum internal, GLint
 
 /* Level 0 of the bound 2D texture, w x h (ES 3.0 cannot say its size). */
 static void es_get_tex_image(GLint w, GLint h, GLenum format, GLenum type, void *out) {
-    GLint read = 0, tex = 0;
-    GLuint fbo;
-    es_GetIntegerv(0x8CAA, &read);
+    const GLuint read = s_es_want[1];
+    GLint tex = 0;
     es_GetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
-    fbo = es_attach(ES_READ_FB, (GLuint)tex);
+    s_es_want[1] = es_fbo_of((GLuint)tex);
     es_read_pixels(0, 0, w, h, format, type, out);
-    es_BindFramebuffer(ES_READ_FB, (GLuint)read);
-    es_DeleteFramebuffers(1, &fbo);
+    s_es_want[1] = read;
 }
 
 /* The whole buffer, for reading: the one use the renderer has. */
@@ -274,18 +427,18 @@ static void *APIENTRY es_map_buffer(GLenum target, GLenum access) {
 
 /* From here on the renderer's desktop spellings mean the ES ones. */
 #define glBindTexture            es_BindTexture
-#define glClear                  es_Clear
+#define glClear                  es_clear
 #define glClearColor             es_ClearColor
 #define glClearDepth(d)          es_ClearDepthf((GLfloat)(d))
 #define glClearStencil           es_ClearStencil
 #define glColorMask              es_ColorMask
 #define glCopyTexImage2D         es_copy_tex_image
 #define glCopyTexSubImage2D      es_copy_tex_sub_image
-#define glDeleteTextures         es_DeleteTextures
+#define glDeleteTextures         es_delete_textures
 #define glDepthFunc              es_DepthFunc
 #define glDepthMask              es_DepthMask
 #define glDisable                es_disable
-#define glDrawArrays             es_DrawArrays
+#define glDrawArrays             es_draw_arrays
 #define glEnable                 es_enable
 #define glFinish                 es_Finish
 #define glFlush                  es_Flush
@@ -293,7 +446,7 @@ static void *APIENTRY es_map_buffer(GLenum target, GLenum access) {
 #define glGetBooleanv            es_GetBooleanv
 #define glGetError               es_GetError
 #define glGetFloatv              es_GetFloatv
-#define glGetIntegerv            es_GetIntegerv
+#define glGetIntegerv            es_get_integerv
 #define glGetString              es_GetString
 /* Not in ES 3.0: a use must not reach a desktop library's. */
 #define glGetTexImage            es_get_tex_image_needs_a_size
@@ -301,7 +454,7 @@ static void *APIENTRY es_map_buffer(GLenum target, GLenum access) {
 #define glGetTexParameteriv      es_GetTexParameteriv
 #define glIsEnabled              es_is_enabled
 #define glPixelStorei            es_PixelStorei
-#define glReadBuffer             es_ReadBuffer
+#define glReadBuffer             es_read_buffer
 #define glReadPixels             es_read_pixels
 #define glScissor                es_Scissor
 #define glStencilFunc            es_StencilFunc

@@ -496,6 +496,14 @@ static int load_modern_gl(void) {
     p_glGetQueryObjectui64v = NULL;
     p_glQueryCounter        = NULL;
     p_glMapBuffer           = es_map_buffer;
+    p_glBindFramebuffer         = es_bind_framebuffer;
+    p_glDeleteFramebuffers      = es_delete_framebuffers;
+    p_glFramebufferTexture2D    = es_framebuffer_texture;
+    p_glFramebufferRenderbuffer = es_framebuffer_renderbuffer;
+    p_glCheckFramebufferStatus  = es_check_framebuffer;
+    p_glBlitFramebuffer         = es_blit_framebuffer;
+    p_glRenderbufferStorage     = es_renderbuffer_storage;
+    p_glDeleteRenderbuffers     = es_delete_renderbuffers;
 #endif
     /* Optional: the present thread needs sync objects (GL 3.2). */
     p_glFenceSync           = (void *)SDL_GL_GetProcAddress("glFenceSync");
@@ -3638,6 +3646,9 @@ static void pack_flush(void) {
     p_glUniform1i(s_uPackHr, 0);
     p_glUniform1i(s_uPackScale, s_hr_scale);
     p_glBindVertexArray(s_empty_vao);
+#if defined(PSX_GL_ES)
+    es_wait_for_passes();
+#endif
     glDrawArrays(GL_TRIANGLES, 0, 3);
     p_glBindVertexArray(0);
     p_glUseProgram(0);
@@ -7894,12 +7905,12 @@ static void glb_wide_clear(int base_x, int y, int h, uint16_t color) {
     hiw_flush_queue();   /* queued wide mirrors land before the clear */
     GLuint fbo = wide_fbo_for(base_x);
     if (!fbo) { s_cw_wide_ms += cw_ms() - t0; return; }
-    gl_perf_mirror_begin();
     int H = VRAM_H * s_out_scale;
     int y0 = y * s_out_scale, y1 = (y + h) * s_out_scale;
     if (y0 < 0) y0 = 0;
     if (y1 > H) y1 = H;
     if (y1 <= y0) return;
+    gl_perf_mirror_begin();
     float r, g, b;
     c5_to_float(color, &r, &g, &b);
     float a = (color >> 15) & 1 ? 1.0f : 0.0f;
@@ -10157,6 +10168,9 @@ static _Atomic int s_swap_failed;
 
 static void gl_window_swap(void) {
     const Uint64 swap_t0 = SDL_GetPerformanceCounter();
+#if defined(PSX_GL_ES)
+    es_fb_out();
+#endif
 #if defined(PSX_SDL3)
     const int shown = SDL_GL_SwapWindow(s_win) ? 1 : 0;
     if (!shown) {
@@ -10276,6 +10290,11 @@ static void pt_cb_dispose(void *user, void *token) {
 /* Composing context current; 1 when the present thread runs. */
 static int pt_begin(void) {
     if (!s_pt_want || s_pt_on || !s_win || !s_ctx) return 0;
+#if defined(PSX_GL_ES)
+    /* gpu_gl_es.h keeps the framebuffer bindings of one context. */
+    fprintf(stdout, "psxrecomp: present thread: not with OpenGL ES; swaps stay on the render thread\n");
+    return 0;
+#endif
     if (!p_glFenceSync || !p_glWaitSync || !p_glDeleteSync) {
         fprintf(stdout, "psxrecomp: present thread: no sync objects; swaps stay on the render thread\n");
         return 0;
@@ -10288,12 +10307,7 @@ static int pt_begin(void) {
         PFN_gfap gfap = (PFN_gfap)SDL_GL_GetProcAddress("glGetFramebufferAttachmentParameteriv");
         p_glBindFramebuffer_raw(PSXGL_FRAMEBUFFER, 0);
         gl_errors_clear();
-#if defined(PSX_GL_ES)
-        const GLenum window_color = GL_BACK;
-#else
-        const GLenum window_color = GL_BACK_LEFT;
-#endif
-        if (gfap) gfap(PSXGL_FRAMEBUFFER, window_color, 0x8215 /* ALPHA_SIZE */, &a);
+        if (gfap) gfap(PSXGL_FRAMEBUFFER, GL_BACK_LEFT, 0x8215 /* ALPHA_SIZE */, &a);
         if (glGetError() != GL_NO_ERROR) a = 8;
         s_pt_format = a > 0 ? GL_RGBA8 : GL_RGB8;
     }
@@ -10439,6 +10453,18 @@ int gl_renderer_present_thread_json(char *out, size_t cap) {
 static void gl_swap_now(int generated);
 
 
+/* The title's HUD layer and in-game overlay make GL calls of their own. */
+static void gl_host_draw(int ww, int wh, int overlay) {
+#if defined(PSX_GL_ES)
+    es_fb_out();
+#endif
+    psx_host_hud_draw(ww, wh);
+    if (overlay) psx_host_overlay_draw(ww, wh);
+#if defined(PSX_GL_ES)
+    es_fb_in();
+#endif
+}
+
 static void gl_swap_with_osd(void) {
     PSTAGE(3);
     openxr_present_native(); /* Copy guest content before host-only overlays. */
@@ -10493,8 +10519,7 @@ static void gl_swap_with_osd(void) {
             /* The title's HUD layer, then the in-game overlay provider
              * (host_overlay.h P2) over everything; each a no-op unless one
              * registered. */
-            psx_host_hud_draw(ww, wh);
-            if (!cap_on) psx_host_overlay_draw(ww, wh);
+            gl_host_draw(ww, wh, !cap_on);
         }
     }
     PSTAGE(5);

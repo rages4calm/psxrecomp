@@ -2,7 +2,8 @@
  * with drivers made poorer than the real one: every shader that asks for an
  * extension refused, a call missing, a shader refused in every form, or a
  * surface too big for the memory. It needs nothing beyond ES 3.0, or it fails
- * and gl_renderer_failure() says why.
+ * and gl_renderer_failure() says why. Then what the driver hears of framebuffer
+ * bindings, and the pushes that phone drivers need.
  * Original source-owned scene; no retail payload. */
 #define PSX_GL_ES 1
 #include "psx_sdl.h"
@@ -69,6 +70,53 @@ static void APIENTRY fake_parameter_f(GLenum t, GLenum what, GLfloat v) {
     if (driver.no_aniso && what == 0x84FE /* TEXTURE_MAX_ANISOTROPY */) bad_enum = 1;
     else real_parameter_f(t, what, v);
 }
+/* The driver's own bindings against the renderer's at each use, and how often
+ * they change. */
+static struct {
+    int binds, passes, uses, wrong, pushes, unsent, late, waits;
+    GLuint draw, read, before;
+} fb;
+static GLuint wanted(int read);
+static void (APIENTRY *real_bind)(GLenum, GLuint);
+static void (APIENTRY *real_draw)(GLenum, GLint, GLsizei);
+static void (APIENTRY *real_blit)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+static void (APIENTRY *real_read)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
+static void (APIENTRY *real_delete_fbo)(GLsizei, const GLuint *);
+static void (APIENTRY *real_delete_rb)(GLsizei, const GLuint *);
+static GLenum (APIENTRY *real_client_wait)(void *, GLbitfield, uint64_t);
+static void (APIENTRY *real_wait)(void *, GLbitfield, uint64_t);
+static void used(int read) {
+    fb.uses++;
+    if ((read ? fb.read : fb.draw) != wanted(read)) fb.wrong++;
+}
+static void APIENTRY fake_bind(GLenum t, GLuint f) {
+    fb.binds++;
+    if (t != 0x8CA8 /* READ */) { fb.before = fb.draw; fb.passes += f != fb.draw; fb.draw = f; }
+    if (t != 0x8CA9 /* DRAW */) fb.read = f;
+    real_bind(t, f);
+}
+static void APIENTRY fake_draw(GLenum m, GLint a, GLsizei n) { used(0); fb.unsent = 1; real_draw(m, a, n); }
+static void APIENTRY fake_blit(GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g, GLint h, GLbitfield m, GLenum l) {
+    used(0); used(1); fb.unsent = 1;
+    real_blit(a, b, c, d, e, f, g, h, m, l);
+}
+static void APIENTRY fake_read(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, void *p) {
+    used(1);
+    fb.late += fb.read && fb.unsent;
+    real_read(x, y, w, h, f, t, p);
+}
+static void APIENTRY fake_delete_fbo(GLsizei n, const GLuint *f) {
+    fb.late += fb.unsent;
+    for (GLsizei i = 0; i < n; i++) fb.wrong += f[i] && (f[i] == fb.draw || f[i] == fb.read || f[i] == fb.before);
+    real_delete_fbo(n, f);
+}
+static void APIENTRY fake_delete_rb(GLsizei n, const GLuint *r) { fb.late += fb.unsent; real_delete_rb(n, r); }
+static GLenum APIENTRY fake_client_wait(void *s, GLbitfield flags, uint64_t ns) {
+    if (flags & 1) { fb.pushes++; fb.unsent = 0; }
+    return real_client_wait(s, flags, ns);
+}
+static void APIENTRY fake_wait(void *s, GLbitfield flags, uint64_t ns) { fb.waits++; real_wait(s, flags, ns); }
+
 static int driver_has(const char *extension) {
     return !(driver.no_aniso && strstr(extension, "anisotropic")) && SDL_GL_ExtensionSupported(extension);
 }
@@ -85,6 +133,14 @@ static void *driver_proc(const char *name) {
     if (!strcmp(name, "glGetError")) { real_error = p; return fake_error; }
     if (!strcmp(name, "glCheckFramebufferStatus")) { real_status = p; return fake_status; }
     if (!strcmp(name, "glTexParameterf")) { real_parameter_f = p; return fake_parameter_f; }
+    if (!strcmp(name, "glBindFramebuffer")) { real_bind = p; return fake_bind; }
+    if (!strcmp(name, "glDrawArrays")) { real_draw = p; return fake_draw; }
+    if (!strcmp(name, "glBlitFramebuffer")) { real_blit = p; return fake_blit; }
+    if (!strcmp(name, "glReadPixels")) { real_read = p; return fake_read; }
+    if (!strcmp(name, "glDeleteFramebuffers")) { real_delete_fbo = p; return fake_delete_fbo; }
+    if (!strcmp(name, "glDeleteRenderbuffers")) { real_delete_rb = p; return fake_delete_rb; }
+    if (!strcmp(name, "glClientWaitSync")) { real_client_wait = p; return fake_client_wait; }
+    if (!strcmp(name, "glWaitSync")) { real_wait = p; return fake_wait; }
     return p;
 }
 #undef SDL_GL_GetProcAddress
@@ -96,6 +152,7 @@ static void *driver_proc(const char *name) {
 #include "test_gl_dithering.c"
 
 static SDL_Window *win;
+static GLuint wanted(int read) { return s_es_want[read]; }
 
 /* Opaque and semi-transparent texels of modes 0, 1 and 3 in one batch: the
  * draw that uses a second colour on the desktop. */
@@ -160,6 +217,64 @@ static void uploads_once(const char *what) {
     gl_renderer_shutdown();
 }
 
+/* A tile-based GPU ends a pass at each new binding. Batches that follow one
+ * another stay in one pass, the driver is never behind at a use, and the
+ * pictures copied out of the window need no new framebuffer. */
+static void bindings(void) {
+    const uint16_t tp = (uint16_t)(8 | (2 << 7));
+    static uint8_t window[320 * 240 * 4];
+    memset(&fb, 0, sizeof fb);
+    check(gl_renderer_init_context(win) == 1, "start");
+    const uint64_t first = mixed();
+    gr_set_draw_area(0, 0, 319, 239);
+    gr_fill_rect(0, 0, 320, 240, 0);
+    fb.binds = fb.passes = fb.uses = 0;
+    for (int i = 0; i < 40; i++) {
+        gr_set_semi_transparency(i & 1, i & 3);      /* each one a batch of its own */
+        gr_draw_textured_triangle(i, 20, 0, 0, 60 + i, 20, 60, 0, i, 80, 0, 60, 0, 0, tp);
+        gr_draw_line(i, 0, 100, i, 0x7fff);
+    }
+    flush_flat_batch(); flush_tex_batch();
+    printf("40 batches: %d draws, %d binds, %d passes\n", fb.uses, fb.binds, fb.passes);
+    check(fb.uses >= 40 && fb.passes <= 1, "one pass for batches that follow one another");
+    gr_set_semi_transparency(0, 0);
+
+    /* Presents: what is made in the first two is there for all. */
+    for (int i = 0; i < 2; i++) gl_renderer_present_vram(0, 0, 320, 240, 0, 1);
+    GLuint before = 0, after = 0;
+    es_GenFramebuffers(1, &before);
+    for (int i = 0; i < 20; i++) {
+        gr_fill_rect(i, 0, 8, 8, 0x1f);
+        gl_renderer_present_vram(0, 0, 320, 240, 0, 1);
+    }
+    es_GenFramebuffers(1, &after);
+    check(after == before + 1, "a present makes no framebuffer");
+    check(fb.draw == 0 && fb.read == 0, "the window is bound at a swap");
+
+    /* The title's own drawing sees the bindings, and may leave its own. */
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_raw_fbo);
+    es_fb_out();
+    check(fb.draw == s_raw_fbo && fb.read == s_raw_fbo, "bindings are handed over");
+    fake_bind(0x8D40, 0);
+    es_fb_in();
+    check(s_es_want[0] == 0 && s_es_want[1] == 0, "bindings are taken back");
+
+    /* Another sharpness makes new surfaces. The picture is the same after it. */
+    gl_renderer_set_internal_scale_live(3);
+    check(mixed() == first, "same picture at 3x");
+    gl_renderer_set_internal_scale_live(1);
+    check(mixed() == first, "same picture at 1x again");
+    glReadPixels(0, 0, 320, 240, GL_RGBA, GL_UNSIGNED_BYTE, window);
+    check(fb.waits == 0, "no wait between passes on this driver");
+    s_es_powervr = 1;
+    check(mixed() == first && fb.waits > 0, "the wait between passes changes nothing");
+    check(glGetError() == GL_NO_ERROR, "no error is left");
+    gl_renderer_shutdown();
+    printf("bindings: %d uses, %d wrong, %d pushes, %d late, %d waits\n", fb.uses, fb.wrong, fb.pushes, fb.late, fb.waits);
+    check(fb.uses > 100 && fb.wrong == 0, "the driver's binding is right at each use");
+    check(fb.late == 0, "drawing is sent off before a surface is read back or deleted");
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -214,6 +329,7 @@ int main(void) {
     driver.no_aniso = 1;
     uploads_once("replacement pictures without it");
     driver.no_aniso = 0;
+    bindings();
     check(!asked_for_3_1, "nothing beyond OpenGL ES 3.0 is asked for");
 
     SDL_DestroyWindow(win);

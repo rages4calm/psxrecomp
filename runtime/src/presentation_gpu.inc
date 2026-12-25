@@ -439,8 +439,7 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
     if (s_display_sample.shutter < WS_SHUTTER_OPEN_FULL && !s_display_sample.force_4_3)
         present_shutter_bars(s_display_sample.shutter, lx, ly, lw, lh,
                              s_display_sample.shutter_reveal, s_display_sample.shutter_total);
-    psx_host_hud_draw(ww, wh);
-    psx_host_overlay_draw(ww, wh);
+    gl_host_draw(ww, wh, 1);
     if (rt_now_ns() >= slot.expires_ns || psx_host_ui_capture_active() ||
         timing.epoch != atomic_load(&s_display_rate_epoch)) {
         if (rt_now_ns() >= slot.expires_ns) atomic_fetch_add(&s_dr_late_expired, 1);
