@@ -607,6 +607,7 @@ static int presentation_gpu_wide_source(int x,int y,int w,int h,int repeated);
 static int presentation_wide_replace(void);
 static GLuint s_pgpu_color, s_pgpu_fbo, s_pgpu_stencil;   /* its private target */
 static int s_pgpu_scale;
+static int s_pgpu_x, s_pgpu_y, s_pgpu_w, s_pgpu_h;   /* the part of VRAM space it holds */
 static int s_pgpu_marked;                 /* with a mask and depth for post effects */
 static void presentation_gpu_capture_record(const void *payload);
 static uint64_t presentation_display_tick(void *user, uint64_t now);
@@ -6458,12 +6459,11 @@ static int make_fbo(GLuint *out_fbo, GLuint color_tex, GLuint stencil_rb) {
     return 1;
 }
 
-/* A new hr surface (colour texture, depth-stencil RB, FBO) at scale S for a
- * dynamic-resolution step, depth and stencil cleared. 0 on failure (nothing
- * left allocated). */
-static int hr_alloc_surface(int S, GLuint *tex, GLuint *rb, GLuint *fbo) {
+/* A new surface of hw x hh px (colour texture, depth-stencil RB, FBO) for a
+ * dynamic-resolution step or the private target, depth and stencil cleared.
+ * 0 on failure (nothing left allocated). */
+static int hr_alloc_surface(int hw, int hh, GLuint *tex, GLuint *rb, GLuint *fbo) {
     gl_errors_clear();
-    int hw = VRAM_W * S, hh = VRAM_H * S;
     *tex = make_tex(GL_RGBA8, hw, hh, GL_RGBA, GL_UNSIGNED_BYTE);
     p_glGenRenderbuffers(1, rb);
     p_glBindRenderbuffer(PSXGL_RENDERBUFFER, *rb);
@@ -11013,7 +11013,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
      * window cannot hold presents from the 1x surface without temporal
      * blending (whose captures assume the S-scaled source). */
     GLuint src_fbo = s_hr_fbo, src_tex = s_hr_tex, interp_fbo = s_hr_fbo;
-    int src_tw = VRAM_W, src_x = disp_x, src_y=disp_y,src_scale = s_out_scale;
+    int src_tw = VRAM_W, src_th = VRAM_H, src_x = disp_x, src_y=disp_y,src_scale = s_out_scale;
     if (s_hiw) {
         const HiwTile *T = hiw_ensure(disp_x, disp_x + w);
         s_hiw_last_x0 = disp_x; s_hiw_last_x1 = disp_x + w;
@@ -11027,8 +11027,8 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     }
 
     if(geometry) {
-        src_fbo=geometry_fbo;src_tex=geometry_tex;src_tw=VRAM_W;
-        src_x=geometry_crop[0];src_y=geometry_crop[1];src_scale=geometry_scale;
+        src_fbo=geometry_fbo;src_tex=geometry_tex;src_tw=s_pgpu_w;src_th=s_pgpu_h;
+        src_x=geometry_crop[0]-s_pgpu_x;src_y=geometry_crop[1]-s_pgpu_y;src_scale=geometry_scale;
     }
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
@@ -11040,7 +11040,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     {
         /* The hr surface may be allocated above the level it renders at
          * (dynamic resolution); window tiles never are. */
-        float tw = (float)src_tw, th = (float)VRAM_H;
+        float tw = (float)src_tw, th = (float)src_th;
         if (src_tex == s_hr_tex) {
             tw = present_alloc_extent(src_tw, s_hr_scale);
             th = present_alloc_extent(VRAM_H, s_hr_scale);
@@ -11251,19 +11251,20 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
     /* The surface is allocated at its own scale (s_wide_as), the level. */
     const float wext = (wide_as > s_out_scale && s_out_scale >= 1)
                            ? (float)wide_as / (float)s_out_scale : 1.0f;
+    const int px = -s_pgpu_x, py = disp_y - s_pgpu_y;
     if (between)
-        present_target_quad(s_pgpu_color, VRAM_W, VRAM_H, 0, disp_y, g_wide_w, disp_h,
+        present_target_quad(s_pgpu_color, (float)s_pgpu_w, (float)s_pgpu_h, px, py, g_wide_w, disp_h,
                             linear, lx, ly, lw, lh, 1, 1, s_pgpu_scale);
     else
         present_target_quad(tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
                             0, disp_y, g_wide_w, disp_h, linear, lx, ly, lw, lh, 1, 1, s_out_scale);
     if (between)
-        postfx_note_source(s_pgpu_fbo, s_pgpu_color, VRAM_W, VRAM_H, 0, disp_y, g_wide_w, disp_h);
+        postfx_note_source(s_pgpu_fbo, s_pgpu_color, (float)s_pgpu_w, (float)s_pgpu_h, px, py, g_wide_w, disp_h);
     else
         postfx_note_source(fbo, tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
                           0, disp_y, g_wide_w, disp_h);
     if (rth_replaying())
-        seq_grab(between ? s_pgpu_fbo : fbo, 0, disp_y, g_wide_w, disp_h, s_out_scale, 0);
+        seq_grab(between ? s_pgpu_fbo : fbo, between ? px : 0, between ? py : disp_y, g_wide_w, disp_h, s_out_scale, 0);
     if (!between && !s_hiw && wide_surface_center_is_canonical(fbo) && g_wide_w > 2 * g_wide_off)
         postfx_note_center(s_hr_fbo, s_hr_tex, present_alloc_extent(VRAM_W, s_hr_scale),
                            present_alloc_extent(VRAM_H, s_hr_scale), disp_x, disp_y,
@@ -11628,7 +11629,7 @@ static int dyn_apply(int snew) {
      *    step down reseeds the old surface's corner in place; a step up past
      *    the old allocation is refused. */
     GLuint ntex = 0, nrb = 0, nfbo = 0;
-    if (!hr_alloc_surface(snew, &ntex, &nrb, &nfbo)) {
+    if (!hr_alloc_surface(VRAM_W * snew, VRAM_H * snew, &ntex, &nrb, &nfbo)) {
         if (snew > s_hr_alloc) {
             s_dyn_stats.refused++;
             fprintf(stdout, "psxrecomp: dynamic resolution %dx -> %dx refused (the "

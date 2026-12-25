@@ -6,6 +6,8 @@
  *     where the newer list has it, also in the pictures the window shows
  *   - guest VRAM is the same words with smooth motion on and off
  *   - with the PGXP depth buffer, perspective colours and widened seams too
+ *   - the private target is no larger than the picture, also with a graphics card
+ *     whose largest surface is, and says so when there is no room for it
  *   - what may glow and how deep it is, for post effects, as in the native one
  * Original source-owned scene; no retail payload. */
 #define main rt_fixture_main
@@ -163,11 +165,14 @@ static void vblank(void) {
     if (gl_renderer_render_thread_active()) rt_drain();   /* a busy one may skip pictures */
 }
 
+/* x: where the picture starts in the surface; the private one holds only that. */
 static uint8_t *grab(GLuint fbo, int x, int w) {
+    const int y = BY(s_buf) - (fbo == s_pgpu_fbo ? s_pgpu_y : 0);
+    if (fbo == s_pgpu_fbo) x -= s_pgpu_x;
     uint8_t *p = (uint8_t *)malloc((size_t)w * H * s_res * s_res * 4);
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(x * s_res, BY(s_buf) * s_res, w * s_res, H * s_res, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    glReadPixels(x * s_res, y * s_res, w * s_res, H * s_res, GL_RGBA, GL_UNSIGNED_BYTE, p);
     return p;
 }
 static void compare(const char *label, GLuint native, int nx, int px, int w) {
@@ -193,10 +198,17 @@ static void compare(const char *label, GLuint native, int nx, int px, int w) {
     check(bad <= (s_deep && w != W ? 3 : 0), label);
     free(a); free(b);
 }
+static void check_target_size(int w) {
+    GLint tw = 0, th = 0;
+    p_glBindRenderbuffer(PSXGL_RENDERBUFFER, s_pgpu_stencil);
+    p_glGetRenderbufferParameteriv(PSXGL_RENDERBUFFER, 0x8D42 /* WIDTH */, &tw);
+    p_glGetRenderbufferParameteriv(PSXGL_RENDERBUFFER, 0x8D43 /* HEIGHT */, &th);
+    check(tw >= w * s_res && tw <= WIDE * s_res && th == H * s_res, "the private target is as large as the picture");
+}
 /* A displayed picture as the post effects see it: 255 where it may glow, or
  * its depth. rb: the depth and stencil of its w x h surface. */
-static uint8_t *post_input(GLuint fbo, GLuint rb, int w, int h, int x, int depth) {
-    const int r[4] = { x * s_res, BY(s_buf) * s_res, (x + W) * s_res, (BY(s_buf) + H) * s_res };
+static uint8_t *post_input(GLuint fbo, GLuint rb, int w, int h, int x, int y, int depth) {
+    const int r[4] = { x * s_res, y * s_res, (x + W) * s_res, (y + H) * s_res };
     uint8_t *p = (uint8_t *)calloc((size_t)W * H * s_res * s_res, 4);
     if (depth) {
         s_sdepth[0].rb = 0;
@@ -220,8 +232,8 @@ static uint8_t *post_input(GLuint fbo, GLuint rb, int w, int h, int x, int depth
 static void compare_post_inputs(void) {
     check(pfx_surface_rb(s_pgpu_fbo) == s_pgpu_stencil, "post effects read the picture's own mask and depth");
     for (int depth = 0; depth < 2; ++depth) {
-        uint8_t *a = post_input(s_hr_fbo, s_hr_rb, VRAM_W, VRAM_H, BX(s_buf), depth);
-        uint8_t *b = post_input(s_pgpu_fbo, s_pgpu_stencil, VRAM_W, VRAM_H, BX(s_buf), depth);
+        uint8_t *a = post_input(s_hr_fbo, s_hr_rb, VRAM_W, VRAM_H, BX(s_buf), BY(s_buf), depth);
+        uint8_t *b = post_input(s_pgpu_fbo, s_pgpu_stencil, s_pgpu_w, s_pgpu_h, BX(s_buf) - s_pgpu_x, BY(s_buf) - s_pgpu_y, depth);
         int bad = 0, set = 0;
         for (int i = 0; i < W * H * s_res * s_res; ++i) {
             /* Nothing 3D: no depth, also when the surface still has an older one. */
@@ -295,6 +307,7 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
         check(psx_draw_list_stats_json(stats, sizeof stats), "stats");
         printf("%s\n", stats);
         check(psx_draw_list_write_png("motion.png", 1.0), "picture at t = 1");
+        check_target_size(wide ? WIDE : W);
         /* The last pair is the shown frame and the one before it. */
         if (wide) {
             GLuint fbo = 0;
@@ -341,6 +354,25 @@ static void both(int wide, int scale, int threaded) {
     const uint64_t off = run(0, wide, scale, threaded), on = run(1, wide, scale, threaded);
     check(on == off, "guest VRAM is the same on and off");
 }
+/* No room for the private target: native pictures, and the reason. */
+static void no_room(void) {
+    const uint64_t budget = s_vram_budget;
+    for (int room = 0; room < 2; ++room) {
+        s_vram_budget = room ? budget : 1u << 20;
+        s_wide_on = 0; s_res = 2 + room; s_buf = 0;
+        gl_renderer_step_internal_scale_now(s_res);
+        gr_wide_disable_target(); gr_wide_configure(0, 0);
+        psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
+        psx_draw_list_vblank(0);
+        for (int f = 0; f < 4; ++f) { picture(f * 10); vblank(); vblank(); flip(); }
+        const char *why = psx_mod_draw_interpolation_reason();
+        printf("budget %llu MiB: %s\n", (unsigned long long)(s_vram_budget >> 20), why);
+        check(psx_draw_list_write_png("motion.png", 0.5) == room, "a picture only with room for it");
+        check(!strcmp(why, room ? "none" : "too_large"), "the reason says too large");
+        psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF);
+        psx_draw_list_vblank(0);
+    }
+}
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -371,6 +403,11 @@ int main(void) {
             for (int scale = 1; scale <= 4; scale += 3)
                 for (int threaded = 0; threaded < 2; ++threaded) both(wide, scale, threaded);
     }
+    no_room();
+    const int max_dim = s_gl_max_dim;
+    s_gl_max_dim = 2048;                    /* less than all of VRAM at 4x */
+    for (int wide = 0; wide < 2; ++wide) both(wide, 4, 0);
+    s_gl_max_dim = max_dim;
     /* The depth buffer: fewer combinations, both seam widths. */
     gl_renderer_set_pgxp_depth(1);
     for (s_deep = 1; s_deep < 3; ++s_deep) {

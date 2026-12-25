@@ -61,6 +61,9 @@ int psx_presentation_gpu_render(const PsxPresentationTriangle *t, uint32_t n,
 uint64_t psx_presentation_gpu_output_version(void) { return outputs; }
 int psx_presentation_gpu_output_scale(void) { return scale; }
 int psx_presentation_gpu_has_provider(void) { return title_provider; }
+static int too_large;
+void psx_presentation_gpu_set_area(int x, int y, int w, int h) { assert(x >= 0 && y >= 0 && x + w <= 1024 && y + h <= 512); }
+int psx_presentation_gpu_too_large(void) { return too_large; }
 static uint64_t present_tag;
 void psx_presentation_gpu_tag_present(uint64_t tag) { present_tag = tag; }
 uint64_t psx_presentation_gpu_present_tag(void) { return present_tag; }

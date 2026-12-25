@@ -1202,6 +1202,8 @@ static uint64_t render_between(const Frame *a, Frame *b, const Frame *at, double
                     !emit_draw(&out, a, b, d, o ? o + k : NULL, move, pass)) return 0;
             }
         }
+    psx_presentation_gpu_set_area(wide ? 0 : at->region.x, at->region.y,
+                                  wide ? b->wide_width : at->region.w, at->region.h);
     if (!out.triangles || !psx_presentation_gpu_render(G.triangles, out.triangles, G.materials, out.materials)) return 0;
     atomic_fetch_add(&s_stats.rendered, 1);
     return psx_presentation_gpu_output_version();
@@ -1294,6 +1296,7 @@ static void install(int on) {
     apply_rate();
     psx_presentation_gpu_set_wide_replace(on);
     if (on) return;
+    psx_presentation_gpu_set_area(0, 0, 0, 0);
     psx_presentation_gpu_acquire();     /* every queued snapshot has run */
     forget_all();
     for (unsigned i = 0; i < FRAMES; ++i)
@@ -1360,6 +1363,7 @@ const char *psx_mod_draw_interpolation_reason(void) {
     if (gr_backend() != GR_BACKEND_OPENGL) return "not_opengl";
     if (!s_installed) return "own_pictures";
     if (atomic_load(&s_suspended)) return "suspended";
+    if (psx_presentation_gpu_too_large()) return "too_large";
     const int why = atomic_load(&s_last_why);
     return why == WHY_NONE && atomic_load(&s_wide_refused) ? "wide_native" : why_name[why];
 }

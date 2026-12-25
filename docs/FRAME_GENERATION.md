@@ -165,6 +165,12 @@ renderer draws its queued triangles together, and those are tested against the
 earlier ones but not against each other; the recorder notes where each such run
 ends, so an in-between picture hides the same surfaces as its neighbours.
 
+An in-between picture has a target of its own at the internal resolution, as large
+as the picture on screen (for 320x240 at 16x 150 MiB with its depth buffer). It
+keeps to the same limits as the renderer's surfaces, the graphics card's largest
+one and `PSX_GL_VRAM_BUDGET_MB`. Without room the native picture stays and the
+reason is `too_large`.
+
 The debug command `draw_list` reports the last pair (blended, moved, no partner, joined,
 jumped, held, unnamed) and those counts, and with `"png":"path","percent":50` saves the
 picture that far between the last two frames, with the window hidden too. 100

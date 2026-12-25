@@ -73,6 +73,11 @@ void psx_presentation_gpu_release(uint64_t version);
  * Failed validation leaves the previous completed output intact. */
 int psx_presentation_gpu_render(const PsxPresentationTriangle *triangles,
     uint32_t count, const PsxPresentationMaterial *materials, uint32_t material_count);
+/* The part of VRAM space the next pictures show: the target is kept for that
+ * alone. Width 0: all of it, which is what a title's own producer has. */
+void psx_presentation_gpu_set_area(int x,int y,int width,int height);
+/* 1: the graphics card or PSX_GL_VRAM_BUDGET_MB has no room for the target. */
+int psx_presentation_gpu_too_large(void);
 uint64_t psx_presentation_gpu_output_version(void);
 /* Nonblocking completion check for exactly that private output generation. */
 int psx_presentation_gpu_output_ready(uint64_t output_version);

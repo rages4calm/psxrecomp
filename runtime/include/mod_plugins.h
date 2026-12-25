@@ -1602,7 +1602,8 @@ int psx_mod_draw_interpolation_active(void);
  * title yet), "not_opengl", "own_pictures" (the title draws them itself).
  * "suspended": fast-forward, a movie or netplay. Otherwise the reason the
  * debug command draw_list counts, such as "replacement_textures" or
- * "single_buffer". One of these can be true for a single picture only, so show
+ * "single_buffer", or "too_large": no room for the in-between picture at this
+ * internal resolution. One of these can be true for a single picture only, so show
  * one that stays. The text is constant. */
 const char *psx_mod_draw_interpolation_reason(void);
 
