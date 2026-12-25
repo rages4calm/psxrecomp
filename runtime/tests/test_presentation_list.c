@@ -212,6 +212,29 @@ static void drew_on_shown(uint32_t late) {
     assert(!vblank(0));
     stop();
 }
+/* A drawing area over the picture and the texels: what an earlier draw has read
+ * is kept when a later one draws over it. */
+static void drew_on_texels(void) {
+    const int uv[4] = { 0, 0, 8, 8 };
+    start();
+    for (int i = 0; i < 2; ++i) {
+        flip(); begin_list();
+        state.area[1] = 0; state.area[2] = 1023; state.area[3] = 511;
+        psx_mod_draw_owner_range(OT, OT + 64, 9, 0);
+        cmd->command(OT + 4, 0x64);
+        draw->rect(&state, 10 + i * 10, back_y(), 8, 8, uv, 0x808080u, 640, 0, 10);
+        cmd->command(OT + 20, 0x60);
+        draw->rect(&state, 640, 0, 16, 16, NULL, 0, 0, 0, 0);
+        cmd->command(OT + 32, 0x64);
+        draw->rect(&state, 40, back_y() + 20, 8, 8, uv, 0x808080u, 640, 0, 10);
+        cmd->list(0);
+        (void)vblank(0);
+    }
+    assert(vblank(0) && left(1) == 15.0f && tri_count == 8);
+    assert(mats[tris[2].resource].texture_version && mats[tris[6].resource].texture_version);
+    assert(mats[tris[2].resource].texture_version != mats[tris[6].resource].texture_version);
+    stop();
+}
 
 int main(void) {
     char json[2048];
@@ -460,6 +483,7 @@ int main(void) {
 
     drew_on_shown(0);
     drew_on_shown(PSX_MOD_DRAW_INTERPOLATION_LATE);
+    drew_on_texels();
 
     /* Display rate: places between the native ones. */
     start();

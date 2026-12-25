@@ -423,6 +423,8 @@ static int begin_draw(const GrDrawState *s, Rect bounds, int covers) {
     const Rect area = rect_of(s->area[0], s->area[1], s->area[2], s->area[3]);
     const Rect inside = common(&bounds, &area);
     if (!goes_into_frame(&area, &inside)) { texture_change(inside); return 0; }
+    if (!contains(&R.target, &inside)) texture_change(inside);     /* reaches texels too */
+    if (!R.frame) return 0;
     if (!R.frame->ops && !(covers && contains(&area, &R.target))) {
         const uint8_t opcode = R.opcode, named = R.named, flags = R.name_flags;
         const uint64_t owner = R.owner;
