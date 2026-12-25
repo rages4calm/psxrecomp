@@ -169,7 +169,7 @@ int menu_setting_change(const char* id, const char* value) {
     const bool live = menu_setting_is_live(id);
     std::lock_guard<std::mutex> lk(g_look_mu);
     if (live) g_menu_live[id] = shown;
-    g_look_pending.insert(g_look_pending.end(), edits.begin(), edits.end());
+    g_look_pending.edits.insert(g_look_pending.edits.end(), edits.begin(), edits.end());
     menu_setting_note_locked(edits);
     for (int row = 0; row <= PSX_MENU_SESSION_DITHERING; ++row) {
         const char* row_id = psx_menu_look::setting_id(row);
@@ -198,5 +198,5 @@ static void menu_settings_refresh(const PSXRecompV4::UserSettings& saved) {
     each_player_setting(read);
     std::lock_guard<std::mutex> lk(g_look_mu);
     g_menu_saved.swap(values);
-    menu_setting_note_locked(g_look_pending);
+    menu_setting_note_locked(g_look_pending.edits);
 }

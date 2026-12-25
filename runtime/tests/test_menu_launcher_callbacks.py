@@ -38,7 +38,7 @@ print("menu launcher callbacks: draw-thread safe PASS")
 # settings (settings.toml): they read the file at session start and save it on
 # the main thread, never from a provider call, and a row without the file
 # (no launcher build) is refused rather than posting an edit nobody saves.
-FILE_IO = ("load_user_settings", "save_user_settings", "ovl_look_posted_reset", "ovl_look_save(")
+FILE_IO = ("load_user_settings", "save_user_settings", "PlayerSettingQueue::", "ovl_look_posted_reset", "ovl_look_save(")
 for sig in ("int ovl_look_get(int setting, bool launcher, int* out)",
             "int ovl_look_set(int setting, bool launcher, int value)",
             "int mh_session_enabled(int setting)"):
@@ -47,9 +47,10 @@ for sig in ("int ovl_look_get(int setting, bool launcher, int* out)",
             f"{sig}: missing settings.toml availability refusal")
     for name in FILE_IO:
         require(name not in body, f"{sig}: draw thread must not call {name}")
-for sig in ("void ovl_look_posted_reset(void)", "void ovl_look_save(void)"):
+for sig, call in (("void ovl_look_posted_reset(void)", "load_user_settings"),
+                  ("void ovl_look_save(bool leaving = false)", "PlayerSettingQueue::write")):
     body = function_body(source, sig)
-    require("load_user_settings" in body, f"{sig}: reads settings.toml on the main thread")
+    require(call in body, f"{sig}: reads settings.toml on the main thread")
 service = function_body(source, "static void host_pause_service(void) {")
 require(0 <= service.find("psx_video_apply_live(&video)") < service.find("ovl_look_save()"),
         "look rows save after the menu's video change, so the row's own resolution id stays")

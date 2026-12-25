@@ -25,12 +25,14 @@ static PsxMenuHost g_menu_host;
 static bool g_ovl_on, g_ovl_pause_held;
 static std::atomic<int> g_ovl_pause_wanted{0}, g_ovl_exit{0};
 static bool fallback;
-static int detach_calls;
+static int detach_calls, saves;
 static bool detach_posts;
 static std::atomic<bool> entered{false}, release_draw{false}, draw_finished{false};
 static int render_thread_stops;
 extern "C" void psx_runtime_menu_set_fallback_enabled(int on) { fallback = on != 0; }
 extern "C" void gl_renderer_render_thread_stop(void) { ++render_thread_stops; }
+// The last draw can still change a setting: the save comes after it.
+static void ovl_look_save(bool leaving) { CHECK(leaving && draw_finished.load()); ++saves; }
 '''
 for signature in ['void mh_request_exit(int how)', 'static void recomp_overlay_detach(void)']:
     fixture += signature + ' {' + function_body(source, signature+' {') + '}\n'
@@ -57,7 +59,7 @@ static void run_case(bool late_request, bool detach_request) {
     g_ovl_on = true;
     g_ovl_exit = 0;
     detach_posts = detach_request;
-    detach_calls = render_thread_stops = 0;
+    detach_calls = saves = render_thread_stops = 0;
     fallback = false;
     entered = release_draw = draw_finished = false;
     psx_host_set_ui_capture(1);
@@ -75,7 +77,7 @@ static void run_case(bool late_request, bool detach_request) {
     recomp_overlay_detach();
     draw.join();
     CHECK(g_ovl_exit.exchange(0) == 0);
-    CHECK(detach_calls == 1 && !g_ovl && !g_ovl_on && fallback && render_thread_stops == 1);
+    CHECK(detach_calls == 1 && saves == 1 && !g_ovl && !g_ovl_on && fallback && render_thread_stops == 1);
     CHECK(g_ovl_pause_wanted == 0 && !g_ovl_pause_held);
     recomp_overlay_detach();
     CHECK(detach_calls == 1);

@@ -4,6 +4,9 @@
 #define PSX_PLAYER_SETTINGS_STORE_INC
 #include <cstdio>
 #include "fast_forward.h"
+#include "host_overlay.h"
+#include "internal_resolution.h"
+#include "menu_look_choices.h"
 namespace {
 using PlayerPreferences = PSXRecompV4::UserSettings;
 using PlayerSpec = PSXRecompV4::PlayerSettingSpec;
@@ -132,6 +135,9 @@ void player_setting_typed_set(PlayerPreferences& prefs,const std::string& id,con
     PLAYER_BOOL("video.bios_hle",bios_hle)
     PLAYER_BOOL("video.low_latency_input",low_latency_input)
     PLAYER_BOOL("controller.mouse_capture",mouse_capture)
+    PLAYER_BOOL("video.render_thread",render_thread)
+    PLAYER_BOOL("video.present_thread",present_thread)
+    PLAYER_BOOL("video.frame_generation",frame_generation)
     PLAYER_NUMBER("video.fov_scale",fov_scale)
     PLAYER_NUMBER("controller.mouse_sensitivity",mouse_sensitivity)
 #undef PLAYER_BOOL
@@ -169,6 +175,70 @@ void player_setting_typed_erase(PlayerPreferences& prefs,const std::string& id) 
     if (id=="controller.p1_deadzone") { player_deadzone_unshare(prefs); prefs.has_p_deadzone[0]=prefs.has_deadzone=false; return; }
     prefs.extra_player_settings.erase(id);
 }
+/* What a change of the menu's video settings adds to settings.toml: only the
+ * fields it changed. next also carries what the session runs with, which can
+ * come from the command line. The fields that wait for the next start run
+ * their old value until then, so those are compared with the last choice.
+ * resolution: the session took a new internal resolution. */
+psx_menu_look::Edits player_video_edits(const PsxHostVideoSettings& next,const PsxHostVideoSettings& running,
+                                        const PsxHostVideoSettings& chosen,bool resolution) {
+    psx_menu_look::Edits edits;
+    if (next.fullscreen!=running.fullscreen) edits.push_back({"video.fullscreen",player_setting_text(next.fullscreen),false});
+    if (next.vsync!=running.vsync) edits.push_back({"video.vsync",player_vsync_text(next.vsync),false});
+    if (next.renderer!=chosen.renderer)
+        edits.push_back({"video.renderer",player_renderer_text(next.renderer),false});
+    const auto flag=[&](const char* id,int value,int last) {
+        if (value!=last) edits.push_back({id,player_setting_flag(value!=0),false});
+    };
+    flag("video.render_thread",next.render_thread,chosen.render_thread);
+    flag("video.present_thread",next.present_thread,chosen.present_thread);
+    flag("video.frame_generation",next.frame_generation,chosen.frame_generation);
+    if (resolution && next.internal_resolution!=PSX_IR_UNSET && next.internal_resolution!=running.internal_resolution) {
+        const char* id=psx_ir_id_for(next.internal_resolution);
+        if (psx_ir_is_auto(next.internal_resolution)) {
+            edits.push_back({"video.dynamic_resolution","true",false});
+        } else if (id) {
+            edits.push_back({"video.internal_resolution",id,false});
+            edits.push_back({"video.dynamic_resolution","false",false});
+        }
+    }
+    return edits;
+}
+
+/* What the player changed in the game, until settings.toml has it. */
+struct PlayerSettingQueue {
+    enum Result { Saved, Failed, StillFailed };   /* Failed: the first of a series, tell the player */
+    psx_menu_look::Edits edits;   /* oldest first */
+    size_t refused=0;             /* so many of them a save did not take */
+
+    /* The changes for a save. After one that failed there are none until the
+     * player changes something again, or leaves. */
+    psx_menu_look::Edits take(bool leaving) {
+        psx_menu_look::Edits taken;
+        if (leaving || edits.size()>refused) taken.swap(edits);
+        return taken;
+    }
+    /* Newer changes may have come in since take(). */
+    Result finish(psx_menu_look::Edits taken,bool saved) {
+        const Result result=saved?Saved:refused?StillFailed:Failed;
+        refused=saved?0:taken.size();
+        if (!saved) edits.insert(edits.begin(),taken.begin(),taken.end());
+        return result;
+    }
+    static bool write(const std::filesystem::path& path,const psx_menu_look::Edits& taken) {
+        try {
+            PlayerPreferences prefs=PSXRecompV4::load_user_settings(path);
+            for (const auto& e:taken) {
+                if (e.erase) player_setting_typed_erase(prefs,e.key);
+                else player_setting_typed_set(prefs,e.key,e.value);
+            }
+            return PSXRecompV4::save_user_settings(path,prefs);
+        } catch (...) {
+            return false;
+        }
+    }
+};
+
 void player_settings_configure(const std::filesystem::path& path,
                                 std::map<std::string,std::string> baseline) {
     s_player_settings_path=path;

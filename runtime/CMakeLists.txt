@@ -88,6 +88,8 @@ if(BUILD_TESTING)
     target_include_directories(player_settings_store_test PRIVATE include ../recompiler/src
         ../recompiler/include ../recompiler/lib/fmt/include ../recompiler/lib/toml11)
     target_compile_definitions(player_settings_store_test PRIVATE FMT_HEADER_ONLY=1)
+    target_compile_options(player_settings_store_test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-UNDEBUG> $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
     add_test(NAME player_settings_store_test COMMAND player_settings_store_test)
     if(PSX_RECOMP_UI AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
         add_executable(player_settings_provider_test tests/test_player_settings_provider.cpp

@@ -138,6 +138,70 @@ static void never_lost(const std::filesystem::path& path) {
            "special characters come back unchanged");
 }
 
+/* What the menu changed waits until settings.toml has it. */
+static void waits_for_a_save(const std::filesystem::path& path) {
+    const std::string broken = "settings_format = 2\n[audio]\nvolume = \n";
+    put(path, broken);
+    PlayerSettingQueue queue;
+    const int idle = -1;
+    const auto save = [&](bool leaving) -> int {
+        const auto taken = queue.take(leaving);
+        return taken.empty() ? idle : queue.finish(taken, PlayerSettingQueue::write(path, taken));
+    };
+    queue.edits.push_back({"audio.volume", "30", false});
+    expect(save(false) == PlayerSettingQueue::Failed, "a save that fails is told");
+    expect(save(false) == idle, "nothing new: no new try and no new message");
+    queue.edits.push_back({"video.scanlines", "true", false});
+    expect(save(false) == PlayerSettingQueue::StillFailed, "a new change is a new try without a new message");
+    expect(save(true) == PlayerSettingQueue::StillFailed, "leaving is a new try");
+    expect(bytes(path) == broken && queue.edits.size() == 2, "the file and the changes are kept");
+    queue.edits.push_back({"audio.volume", "35", false});
+    put(path, "settings_format = 2\n[audio]\nvolume = 40\n");
+    expect(save(false) == PlayerSettingQueue::Saved && queue.edits.empty(), "all of them are saved");
+    const PlayerPreferences prefs = PSXRecompV4::load_user_settings(path);
+    std::string scanlines;
+    expect(prefs.volume == 35 && player_setting_typed_get(prefs, "video.scanlines", scanlines) && scanlines == "true",
+           "the newest value stays");
+    expect(save(true) == idle, "nothing waits");
+    put(path, broken);
+    queue.edits.push_back({"audio.volume", "30", false});
+    expect(save(false) == PlayerSettingQueue::Failed, "the next series is told again");
+}
+
+/* The menu's video page hands over every field; only what it changed is saved. */
+static void saves_only_what_changed() {
+    PsxHostVideoSettings running{};
+    running.renderer = 2;               /* from the command line */
+    running.vsync = 1;
+    running.internal_resolution = 4;
+    PsxHostVideoSettings next = running, chosen = running;
+    expect(player_video_edits(next, running, chosen, true).empty(), "nothing changed, nothing saved");
+    next.vsync = 0;
+    auto edits = player_video_edits(next, running, chosen, true);
+    expect(edits.size() == 1 && edits[0].key == "video.vsync" && edits[0].value == "immediate", "only VSync");
+    running = chosen = next;
+    next.renderer = 1;
+    next.render_thread = 1;
+    PlayerPreferences prefs;
+    for (const auto& e : player_video_edits(next, running, chosen, true)) player_setting_typed_set(prefs, e.key, e.value);
+    expect(prefs.has_renderer && prefs.renderer == 1 && prefs.has_render_thread && prefs.render_thread &&
+               !prefs.has_vsync && !prefs.has_present_thread && !prefs.has_fullscreen && !prefs.has_frame_generation,
+           "the renderer and one thread");
+    /* Both still run the old value until the next start. */
+    chosen = next;
+    next.renderer = 2;
+    edits = player_video_edits(next, running, chosen, true);
+    expect(edits.size() == 1 && edits[0].key == "video.renderer" && edits[0].value == "vulkan", "changed back");
+    chosen = next = running;
+    next.internal_resolution = PSX_IR_AUTO;
+    edits = player_video_edits(next, running, chosen, true);
+    expect(edits.size() == 1 && edits[0].key == "video.dynamic_resolution" && edits[0].value == "true", "Auto");
+    next.internal_resolution = PSX_IR_DISPLAY;
+    edits = player_video_edits(next, running, chosen, true);
+    expect(edits.size() == 2 && edits[0].key == "video.internal_resolution" && edits[1].value == "false", "a resolution");
+    expect(player_video_edits(next, running, chosen, false).empty(), "a resolution the session did not take");
+}
+
 int main() {
     const auto path = std::filesystem::temp_directory_path() /
         ("player-settings-store-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".toml");
@@ -236,6 +300,8 @@ int main() {
     player_settings_offer_devices(PSXRecompV4::kSpecialDevicesNone);
     assert(!player_menu_setting("controller.mouse_capture") && player_menu_setting("controller.anti_deadzone"));
     never_lost(path);
+    waits_for_a_save(path);
+    saves_only_what_changed();
     if (failures) return 1;
     std::puts("player settings store: title values and saved choices without the launcher PASS");
 }

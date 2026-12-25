@@ -13358,6 +13358,11 @@ static int video_resolution_apply_live(int ir, int dynres, int ss_milli) {
     return applied ? 1 : 0;
 }
 
+/* Save what the video change touched; `resolution`: it took a new internal
+ * resolution. With the look rows, below. */
+static void video_choice_save(const PsxHostVideoSettings& next, const PsxHostVideoSettings& running,
+                              bool resolution);
+
 extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
     if (!next) return 0;
     PsxHostVideoSettings cur;
@@ -13400,36 +13405,11 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
         g_frame_generation = 0; /* retired legacy presentation */
         gl_renderer_set_frame_generation(g_frame_generation);
     }
-    /* Persist the player settings the menu shows, live or not, like the
-     * launcher. The internal resolution is a player setting
-     * (video.internal_resolution); Automatic is saved as dynamic resolution
-     * on. Supersample stays a launcher choice. */
-    if (!g_overlay_settings_path.empty()) {
-        try {
-            PSXRecompV4::UserSettings us = PSXRecompV4::load_user_settings(g_overlay_settings_path);
-            if (!g_fullscreen_run) { us.fullscreen = next->fullscreen; us.has_fullscreen = true; }
-            us.frame_generation = next->frame_generation != 0; us.has_frame_generation = true;
-            us.vsync = next->vsync; us.has_vsync = true;
-            us.renderer = next->renderer;                      us.has_renderer = true;
-            us.render_thread = next->render_thread != 0;       us.has_render_thread = true;
-            us.present_thread = next->present_thread != 0;     us.has_present_thread = true;
-            if ((m & PSX_VIDEO_LIVE_RESOLUTION) &&
-                next->internal_resolution != PSX_IR_UNSET &&
-                next->internal_resolution != cur.internal_resolution) {
-                if (psx_ir_is_auto(next->internal_resolution)) {
-                    us.extra_player_settings["video.dynamic_resolution"] = "true";
-                } else {
-                    const char* id = psx_ir_id_for(next->internal_resolution);
-                    if (id) {
-                        us.extra_player_settings["video.internal_resolution"] = id;
-                        us.extra_player_settings["video.dynamic_resolution"] = "false";
-                    }
-                }
-            }
-            if (PSXRecompV4::save_user_settings(g_overlay_settings_path, us)) menu_settings_refresh(us);
-        } catch (...) {
-        }
-    }
+    /* Persist what the player changed, live or not, like the launcher. The
+     * internal resolution is a player setting (video.internal_resolution);
+     * Automatic is saved as dynamic resolution on. Supersample stays a
+     * launcher choice. */
+    video_choice_save(*next, cur, (m & PSX_VIDEO_LIVE_RESOLUTION) != 0);
     return video_restart_bits(&g_video_boot, next) | deferred;
 }
 
@@ -20149,7 +20129,10 @@ struct OvlLookState {
 std::mutex g_look_mu;
 OvlLookState g_look[PSX_MENU_SESSION_DITHERING + 1];
 bool g_look_ready = false;
-psx_menu_look::Edits g_look_pending;
+PlayerSettingQueue g_look_pending;
+/* The session's last video choices (video_choice_save); main thread. */
+PsxHostVideoSettings g_video_chosen{};
+bool g_video_chosen_valid = false;
 /* Every player setting (PsxMenuHost setting_*), under g_look_mu: the values
  * in settings.toml with what the menu changed since, and the changes the main
  * thread still has to apply live. */
@@ -20188,6 +20171,7 @@ void ovl_look_posted_reset(void) {
         }
     }
     if (have) menu_settings_refresh(us);
+    g_video_chosen_valid = false;
     std::lock_guard<std::mutex> lk(g_look_mu);
     g_menu_live.clear();
     for (int setting = 0; setting <= PSX_MENU_SESSION_DITHERING; ++setting) {
@@ -20286,7 +20270,7 @@ int ovl_look_set(int setting, bool launcher, int value) {
     st.saved = st.shown = v;
     if (!launcher) st.legacy_posted = value;
     if (ovl_look_saves()) {
-        g_look_pending.insert(g_look_pending.end(), edits.begin(), edits.end());
+        g_look_pending.edits.insert(g_look_pending.edits.end(), edits.begin(), edits.end());
         menu_setting_note_locked(edits);
     }
     return rc;
@@ -20298,27 +20282,27 @@ void ovl_look_service(void) {
     if (aa >= 0) { g_video_post_aa = aa; (void)gl_renderer_set_post_aa(aa); }
     if (dither >= 0) { g_video_dithering = dither; gl_renderer_set_dithering(dither); }
 }
-/* Main thread: save the rows' changes to settings.toml, after the menu's
- * video change (whose save also writes the resolution) so the row's own
- * choice is what stays, and show them on the launcher's Settings pages. */
-void ovl_look_save(void) {
+void ovl_settings_not_saved(void) {
+    host_osd_push("Settings could not be saved. settings.toml keeps its old values.", 5000);
+}
+/* Main thread, each frame: save the rows' changes to settings.toml and show
+ * them on the launcher's Settings pages. What could not be saved waits for
+ * the player's next change, or for the end of the session (leaving). */
+void ovl_look_save(bool leaving = false) {
     psx_menu_look::Edits edits;
     {
         std::lock_guard<std::mutex> lk(g_look_mu);
-        edits.swap(g_look_pending);
+        edits = g_look_pending.take(leaving);
     }
-    if (edits.empty() || g_overlay_settings_path.empty()) return;
-    try {
-        PSXRecompV4::UserSettings us = PSXRecompV4::load_user_settings(g_overlay_settings_path);
-        if (us.parse_error) return;  /* never write over a file the player must fix */
-        for (const auto& e : edits) {
-            if (e.erase) player_setting_typed_erase(us, e.key);
-            else player_setting_typed_set(us, e.key, e.value);
-        }
-        if (!PSXRecompV4::save_user_settings(g_overlay_settings_path, us)) return;
-    } catch (...) {
-        return;
+    if (edits.empty()) return;
+    const bool saved = PlayerSettingQueue::write(g_overlay_settings_path, edits);
+    PlayerSettingQueue::Result result;
+    {
+        std::lock_guard<std::mutex> lk(g_look_mu);
+        result = g_look_pending.finish(edits, saved);
     }
+    if (result == PlayerSettingQueue::Failed) ovl_settings_not_saved();
+    if (!saved) return;
     for (const auto& e : edits) {
         if (!e.erase) s_player_setting_values[e.key] = e.value;
         else if (e.key == "video.dynamic_resolution")
@@ -20330,15 +20314,10 @@ void ovl_look_save(void) {
 }
 /* Main thread: the menu's volume is kept like the launcher's. */
 void ovl_save_volume(int volume) {
-    if (g_overlay_settings_path.empty()) return;
-    try {
-        PSXRecompV4::UserSettings us = PSXRecompV4::load_user_settings(g_overlay_settings_path);
-        if (us.parse_error) return;
-        us.volume = volume;
-        us.has_volume = true;
-        (void)PSXRecompV4::save_user_settings(g_overlay_settings_path, us);
-    } catch (...) {
-    }
+    if (!ovl_look_saves()) return;
+    std::lock_guard<std::mutex> lk(g_look_mu);
+    g_look_pending.edits.push_back({"audio.volume", player_setting_text(volume), false});
+    menu_setting_note_locked(g_look_pending.edits);
 }
 /* menu_player_settings.inc */
 void menu_settings_service(void);
@@ -20657,6 +20636,7 @@ static void recomp_overlay_detach(void) {
     g_ovl_pause_wanted = 0;
     g_menu_host.session_ending = 1;
     if (g_ovl->detach) g_ovl->detach(g_ovl->ctx);
+    ovl_look_save(true);   /* nothing can change a setting any more */
     /* Both the runtime's lobby pump and the provider can request the same
      * transition. The render callback may post its request after the main
      * thread has consumed the first one. With draws stopped and the provider
@@ -20687,6 +20667,24 @@ static void recomp_overlay_context_in(bool was_open) {
     }
     psx_host_overlay_set_draw_cb(ovl_draw, nullptr);
     if (was_open && !ovl_open() && g_ovl->set_open) g_ovl->set_open(g_ovl->ctx, 1);
+}
+
+static void video_choice_save(const PsxHostVideoSettings& next, const PsxHostVideoSettings& running,
+                              bool resolution) {
+    if (!g_video_chosen_valid) g_video_chosen = running;
+    const auto edits = player_video_edits(next, running, g_video_chosen, resolution);
+    g_video_chosen = next;
+    g_video_chosen_valid = true;
+    if (edits.empty() || !ovl_look_saves()) return;
+    {
+        /* Before the rows' newer changes: a row that also moves the resolution
+         * (Game default) is what stays. */
+        std::lock_guard<std::mutex> lk(g_look_mu);
+        auto& waiting = g_look_pending.edits;
+        waiting.insert(waiting.begin() + (std::ptrdiff_t)g_look_pending.refused, edits.begin(), edits.end());
+        menu_setting_note_locked(waiting);
+    }
+    ovl_look_save();
 }
 
 static void host_pause_service(void) {
@@ -20773,8 +20771,9 @@ static void host_pause_service(void) {
         }
         const bool volume_changed = post.volume != host_volume_get();
         if (volume_changed) { settings.volume = post.volume; settings.has_volume = true; }
-        if ((controls_changed || volume_changed) && !settings.parse_error)
-            (void)PSXRecompV4::save_user_settings(settings_path, settings);
+        if ((controls_changed || volume_changed) &&
+            !PSXRecompV4::save_user_settings(settings_path, settings))
+            ovl_settings_not_saved();
         host_volume_set(post.volume);
         const PsxHostVideoSettings v = ovl_video_from(post);
         (void)psx_video_apply_live(&v);
@@ -20789,7 +20788,7 @@ static void host_pause_service(void) {
             PSXRecompV4::UserSettings us = PSXRecompV4::load_user_settings(settings_path);
             us.jogcon_force_feedback = post.jogcon_force_feedback != 0;
             us.has_jogcon_force_feedback = true;
-            (void)PSXRecompV4::save_user_settings(settings_path, us);
+            if (!PSXRecompV4::save_user_settings(settings_path, us)) ovl_settings_not_saved();
         }
 #endif
     }
@@ -20831,7 +20830,7 @@ static void host_pause_service(void) {
     mh_refresh_snapshot();
     if (const int code = g_ovl_exit.exchange(0)) {
         const int how = code - 1;
-        ovl_look_save();  /* a row changed just before leaving is kept */
+        ovl_look_save(true);  /* a row changed just before leaving is kept */
         if (how == PSX_MENU_EXIT_TO_FRONTEND) {
             /* The menu does not come along into the next session: close it
              * and drop its pause, or the match would start paused. */
