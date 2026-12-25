@@ -172,6 +172,7 @@ static const Name *name_of(uint32_t address) {
 static struct {
     Frame *frame;                   /* being drawn, NULL when not recording */
     Frame *sent;                    /* already handed over, not shown yet */
+    Frame *last;                    /* the last one handed over */
     int ended;                      /* why this frame is not recorded */
     Rect shown, target;
     int have_shown, have_target, cut_next;
@@ -397,15 +398,21 @@ static int sampled(Rect r) {
     return 0;
 }
 
+/* Something is drawn onto the picture on screen: its list is not all of it now. */
+static void shown_change(void) {
+    if (R.last && R.last->serial == s_flips) atomic_store(&R.last->late, 1);
+}
 /* Where a draw or fill over r goes: 1 into the frame being recorded (for a
  * draw, r is its clip and touched what it can reach of it). Other
  * VRAM is texture memory: keep what earlier draws read from it. */
 static int goes_into_frame(const Rect *r, const Rect *touched) {
+    const int front = overlap(touched, &R.shown);
+    if (front) shown_change();
     if (!R.frame) {
-        if (R.sent && overlap(r, &R.target)) atomic_store(&R.sent->late, 1);
+        if (R.sent && (front || overlap(r, &R.target))) atomic_store(&R.sent->late, 1);
         return 0;
     }
-    if (overlap(touched, &R.shown)) { frame_drop(WHY_FRONT); return 0; }
+    if (front) { frame_drop(WHY_FRONT); return 0; }
     return overlap(r, &R.target);
 }
 static void texture_change(Rect r) { if (R.frame && sampled(r)) (void)epoch_close(); }
@@ -712,7 +719,7 @@ static void frame_send(uint32_t shown) {
     }
     atomic_fetch_add(&s_stats.frames, 1);
     atomic_store(&s_last_why, WHY_NONE);
-    R.sent = f;
+    R.sent = R.last = f;
     R.frame = NULL;
     R.ended = WHY_NONE;
     R.run_open = 0;

@@ -196,6 +196,23 @@ static void stop(void) {
     assert(!cmd && !draw && !provide && !prepare && live == 0);
 }
 
+/* Drawn onto the picture on screen after the next one's list: the native
+ * picture has it, an in-between one would not. */
+static void drew_on_shown(uint32_t late) {
+    start();
+    psx_mod_draw_interpolation_config(0, 0, late);
+    for (int i = 0; i < 3; ++i) {
+        if (late) { picture(10 + i * 10, 0); flip(); } else { flip(); picture(10 + i * 10, 0); }
+        if (i < 2) { (void)vblank(0); (void)vblank(0); }
+    }
+    if (!late) assert(!vblank(0));
+    state.area[1] = buffer * 240; state.area[3] = buffer * 240 + 239;
+    cmd->command(OT + 64, 0x60);
+    draw->rect(&state, 100, buffer * 240 + 100, 8, 8, NULL, 0, 0, 0, 0);
+    assert(!vblank(0));
+    stop();
+}
+
 int main(void) {
     char json[2048];
     enum { Z = PSX_PRESENTATION_DEPTH, T = Z | PSX_PRESENTATION_DEPTH_TEST, RUN = T | PSX_PRESENTATION_DEPTH_RUN,
@@ -440,6 +457,9 @@ int main(void) {
     assert(!vblank(0));                     /* not the way to 40 once more */
     refuse = 0;
     stop();
+
+    drew_on_shown(0);
+    drew_on_shown(PSX_MOD_DRAW_INTERPOLATION_LATE);
 
     /* Display rate: places between the native ones. */
     start();
