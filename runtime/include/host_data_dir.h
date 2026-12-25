@@ -121,6 +121,41 @@ inline bool psx_host_data_dir_settle(std::filesystem::path asked,
     return true;
 }
 
+/* Where the shipped files are when a run has a data folder (Linux). `started`
+ * is argv[0], `image` the program file itself. A start script may run the
+ * program through a link in the folder it has unpacked the files to; without a
+ * game config there, the link is only a link. */
+inline std::filesystem::path psx_host_shipped_dir(const std::filesystem::path& started,
+                                                  const std::filesystem::path& image) {
+    std::error_code error;
+    if (started.has_parent_path()) {   /* a bare name was found through PATH */
+        const auto folder = std::filesystem::absolute(started, error).parent_path();
+        if (std::filesystem::is_regular_file(folder / "game.toml", error) ||
+            std::filesystem::is_regular_file(
+                folder / (started.filename().string() + ".game.toml"), error))
+            return folder;
+    }
+    return image.parent_path();
+}
+
+/* 1 when `program` holds settings or memory cards from before the player had a
+ * data folder, and `data` has nothing of the player's yet. */
+inline bool psx_host_old_player_files(const std::filesystem::path& program,
+                                      const std::filesystem::path& data) {
+    const auto has = [](const std::filesystem::path& folder) {
+        std::error_code error;
+        if (std::filesystem::exists(folder / "settings.toml", error)) return true;
+        for (const auto& cards : {folder, folder / "saves"})
+            for (std::filesystem::directory_iterator file(cards, error), end;
+                 !error && file != end; file.increment(error))
+                if (file->path().extension() == ".mcd") return true;
+        return false;
+    };
+    std::error_code error;
+    /* keybinds.ini is written at the first start; a release may ship one. */
+    return !std::filesystem::exists(data / "keybinds.ini", error) && !has(data) && has(program);
+}
+
 /* Rebuildable files go in <data>/cache, apart from saves and settings. */
 inline std::filesystem::path psx_host_cache_dir() {
     const auto data = psx_host_data_dir();

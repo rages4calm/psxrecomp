@@ -3328,11 +3328,11 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
     // be a bare name or symlink (launched via PATH / a .desktop file). $APPIMAGE
     // is the .AppImage's own path, so settings.toml anchors next to it. With a
     // data folder nothing is written here, and the shipped files are the ones
-    // inside the mount.
+    // inside the mount, or the ones its start script has unpacked.
 #if defined(__linux__)
     if (exe_dir.empty() && !psx_host_data_dir().empty()) {
-        exe_dir = fs::read_symlink("/proc/self/exe", ec).parent_path();
-        if (ec) exe_dir.clear();
+        const fs::path image = fs::read_symlink("/proc/self/exe", ec);
+        exe_dir = psx_host_shipped_dir(argv0 ? argv0 : "", image);
     }
 #endif
     if (exe_dir.empty()) {
@@ -20872,6 +20872,8 @@ static const PsxRuntimeMenuHost kRuntimeMenuHost = {
 /* psx_mod_data_dir(): set once main() has settled the folder. */
 static std::string s_player_dir_utf8;
 extern "C" const char* psx_mod_data_dir(void) { return s_player_dir_utf8.c_str(); }
+/* What to tell a player whose earlier files are not in the new data folder. */
+static std::string s_old_player_files;
 
 /* Settle where this run keeps the player's files (docs/DATA_FOLDER.md), before
  * anything reads or writes one. False: --data-dir is unusable; `problem` is
@@ -20885,9 +20887,8 @@ static bool settle_player_dir(int argc, char** argv, std::string* problem) {
             *problem = "--data-dir needs a folder.";
             return false;
         }
-        /* A relative folder counts from the program's folder, like
-         * --memcard-dir. Kept absolute from here on: a program this one hands
-         * over to may live elsewhere. */
+        /* A relative folder counts from the program's folder. Kept absolute
+         * from here on: a program this one hands over to may live elsewhere. */
         asked = PSXRecompV4::host_resolve(exe_dir_from_argv(argv[0]), argv[i + 1]);
         options.push_back(asked.string());
         argv[++i] = options.back().data();
@@ -20901,8 +20902,17 @@ static bool settle_player_dir(int argc, char** argv, std::string* problem) {
     if (!skipped.empty())
         std::fprintf(stderr, "psxrecomp: data folder from the environment is not usable: %s\n",
                      skipped.string().c_str());
-    if (!data.empty())
+    if (!data.empty()) {
         std::fprintf(stdout, "psxrecomp: player files are kept in %s\n", data.string().c_str());
+        std::filesystem::path before = exe_dir_from_argv(argv[0]);
+        if (const char* appimg = std::getenv("APPIMAGE"); appimg && appimg[0])
+            before = std::filesystem::path(appimg).parent_path();
+        if (psx_host_old_player_files(before, data))
+            s_old_player_files = "This game now keeps its settings and saves in\n" + data.string() +
+                "\n\nYour earlier ones are still in\n" + before.string() +
+                "\n\nTo go on with them, close the game and copy settings.toml and your "
+                "memory cards over.";
+    }
     s_player_dir_utf8 = psx_path::utf8(player_dir_from_argv(argv[0]) / "");
     return true;
 }
@@ -21244,6 +21254,8 @@ int main(int argc, char** argv) {
     if (const char *e = std::getenv("PSX_HIDDEN_WINDOW")) {
         if (*e && *e != '0') g_hidden_window = 1;
     }
+
+    if (!s_old_player_files.empty()) launcher_info("Your earlier saves", s_old_player_files);
 
     std::string default_game_config_storage;
     if (bios_only && (game_config_path || disc_override_path)) {

@@ -27,8 +27,9 @@ is passed over, with a line in the log. With none of the three, nothing changes.
 
 - **Relative paths** in `settings.toml` (memory card folder, disc, BIOS) count
   from the data folder. A relative `memcard_dir` in `game.toml` names the same
-  place inside the data folder. A relative `--memcard-dir` still counts from the
-  program folder, and a relative `--disc` from the working folder.
+  place inside the data folder, and so does a relative `--memcard-dir`. Without a
+  data folder both count from the program folder. A relative `--disc` counts from
+  the working folder.
 - **Mods** are listed from both folders. The player's copy of a version wins over
   the shipped one. Packages in the program folder cannot be removed from the game.
 - **A BIOS dump** is looked for in the data folder first, then as before.
@@ -37,7 +38,9 @@ is passed over, with a line in the log. With none of the three, nothing changes.
 
 Files are never moved or copied between the two folders. A player who starts to
 use a data folder starts with new settings and an empty memory card until the
-old files are copied over. A `settings.toml`, `input.ini` or `keybinds.ini` that
+old files are copied over. The game says so once, and where the old files are,
+when there are settings or memory cards beside the program and none in the data
+folder. A `settings.toml`, `input.ini` or `keybinds.ini` that
 a release ships beside the program is not read when there is a data folder; put
 a title's defaults in `game.toml`.
 

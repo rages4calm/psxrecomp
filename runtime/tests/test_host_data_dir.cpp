@@ -178,6 +178,46 @@ int main() {
         EXPECT(in_use(), later);
     }
 
+    // The shipped files of a start script that runs a link in the folder it
+    // unpacked them to are beside the link, else beside the program itself.
+    const fs::path unpacked = temp / "unpacked", image = temp / "mount" / "bin" / "game";
+    const fs::path set = temp / "set", links = temp / "links";
+    for (const auto& folder : {unpacked, set, links}) fs::create_directories(folder);
+    std::ofstream(unpacked / "game.toml") << "";
+    std::ofstream(set / "leon.game.toml") << "";
+    EXPECT(psx_host_shipped_dir(unpacked / ".game-runtime", image), unpacked);
+    EXPECT(psx_host_shipped_dir(set / "leon", image), set);
+    EXPECT(psx_host_shipped_dir(set / "claire", image), image.parent_path());
+    EXPECT(psx_host_shipped_dir(links / "game", image), image.parent_path());
+    EXPECT(psx_host_shipped_dir({}, image), image.parent_path());
+    // A bare name was found through PATH, not in the working folder.
+    fs::current_path(unpacked);
+    EXPECT(psx_host_shipped_dir("game", image), image.parent_path());
+    check(__LINE__, fs::equivalent(psx_host_shipped_dir(fs::path(".") / "game", image), unpacked),
+          "a relative path counts from the working folder");
+    fs::current_path(temp);
+
+    // Files from before there was a data folder: told of only while the data
+    // folder has none of its own.
+    const fs::path program = temp / "program", empty = temp / "empty";
+    fs::create_directories(program / "saves");
+    fs::create_directories(empty / "saves");
+    const auto old_files = [&]() { return psx_host_old_player_files(program, empty); };
+    check(__LINE__, !old_files(), "nothing in either folder");
+    std::ofstream(program / "keybinds.ini") << "";   // a release may ship this one
+    check(__LINE__, !old_files(), "a shipped file is not the player's");
+    std::ofstream(program / "saves" / "card1.mcd") << "";
+    check(__LINE__, old_files(), "an old memory card");
+    check(__LINE__, !psx_host_old_player_files(program, program), "one folder");
+    for (const char* own : {"settings.toml", "keybinds.ini", "saves/card1.mcd", "card2.mcd"}) {
+        std::ofstream(empty / own) << "";
+        check(__LINE__, !old_files(), own);
+        fs::remove(empty / own);
+    }
+    fs::remove(program / "saves" / "card1.mcd");
+    std::ofstream(program / "settings.toml") << "";
+    check(__LINE__, old_files(), "old settings");
+
     set_neutral(nullptr);
     set_data(nullptr);
     std::error_code error;
