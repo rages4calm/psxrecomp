@@ -622,6 +622,7 @@ typedef struct GeometryTiming {
 } GeometryTiming;
 static GeometryTiming s_geometry_record_timing;
 static GeometryTiming s_geometry_replay_timing;
+static uint64_t s_present_tag_record, s_present_tag_replay;   /* psx_presentation_gpu_tag_present */
 /* Native present schedule: the guest frame's pacer deadline (render-thread
  * clock) recorded with the present, and when the native image was handed to
  * the display (gl_present_swap). */
@@ -12057,7 +12058,7 @@ static int rth_record_mode(void) {
 
 /* Present records carry the host overlays the emulation thread rasterized. */
 typedef struct RthOvHdr {
-    uint64_t latency_frame,guest_cycle;
+    uint64_t latency_frame,guest_cycle,present_tag;
     GeometryTiming geometry_timing;
     uint64_t present_deadline, record_ns;
     int32_t needs_present, has, w[OVERLAY_COUNT], h[OVERLAY_COUNT];
@@ -12072,6 +12073,7 @@ static int rth_record_present(uint16_t op, int n, const int32_t *v) {
     memset(&hd, 0, sizeof hd);
     hd.latency_frame=latency_ring_current_frame();
     hd.guest_cycle=psx_get_cycle_count();
+    hd.present_tag = s_present_tag_record;
     hd.geometry_timing = s_geometry_record_timing;
     s_geometry_record_timing = (GeometryTiming){0};
     hd.present_deadline = s_present_deadline_record;
@@ -12148,6 +12150,7 @@ static void rth_present_payload(uint16_t op, const uint8_t *p) {
     latency_ring_replay_frame(hd.latency_frame);
     const uint64_t prior_cycle=s_presentation_present_cycle;
     s_presentation_present_cycle=hd.guest_cycle;
+    s_present_tag_replay = hd.present_tag;
     s_geometry_replay_timing = hd.geometry_timing;
     s_present_deadline_replay = hd.present_deadline;
     s_present_record_replay = hd.record_ns;

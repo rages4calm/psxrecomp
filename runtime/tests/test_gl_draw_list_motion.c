@@ -201,6 +201,19 @@ static double edge(const uint8_t *p, int stride, int row, int green) {
     return -1;
 }
 
+/* The named quad's place in the pictures the window showed. */
+static void check_shown(int n, const double *want, int shift) {
+    check(psx_present_seq_count() == n, "number of shown pictures");
+    for (int i = 0; i < n; ++i) {
+        int iw, ih, kind; uint64_t t;
+        const uint8_t *q = psx_present_seq_get(i, &iw, &ih, &kind, &t);
+        if (!q) { check(0, "shown picture"); continue; }
+        const double at = edge(q, iw, 28 * s_res, 0) - shift;
+        printf("shown %d: %.2f\n", i, at);
+        check(at == want[i], "shown picture position");
+    }
+}
+
 /* Nothing in the depth scene has the mask bit but its texels with bit 15:
  * a widened, flat-coloured triangle leaves the words under it without. */
 static void check_mask_bits(void) {
@@ -225,6 +238,7 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
     if (on) psx_mod_draw_interpolation_config(0, 0, 0);
     psx_draw_list_vblank(0);
     check((cmd_tap != NULL) == on, "installed only when on");
+    const int shift = !wide ? 0 : wide == 3 ? OFF + 7 : OFF;
     psx_present_seq_start(0);
     for (int f = 0; f < 6; ++f) {
         if (threaded && f == 3) { psx_present_seq_start(3); }
@@ -246,7 +260,7 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
             compare("wide replay equals native", fbo, 0, 0, WIDE);
         } else compare("replay equals native", s_hr_fbo, BX(s_buf), BX(s_buf), W);
         check(psx_draw_list_write_png("motion.png", 0.5), "picture at t = 0.5");
-        const int x = wide ? 0 : BX(s_buf), w = wide ? WIDE : W, shift = !wide ? 0 : wide == 3 ? OFF + 7 : OFF;
+        const int x = wide ? 0 : BX(s_buf), w = wide ? WIDE : W;
         uint8_t *p = grab(s_pgpu_fbo, x, w);
         const double red = edge(p, w * scale, 28 * scale, 0), green = edge(p, w * scale, 58 * scale, 1);
         printf("half way: named %.2f, unnamed %.2f\n", red - shift, green - shift);
@@ -254,19 +268,20 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
         const double still = wide >= 2 ? (60 - 160) * (double)WIDE / W + 160 : 60;
         check(red - shift == 55 && fabs(green - shift - still) < 0.6, "named quad half way, unnamed as in the newer list");
         free(p);
-        if (threaded) {
-            /* What the window showed: as drawn, half way, as drawn. */
-            check(psx_present_seq_count() == 3, "three shown pictures");
-            const double want[3] = { 30, 35, 40 };
-            for (int i = 0; i < 3; ++i) {
-                int iw, ih, kind; uint64_t t;
-                const uint8_t *q = psx_present_seq_get(i, &iw, &ih, &kind, &t);
-                if (!q) { check(0, "shown picture"); continue; }
-                const double at = edge(q, iw, 28 * scale, 0) - shift;
-                printf("shown %d: %.2f\n", i, at);
-                check(at == want[i], "shown picture position");
-            }
+        /* What the window showed: as drawn, half way, as drawn. */
+        if (threaded) check_shown(3, (double[3]){ 30, 35, 40 }, shift);
+    }
+    if (threaded) {
+        /* Two flips between two presents: the same rectangle, a new picture. */
+        vblank();                           /* gives the context back to the render thread */
+        psx_present_seq_start(2);
+        for (int m = 60; m <= 80; m += 10) {
+            picture(m);
+            rt_drain();                     /* room for the next one's snapshots */
+            if (m < 80) flip();
         }
+        vblank(); vblank();
+        if (on) check_shown(2, (double[2]){ 80, 85 }, shift);
     }
     psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF);
     psx_draw_list_vblank(0);

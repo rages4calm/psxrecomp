@@ -61,6 +61,9 @@ int psx_presentation_gpu_render(const PsxPresentationTriangle *t, uint32_t n,
 uint64_t psx_presentation_gpu_output_version(void) { return outputs; }
 int psx_presentation_gpu_output_scale(void) { return scale; }
 int psx_presentation_gpu_has_provider(void) { return title_provider; }
+static uint64_t present_tag;
+void psx_presentation_gpu_tag_present(uint64_t tag) { present_tag = tag; }
+uint64_t psx_presentation_gpu_present_tag(void) { return present_tag; }
 void psx_presentation_gpu_set_provider(PsxPresentationProvider p, void *user) { (void)user; provide = p; }
 void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn p) { prepare = p; }
 void psx_presentation_gpu_set_native_display_rate(int on) { (void)on; }
@@ -75,17 +78,17 @@ int psx_presentation_gpu_write_png(const char *p, int x, int y, int w, int h) {
  * picture's list right after the flip. */
 enum { OT = 0x80010000 };
 static int buffer;                          /* being shown */
-static int shown_once;
+static int last_shown = -1;
 static int present(void) {
     int crop[4];
-    const int repeated = shown_once;
-    shown_once = 1;
+    const int repeated = last_shown == buffer;      /* the renderer compares rectangles only */
+    last_shown = buffer;
     const int drawn = provide(NULL, 0, buffer * 240, 320, 240, repeated, crop);
     if (drawn) assert(crop[0] == 0 && crop[1] == buffer * 240 && crop[2] == 320 && crop[3] == 240);
     return drawn;
 }
 static int vblank(uint32_t flags) { psx_draw_list_vblank(flags); return provide ? present() : 0; }
-static void flip(void) { buffer ^= 1; shown_once = 0; cmd->flip(0, buffer * 240, 320, 240); }
+static void flip(void) { buffer ^= 1; cmd->flip(0, buffer * 240, 320, 240); }
 static int back_y(void) { return (buffer ^ 1) * 240; }
 static void begin_list(void) {
     memset(&state, 0, sizeof state);
@@ -404,6 +407,19 @@ int main(void) {
     refuse = 1;
     flip(); picture(10, 0); assert(!vblank(0) && !vblank(0));
     refuse = 0;
+
+    /* Two flips between two presents: the same rectangle, but a new picture. */
+    flip(); picture(10, 0); (void)vblank(0);
+    flip(); picture(20, 0); (void)vblank(0);
+    flip(); picture(30, 0); flip(); picture(40, 0);
+    assert(!vblank(0) && vblank(0) && left(1) == 35.0f);
+    /* No lists meanwhile: the last in-between does not stay up. */
+    refuse = 1;
+    for (int i = 0; i < 3; ++i) {
+        flip(); picture(50, 0); flip(); picture(60, 0);
+        assert(!vblank(0));
+    }
+    refuse = 0;
     stop();
 
     /* Late submission: the list goes out just before the flip. */
@@ -415,6 +431,11 @@ int main(void) {
     assert(!vblank(0));                     /* there: the native picture */
     picture(40, 0); flip();
     assert(vblank(0) && left(1) == 30.0f);
+    refuse = 1;
+    picture(50, 0); flip(); (void)vblank(0); (void)vblank(0);
+    picture(60, 0); flip();
+    assert(!vblank(0));                     /* not the way to 40 once more */
+    refuse = 0;
     stop();
 
     /* Display rate: places between the native ones. */
@@ -430,6 +451,9 @@ int main(void) {
     picture(20, 0);
     assert(!vblank(0) || left(1) == 15.0f);
     assert(prepare(NULL, 0.75) && left(1) > 15.0f && left(1) < 20.0f);
+    /* The next picture's list is ready before its own present. */
+    flip(); picture(30, 0); psx_draw_list_vblank(0);
+    assert(!prepare(NULL, 0.75));
     stop();
 
     /* The title draws its own in-between pictures: keep out of the way. */

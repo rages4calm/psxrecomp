@@ -143,6 +143,10 @@ void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *us
 int psx_presentation_gpu_has_provider(void) {
     GL_RT_SYNC("presentation_has_provider");return s_pgpu_provider!=NULL;
 }
+void psx_presentation_gpu_tag_present(uint64_t tag) { s_present_tag_record=tag; }
+uint64_t psx_presentation_gpu_present_tag(void) {
+    return rth_replaying()?s_present_tag_replay:s_present_tag_record;
+}
 int psx_presentation_gpu_output_scale(void) { return s_out_scale<1?1:s_out_scale; }
 static _Atomic int s_pgpu_wide_replace;
 void psx_presentation_gpu_set_wide_replace(int enabled) {

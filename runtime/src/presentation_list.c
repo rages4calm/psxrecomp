@@ -773,7 +773,8 @@ static const GpuCommandTap s_command_tap = { tap_command, tap_list, tap_flip, ta
 /* ---- pictures (GL owner) ------------------------------------------------ */
 static struct {
     Frame *older, *shown, *next;
-    uint32_t repeats;               /* native presents since the shown frame's first */
+    int current;                    /* the last present is of the shown frame */
+    uint32_t repeats;               /* VBlanks since the shown frame's first */
     int x, y, w, h, wide;           /* the last present's rectangle */
     PsxPresentationTriangle *triangles;
     PsxPresentationMaterial *materials;
@@ -795,6 +796,7 @@ static void forget_all(void) {
     G.older = G.shown = G.next = NULL;
 }
 static void show_frame(Frame *f) {
+    G.current = 0;
     frame_done(G.older);
     G.older = NULL;
     if (G.shown && f->serial == G.shown->serial + 1u) G.older = G.shown;
@@ -1212,7 +1214,7 @@ static int moment(double after, Frame **a, Frame **b, double *t) {
     const int hold = atomic_load(&s_hold_mode);
     *a = hold ? G.older : G.shown;
     *b = hold ? G.shown : G.next;
-    if (!G.shown || G.shown->generation != atomic_load(&s_generation)) return 0;
+    if (!G.current || !G.shown || G.shown->generation != atomic_load(&s_generation)) return 0;
     if (!*b) return -1;
     if (!*a || (*b)->serial != (*a)->serial + 1u || (*b)->generation != atomic_load(&s_generation)) return 0;
     if ((*b)->cut) { atomic_fetch_add(&s_stats.cut, 1); return 0; }
@@ -1240,17 +1242,21 @@ static uint64_t draw_moment(double after, int *waiting) {
 
 static int provider(void *user, int x, int y, int w, int h, int repeated, int crop[4]) {
     (void)user;
+    (void)repeated;                 /* only the rectangle: two flips between two presents repeat it too */
+    const uint64_t tag = psx_presentation_gpu_present_tag();
+    const uint32_t flip = (uint32_t)(tag >> 32);
     if (G.next && G.next->generation != atomic_load(&s_generation)) { frame_done(G.next); G.next = NULL; }
-    if (!repeated && G.next && G.next->region.x == x && y >= G.next->region.y &&
-        y + h <= G.next->region.y + G.next->region.h) show_frame(G.next);
-    G.repeats = repeated ? G.repeats + 1u : 0u;
+    if (G.next && (int32_t)(flip - G.next->serial) >= 0) show_frame(G.next);
+    G.repeats = (uint32_t)tag;
     G.x = x; G.y = y; G.w = w; G.h = h;
     const Frame *f = G.shown;
-    if (!f || f->region.x != x || y < f->region.y || y + h > f->region.y + f->region.h) return 0;
+    G.current = f && f->serial == flip && f->region.x == x && y >= f->region.y &&
+                y + h <= f->region.y + f->region.h;
+    if (!G.current) return 0;
     G.wide = w != f->region.w;
     int waiting = 0;
     if (!draw_moment(0.0, &waiting)) {
-        if (waiting && repeated) atomic_fetch_add(&s_stats.not_ready, 1);
+        if (waiting && G.repeats) atomic_fetch_add(&s_stats.not_ready, 1);
         return 0;
     }
     crop[0] = G.wide ? 0 : x; crop[1] = y; crop[2] = w; crop[3] = h;
@@ -1321,6 +1327,7 @@ void psx_draw_list_vblank(uint32_t flags) {
     if (!record) return;
     capture(1);
     R.flags = flags;
+    psx_presentation_gpu_tag_present((uint64_t)s_flips << 32 | (R.vblanks - R.flip_vblank));
     ++R.vblanks;
     const int depth_was_on = R.rules.on;
     gl_renderer_pgxp_depth_rules(&R.rules);
