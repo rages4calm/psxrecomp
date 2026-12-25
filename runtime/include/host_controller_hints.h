@@ -27,6 +27,10 @@ static inline void psx_host_controller_hints(void)
      * it (issue #1132). */
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "1");
 #endif
-    /* Direct launches also need SDL's opt-in Steam Controller driver. */
+    /* Direct launches also need SDL's opt-in Steam Controller driver. Not on
+     * Android: there it makes SDL ask the player for Bluetooth, which takes the
+     * focus from the game. Other pads come through Android itself. */
+#if !defined(__ANDROID__)
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1");
+#endif
 }

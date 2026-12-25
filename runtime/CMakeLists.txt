@@ -1469,6 +1469,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
     target_link_libraries(host_controller_hints_test PRIVATE ${PSX_SDL_LIBRARIES})
     add_test(NAME host_controller_hints_test COMMAND host_controller_hints_test)
+    add_executable(host_controller_hints_android_test tests/test_host_controller_hints.c)
+    target_include_directories(host_controller_hints_android_test PRIVATE
+        include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(host_controller_hints_android_test PRIVATE
+        SDL_MAIN_HANDLED TEST_ANDROID=1
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(host_controller_hints_android_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME host_controller_hints_android_test COMMAND host_controller_hints_android_test)
     if(Python3_Interpreter_FOUND)
         add_test(NAME host_controller_hints_order
             COMMAND ${Python3_EXECUTABLE}
