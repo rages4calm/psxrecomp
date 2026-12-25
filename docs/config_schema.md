@@ -199,7 +199,8 @@ folder, one `settings.toml`, one set of key binds and one `saves` folder:
   the same entry point never share a state file. Absent, the key means "every
   disc".
 - **One at a time.** The programs share the memory cards, so a second program
-  started from the same folder is refused while the first runs.
+  started from the same folder is refused while the first runs, as a second copy
+  of any game is.
 
 ## Recompiler block
 

@@ -13029,6 +13029,7 @@ static void android_to_background() {
 static void android_to_foreground(int context_lost) {
     if (context_lost && !psx_frontend_rebuild_graphics()) {
         std::fprintf(stderr, "psxrecomp: the picture could not be restored; restarting the game\n");
+        psx_program_set_lock_release();   /* all was saved on the way out */
         psx_android_request_restart();
         std::_Exit(0);
     }
@@ -20463,6 +20464,7 @@ void ovl_relaunch_into_game(void) {
     if (mounted > 0 && mh_disc_path(mounted)) disc = mh_disc_path(mounted);
     if (disc.empty()) disc = g_ovl_session_disc;
     const char* extra[3] = {"--no-launcher", "--disc", disc.c_str()};
+    psx_program_set_lock_release();   /* the new process needs it */
     psx_relaunch_self_with(g_main_argc, g_main_argv, extra, disc.empty() ? 1 : 3);
 }
 
@@ -20764,6 +20766,7 @@ static void host_pause_service(void) {
                 shutdown_runtime();
                 ovl_relaunch_env(0);
                 const char* extra[1] = {"--launcher"};
+                psx_program_set_lock_release();
                 psx_relaunch_self_with(g_main_argc, g_main_argv, extra, 1);
                 std::fprintf(stderr, "psxrecomp: relaunch failed (%s)\n", std::strerror(errno));
                 std::exit(0);
@@ -23993,6 +23996,39 @@ session_reboot:
             (unsigned)psx_bios_image.shell_entry_phys);
         std::fflush(stdout);
     }
+    /* A one-slot title (MEMCARD_SLOTS 1) never reads port 2: leave it empty
+     * whatever settings.toml or the launcher stored. */
+    const bool slot2_on = memcard2_enabled && PSX_MEMCARD_SLOTS >= 2;
+    /* A running copy keeps the memory cards in memory and writes them back, so
+     * only one may use a saves folder at a time (program_set_lock.h). Taken
+     * before the first save is read; a copy that is just ending gets a few
+     * seconds. A session reboot finds the lock already held by us, and a run
+     * without cards needs none. */
+    if (PSX_BOARD_EXTERNAL || memcard1_enabled || slot2_on) {
+        std::error_code lock_dir_ec;   /* a first run has no saves folder yet */
+        std::filesystem::create_directories(memcard_dir, lock_dir_ec);
+        const int lock_result=psx_program_set_lock_wait(memcard_dir_str.c_str(), 5000);
+        /* A set has several programs to start on these cards, so there any
+         * failure to establish exclusivity refuses safely. */
+        if (lock_result < 0 && !g_program_discs.empty())
+            return refuse_start("program_set_lock", "Memory cards unavailable",
+                "Exclusive access to this game's shared memory cards could not be "
+                "established. Check the saves folder's permissions and try again.",
+                s_player_message_seq);
+        if (lock_result < 0)
+            std::fprintf(stderr, "psxrecomp: the saves folder could not be locked "
+                         "against a second running copy: %s\n", memcard_dir_str.c_str());
+        if (lock_result == 0) {
+            const unsigned lock_messages = s_player_message_seq;
+            launcher_warning("Already running",
+                "The memory cards in this folder are in use by a game that is "
+                "already running:\n" + memcard_dir_str + "\n\nTwo at a time would "
+                "undo each other's saves. Close the other one, then start this "
+                "one again.");
+            return refuse_start("already_running", "Already running", "",
+                                lock_messages);
+        }
+    }
     memory_init(bios_path_str.c_str());
 #if PSX_BOARD_EXTERNAL
     {
@@ -24595,38 +24631,9 @@ session_reboot:
                          "instant budget %d/frame)\n",
                          divisor, cdrom_get_instant_rate());
     }
-    /* The programs of a multi-program set share the memory cards. Each keeps
-     * them in memory and writes them back, so only one may run at a time
-     * (program_set_lock.h). Any failure to establish exclusivity refuses
-     * safely. A session reboot finds the lock already held by us. */
-    if (!g_program_discs.empty()) {
-        std::error_code lock_dir_ec;   /* a first run has no saves folder yet */
-        std::filesystem::create_directories(memcard_dir, lock_dir_ec);
-    }
-    if (!g_program_discs.empty()) {
-        const int lock_result=psx_program_set_lock_acquire(memcard_dir_str.c_str());
-        if (lock_result < 0)
-            return refuse_start("program_set_lock", "Memory cards unavailable",
-                "Exclusive access to this game's shared memory cards could not be "
-                "established. Check the saves folder's permissions and try again.",
-                s_player_message_seq);
-        if (lock_result == 0) {
-            const unsigned lock_messages = s_player_message_seq;
-            launcher_warning("Already running",
-                "Another program of this game is running from this folder. They "
-                "share the same memory cards, so only one can run at a time.\n\n"
-                "Close the other one, then start this one again.");
-            return refuse_start("already_running", "Already running", "",
-                                lock_messages);
-        }
-    }
-
     {
         std::string mc1 = memcard1_path.string();
         std::string mc2 = memcard2_path.string();
-        /* A one-slot title (MEMCARD_SLOTS 1) never reads port 2: leave it empty
-         * whatever settings.toml or the launcher stored. */
-        const bool slot2_on = memcard2_enabled && PSX_MEMCARD_SLOTS >= 2;
         const MemcardSlotConfig slots[2] = {
             { mc1.empty() ? nullptr : mc1.c_str(), !PSX_BOARD_EXTERNAL && memcard1_enabled ? 1 : 0 },
             { mc2.empty() ? nullptr : mc2.c_str(), !PSX_BOARD_EXTERNAL && slot2_on ? 1 : 0 },

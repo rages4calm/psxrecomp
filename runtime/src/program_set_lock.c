@@ -13,6 +13,7 @@ static HANDLE s_lock = INVALID_HANDLE_VALUE;
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <time.h>
 #include <unistd.h>
 static int s_lock = -1;
 #endif
@@ -31,11 +32,12 @@ int psx_program_set_lock_acquire(const char *saves_dir)
 
 #if defined(_WIN32)
     if (s_lock != INVALID_HANDLE_VALUE) return 1;
-    /* Share mode 0: a second open fails with a sharing violation while this
-     * handle lives. DELETE_ON_CLOSE removes the file when the process ends. */
-    s_lock = CreateFileA(path, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE,
-                         NULL);
+    /* No sharing for writing: a second open fails with a sharing violation
+     * while this handle lives. A backup of the folder can still read the file.
+     * It is not deleted on close: a file about to go answers "access denied"
+     * to the next start. */
+    s_lock = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (s_lock != INVALID_HANDLE_VALUE) return 1;
     return GetLastError() == ERROR_SHARING_VIOLATION ? 0 : -1;
 #else
@@ -60,5 +62,32 @@ int psx_program_set_lock_acquire(const char *saves_dir)
         s_lock = -1;
         return held ? 0 : -1;
     }
+#endif
+}
+
+int psx_program_set_lock_wait(const char *saves_dir, unsigned wait_ms)
+{
+    for (;;) {
+        const int result = psx_program_set_lock_acquire(saves_dir);
+        const unsigned step = wait_ms < 50u ? wait_ms : 50u;
+        if (result != 0 || step == 0) return result;
+#if defined(_WIN32)
+        Sleep(step);
+#else
+        const struct timespec pause = { 0, (long)step * 1000000L };
+        nanosleep(&pause, NULL);
+#endif
+        wait_ms -= step;
+    }
+}
+
+void psx_program_set_lock_release(void)
+{
+#if defined(_WIN32)
+    if (s_lock != INVALID_HANDLE_VALUE) CloseHandle(s_lock);
+    s_lock = INVALID_HANDLE_VALUE;
+#else
+    if (s_lock >= 0) close(s_lock);
+    s_lock = -1;
 #endif
 }

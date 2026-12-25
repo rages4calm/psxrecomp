@@ -81,7 +81,10 @@ def launch(mode, port, stride, start_cycle):
         env["PSX_FORCE_INTERP"] = "1"
     log_path = os.path.join(LOGDIR, f"cosim_{mode}_{port}_{os.getpid()}.log")
     log_file = open(log_path, "wb")
-    p = subprocess.Popen([exe, "--headless", "--no-launcher", "--game", GAME],
+    # Two running copies may not share a saves folder: each starts with new cards.
+    cards = os.path.abspath(os.path.join(LOGDIR, f"cosim_cards_{port}_{os.getpid()}"))
+    p = subprocess.Popen([exe, "--headless", "--no-launcher", "--game", GAME,
+                          "--memcard-dir", cards],
                          cwd=cwd, env=env,
                          stdout=log_file, stderr=subprocess.STDOUT,
                          creationflags=0x00000200)

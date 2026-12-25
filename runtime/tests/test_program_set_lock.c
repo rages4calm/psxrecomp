@@ -1,11 +1,14 @@
-/* test_program_set_lock.c — two programs of one set must not run at once.
+/* test_program_set_lock.c — two running copies must not share a saves folder.
  *
  * The parent takes the lock in a folder, then starts this same test binary as
  * a child that tries to take it. The child must be refused while the parent
- * lives. A child started on a folder nobody holds must get the lock.
+ * lives. A child started on a folder nobody holds must get the lock. A start
+ * that comes while the old process is still ending waits for it, and a process
+ * that restarts itself lets go before it does.
  *
  *   test_program_set_lock            run the test (uses the working directory)
  *   test_program_set_lock child DIR  exit code = 10 + acquire result
+ *   test_program_set_lock hold DIR   hold the lock until DIR/go is there
  */
 #include "program_set_lock.h"
 
@@ -15,12 +18,16 @@
 
 #if defined(_WIN32)
 #include <direct.h>
+#include <process.h>
+#include <windows.h>
 #define make_dir(p) _mkdir(p)
+#define nap() Sleep(10)
 #else
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define make_dir(p) mkdir((p), 0755)
+#define nap() usleep(10000)
 #endif
 
 static int s_fails = 0;
@@ -48,6 +55,73 @@ static int run_child(const char *self, const char *dir) {
     return run_mode(self,dir,"child");
 }
 
+static int file_exists(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+static void make_file(const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    if (f) fclose(f);
+}
+
+/* The old process of a restart: ends while it holds the lock. */
+static int hold(const char *dir)
+{
+    char path[600];
+    if (psx_program_set_lock_acquire(dir) != 1) return 2;
+    snprintf(path, sizeof(path), "%s/ready", dir);
+    make_file(path);
+    snprintf(path, sizeof(path), "%s/go", dir);
+    while (!file_exists(path)) nap();
+    return 0;
+}
+
+static void start_hold(const char *self, const char *dir)
+{
+#if defined(_WIN32)
+    CHECK(_spawnl(_P_NOWAIT, self, "hold-the-lock", "hold", dir, NULL) != -1);
+#else
+    const pid_t child = fork();
+    CHECK(child != -1);
+    if (child == 0) {
+        execl(self, self, "hold", dir, (char *)NULL);
+        _exit(3);
+    }
+#endif
+}
+
+static void test_restart(const char *self)
+{
+    const char *dir = "program-set-lock-test-restart";
+    const char *ready = "program-set-lock-test-restart/ready";
+    const char *go = "program-set-lock-test-restart/go";
+    int tries;
+    make_dir(dir);
+    remove(ready);
+    remove(go);
+
+    /* The old process is still there: refused at once, and after a wait. */
+    start_hold(self, dir);
+    for (tries = 0; !file_exists(ready) && tries < 6000; ++tries) nap();
+    CHECK(file_exists(ready));
+    CHECK(psx_program_set_lock_acquire(dir) == 0);
+    CHECK(psx_program_set_lock_wait(dir, 1) == 0);
+    /* It ends without a word: the wait gets the lock. */
+    make_file(go);
+    CHECK(psx_program_set_lock_wait(dir, 60000) == 1);
+
+    /* This process lets go, as before it starts itself again: the new one gets
+     * the lock at once, however long this one still lives. */
+    CHECK(run_child(self, dir) == 10);
+    psx_program_set_lock_release();
+    CHECK(run_child(self, dir) == 11);
+    psx_program_set_lock_release();   /* nothing held: no harm */
+}
+
 int main(int argc, char **argv)
 {
     const char *held = "program-set-lock-test-held";
@@ -55,6 +129,8 @@ int main(int argc, char **argv)
 
     if (argc == 3 && strcmp(argv[1], "child") == 0)
         return 10 + psx_program_set_lock_acquire(argv[2]);
+    if (argc == 3 && strcmp(argv[1], "hold") == 0)
+        return hold(argv[2]);
 
 #ifndef _WIN32
     if (argc == 3 && strcmp(argv[1], "reexec") == 0) {
@@ -66,6 +142,7 @@ int main(int argc, char **argv)
 
     make_dir(held);
     make_dir(free_dir);
+    test_restart(argv[0]);
 
     /* The first program gets the lock; asking again in the same process is
      * still "held by us" (the runtime reaches this code on every session

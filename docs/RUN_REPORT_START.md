@@ -44,7 +44,7 @@ report always loads as UTF-8 JSON.
 | `overlay_cache` | The cache of compiled game code cannot be set up. |
 | `no_disc` | No usable disc: the image does not open, or the picker was cancelled. |
 | `wrong_disc` | The disc is not the one this build needs: its serial is another game's or another release's, or no serial was found on it. The message is the sentence the launcher's disc panel shows for the same disc: "This disc is SLES-02913. This build needs SLES-01156." The launcher's PLAY refuses such a disc; a start that skips the launcher is refused here. |
-| `already_running` | Another program of the same multi-program set is running from this folder. The programs share the memory cards, so one runs at a time. |
+| `already_running` | Another running copy uses the same saves folder: the same game started twice, or another program of a multi-program set. Each writes its memory cards back whole, so one runs at a time. A copy that is just ending gets five seconds. |
 | `mods` | The selected mods cannot be applied, or cannot be switched off for a netplay match. |
 | `no_bios` | No usable BIOS: the file is not an image this build was compiled from, the bundled image is missing, or the picker was cancelled. |
 | `setup_program` | The program is a setup program: no game and no BIOS code is linked into it. Run Generate and rebuild; the game is in `build-release`. |
@@ -67,4 +67,6 @@ new box: `--headless`, `PSX_HEADLESS`, `--no-launcher`, `PSX_NO_LAUNCHER`, a
 replay launch, or `[launcher] skip_launcher = true` in `settings.toml`. It
 gets the old line on stderr and one more: `psxrecomp: start refused (<kind>)`.
 
-`program_set_lock` means exclusive access to shared memory cards could not be established; the game refuses safely.
+`program_set_lock` means exclusive access to the memory cards of a multi-program set could not be established; the game refuses safely. A title with one program starts all the same, with a line on stderr.
+
+A run with both memory cards switched off is never refused. A test or tool that runs several copies gives each its own `--memcard-dir`.

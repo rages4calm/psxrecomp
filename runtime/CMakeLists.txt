@@ -2401,13 +2401,19 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             PASS_REGULAR_EXPRESSION "kernel_bless_state: PASS paranoid")
     endif()
 
-    # Two programs of one multi-program set share the memory cards, so the
-    # second one to start is refused while the first runs.
+    # Two running copies on one saves folder would undo each other's saves, so
+    # the second one to start is refused while the first runs.
     add_executable(program_set_lock_test
         tests/test_program_set_lock.c
         src/program_set_lock.c)
     target_include_directories(program_set_lock_test PRIVATE include)
     add_test(NAME program_set_lock_test COMMAND program_set_lock_test)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME saves_lock_wiring_test
+            COMMAND ${Python3_EXECUTABLE} -B
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_saves_lock_wiring.py)
+    endif()
 
     # The player-facing "skip the BIOS" flag must resolve to the same boot
     # behaviour on retail SCPH-1001 and on the bundled OpenBIOS, whose
