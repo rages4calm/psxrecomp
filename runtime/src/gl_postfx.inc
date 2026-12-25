@@ -247,14 +247,15 @@ static GLuint pfx_surface_rb(GLuint fbo) {
     const int wi = wide_index(fbo);
     return wi >= 0 ? s_wide_rb[wi] : 0;
 }
-/* A displayed rect of a surface in that surface's px (y0 = top row). */
-static void pfx_rect_px(GLuint tex, float tex_w, float tex_h, int x, int y, int w, int h, int out[4],
+/* A displayed rect of a surface in that surface's px (y0 = top row). Its size
+ * is its renderbuffer's: OpenGL ES 3.0 cannot say a texture's. */
+static void pfx_rect_px(GLuint rb, float tex_w, float tex_h, int x, int y, int w, int h, int out[4],
                         int *out_tw, int *out_th) {
     GLint tw = 0, th = 0;
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    p_glBindRenderbuffer(PSXGL_RENDERBUFFER, rb);
+    p_glGetRenderbufferParameteriv(PSXGL_RENDERBUFFER, 0x8D42 /* RENDERBUFFER_WIDTH */, &tw);
+    p_glGetRenderbufferParameteriv(PSXGL_RENDERBUFFER, 0x8D43 /* RENDERBUFFER_HEIGHT */, &th);
+    p_glBindRenderbuffer(PSXGL_RENDERBUFFER, 0);
     const float sx = (float)tw / tex_w, sy = (float)th / tex_h;
     *out_tw = tw; *out_th = th;
     out[0] = (int)lrintf((float)x * sx);
@@ -270,7 +271,7 @@ static void postfx_note_center(GLuint fbo, GLuint tex, float tex_w, float tex_h,
     if ((!s_bcls_on && !s_pfx_depth_on) || !fbo || !tex || wide_w <= 0) return;
     s_mask_ctr_rb = pfx_surface_rb(fbo);
     if (!s_mask_ctr_rb) return;
-    pfx_rect_px(tex, tex_w, tex_h, x, y, w, h, s_mask_ctr, &s_mask_ctr_tw, &s_mask_ctr_th);
+    pfx_rect_px(s_mask_ctr_rb, tex_w, tex_h, x, y, w, h, s_mask_ctr, &s_mask_ctr_tw, &s_mask_ctr_th);
     s_mask_ctr_fbo = fbo;
     s_mask_ctr_x0 = (float)off / (float)wide_w;
     s_mask_ctr_x1 = (float)(off + w) / (float)wide_w;
@@ -286,7 +287,7 @@ static void postfx_note_source(GLuint fbo, GLuint tex, float tex_w, float tex_h,
     if ((!s_bcls_on && !s_pfx_depth_on) || !fbo || !tex || tex_w <= 0.0f || tex_h <= 0.0f) return;
     s_mask_src_rb = pfx_surface_rb(fbo);
     if (!s_mask_src_rb) return;
-    pfx_rect_px(tex, tex_w, tex_h, x, y, w, h, s_mask_src, &s_mask_src_tw, &s_mask_src_th);
+    pfx_rect_px(s_mask_src_rb, tex_w, tex_h, x, y, w, h, s_mask_src, &s_mask_src_tw, &s_mask_src_th);
     s_mask_src_fbo = fbo;
     s_mask_src_valid = 1;
 }

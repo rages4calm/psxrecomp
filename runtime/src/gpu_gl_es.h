@@ -1,4 +1,4 @@
-/* gpu_gl_es.h: the OpenGL renderer on OpenGL ES 3 (PSX_GL_ES; docs/ANDROID.md).
+/* gpu_gl_es.h: the OpenGL renderer on OpenGL ES 3.0 (PSX_GL_ES; docs/ANDROID.md).
  *
  * gpu_gl_renderer.c is written for desktop OpenGL 3.3. ES 3 has nearly all of
  * it. This header, included by that file alone, supplies the rest, so there is
@@ -10,7 +10,8 @@
  *   - "#version 330" shaders become "#version 300 es" ones (es_shader_prefix).
  *
  * Two things a device may lack change what the renderer does:
- * es_has_dual_source() and es_has_float_target(). */
+ * es_has_dual_source() and es_has_float_target(). An extension whose shaders
+ * the driver advertises and then refuses is dropped (es_drop_extension). */
 #ifndef PSX_GPU_GL_ES_H
 #define PSX_GPU_GL_ES_H
 
@@ -41,7 +42,6 @@
     X(void, GetFloatv, (GLenum, GLfloat *)) \
     X(void, GetIntegerv, (GLenum, GLint *)) \
     X(const GLubyte *, GetString, (GLenum)) \
-    X(void, GetTexLevelParameteriv, (GLenum, GLint, GLenum, GLint *)) \
     X(void, GetTexParameteriv, (GLenum, GLenum, GLint *)) \
     X(GLboolean, IsEnabled, (GLenum)) \
     X(void, LineWidth, (GLfloat)) \
@@ -75,18 +75,20 @@ static int s_es_dual_source, s_es_float_target, s_es_srgb_control, s_es_read_u16
 static int es_has_dual_source(void) { return s_es_dual_source; }
 static int es_has_float_target(void) { return s_es_float_target; }
 
-/* Load everything for the context that is current. 0: not a usable ES 3.1. */
-static int es_load(void) {
-    int ok = 1;
+/* Load everything for the context that is current. NULL, or why it is not a
+ * usable ES 3.0. */
+static const char *es_load(void) {
+    static char why[64];
+    const char *missing = NULL;
     GLint major = 0, minor = 0;
 #define ES_LOAD(ret, name, args) \
-    es_##name = (void *)SDL_GL_GetProcAddress("gl" #name); if (!es_##name) ok = 0;
+    es_##name = (void *)SDL_GL_GetProcAddress("gl" #name); if (!es_##name && !missing) missing = "gl" #name;
     ES_ENTRY_POINTS(ES_LOAD)
 #undef ES_LOAD
-    if (!ok) return 0;
+    if (missing) { snprintf(why, sizeof why, "%s is missing", missing); return why; }
     es_GetIntegerv(0x821B /* MAJOR_VERSION */, &major);
     es_GetIntegerv(0x821C /* MINOR_VERSION */, &minor);
-    if (major * 10 + minor < 31) return 0;
+    if (major < 3) return "OpenGL ES 3.0 is not available";
     s_es_dual_source = SDL_GL_ExtensionSupported("GL_EXT_blend_func_extended") ? 1 : 0;
     s_es_float_target = major * 10 + minor >= 32 ||
                         SDL_GL_ExtensionSupported("GL_EXT_color_buffer_float") ? 1 : 0;
@@ -97,7 +99,15 @@ static int es_load(void) {
         const char *e = getenv("PSX_GL_ES_PLAIN");
         if (e && *e && *e != '0') s_es_dual_source = s_es_linear = s_es_float_target = s_es_read_u16 = 0;
     }
-    return 1;
+    return NULL;
+}
+
+/* The driver refused a shader: leave out one optional extension and try
+ * again. 0: none was in use. */
+static int es_drop_extension(void) {
+    if (s_es_dual_source) { s_es_dual_source = 0; return 1; }
+    if (s_es_linear) { s_es_linear = 0; return 1; }
+    return 0;
 }
 
 #define ES_FRAMEBUFFER_SRGB 0x8DB9
@@ -245,12 +255,10 @@ static void es_copy_tex_image(GLenum target, GLint level, GLenum internal, GLint
     es_copy_tex_sub_image(target, level, 0, 0, x, y, w, h);
 }
 
-/* Level 0 of the bound 2D texture. */
-static void es_get_tex_image(GLenum target, GLint level, GLenum format, GLenum type, void *out) {
-    GLint read = 0, tex = 0, w = 0, h = 0;
+/* Level 0 of the bound 2D texture, w x h (ES 3.0 cannot say its size). */
+static void es_get_tex_image(GLint w, GLint h, GLenum format, GLenum type, void *out) {
+    GLint read = 0, tex = 0;
     GLuint fbo;
-    es_GetTexLevelParameteriv(target, level, GL_TEXTURE_WIDTH, &w);
-    es_GetTexLevelParameteriv(target, level, GL_TEXTURE_HEIGHT, &h);
     es_GetIntegerv(0x8CAA, &read);
     es_GetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
     fbo = es_attach(ES_READ_FB, (GLuint)tex);
@@ -269,16 +277,19 @@ static void *APIENTRY es_map_buffer(GLenum target, GLenum access) {
 
 /* What replaces a shader's "#version 330" line: ES has no default precision
  * for these types. PSX_LINEAR_BY_W and PSX_DUAL_SOURCE: see PSX_LINEAR_GLSL
- * and PSX_DUAL_OUT_GLSL in the renderer. */
-static const char *es_shader_prefix(void) {
+ * and PSX_DUAL_OUT_GLSL in the renderer. Only a shader that uses an extension
+ * asks for it. */
+static const char *es_shader_prefix(const char *src) {
     static char text[640];
+    const int dual = s_es_dual_source && strstr(src, "PSX_DUAL_SOURCE");
+    const int linear = s_es_linear && strstr(src, "PSX_LINEAR_BY_W");
     snprintf(text, sizeof text,
              "#version 300 es\n%s%s"
              "precision highp float; precision highp int;\n"
              "precision highp sampler2D; precision highp usampler2D;\n",
-             s_es_dual_source ? "#extension GL_EXT_blend_func_extended : require\n"
+             dual ? "#extension GL_EXT_blend_func_extended : require\n"
                                 "#define PSX_DUAL_SOURCE 1\n" : "",
-             s_es_linear ? "#extension GL_NV_shader_noperspective_interpolation : require\n"
+             linear ? "#extension GL_NV_shader_noperspective_interpolation : require\n"
                          : "#define PSX_LINEAR_BY_W 1\n");
     return text;
 }
@@ -306,8 +317,9 @@ static const char *es_shader_prefix(void) {
 #define glGetFloatv              es_GetFloatv
 #define glGetIntegerv            es_GetIntegerv
 #define glGetString              es_GetString
-#define glGetTexImage            es_get_tex_image
-#define glGetTexLevelParameteriv es_GetTexLevelParameteriv
+/* Not in ES 3.0: a use must not reach a desktop library's. */
+#define glGetTexImage            es_get_tex_image_needs_a_size
+#define glGetTexLevelParameteriv es_needs_3_1
 #define glGetTexParameteriv      es_GetTexParameteriv
 #define glIsEnabled              es_is_enabled
 #define glLineWidth              es_LineWidth

@@ -124,6 +124,7 @@
 #endif
 #include <limits.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -279,6 +280,7 @@ typedef void   (APIENTRY *PFN_glDeleteRenderbuffers)(GLsizei, const GLuint *);
 typedef void   (APIENTRY *PFN_glBindRenderbuffer)(GLenum, GLuint);
 typedef void   (APIENTRY *PFN_glRenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
 typedef void   (APIENTRY *PFN_glFramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
+typedef void   (APIENTRY *PFN_glGetRenderbufferParameteriv)(GLenum, GLenum, GLint *);
 /* GPU timer queries (ARB_timer_query / core GL 3.3) — frame_perf instrumentation. */
 typedef void   (APIENTRY *PFN_glGenQueries)(GLsizei, GLuint *);
 typedef void   (APIENTRY *PFN_glDeleteQueries)(GLsizei, const GLuint *);
@@ -375,6 +377,7 @@ static PFN_glDeleteRenderbuffers p_glDeleteRenderbuffers;
 static PFN_glBindRenderbuffer  p_glBindRenderbuffer;
 static PFN_glRenderbufferStorage p_glRenderbufferStorage;
 static PFN_glFramebufferRenderbuffer p_glFramebufferRenderbuffer;
+static PFN_glGetRenderbufferParameteriv p_glGetRenderbufferParameteriv;
 
 /* Present thread (docs/RENDER_THREAD.md "Present thread"): while it runs,
  * the default framebuffer of the composing context is an offscreen slot.
@@ -397,12 +400,30 @@ static void APIENTRY gl_bind_fb_redirect(GLenum target, GLuint fb) {
 
 static int s_dual_source = 1;   /* a fragment may give its own blend factor (GL 3.3) */
 
+/* Why the last gl_renderer_init_context failed: its first problem, which the
+ * later ones follow from. */
+static char s_failure[600];
+static int s_starting = 0;
+const char *gl_renderer_failure(void) { return s_failure; }
+#if defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
+static void gl_note_failure(const char *fmt, ...) {
+    char text[sizeof s_failure];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    fprintf(stdout, "psxrecomp: %s\n", text);
+    if (s_starting && !s_failure[0]) memcpy(s_failure, text, sizeof text);
+}
+
 static int load_modern_gl(void) {
     int ok = 1;
 #if defined(PSX_GL_ES)
     s_dual_source = es_has_dual_source();
 #endif
-#define LOAD(p, n) do { p = (void *)SDL_GL_GetProcAddress(n); if (!p) ok = 0; } while (0)
+#define LOAD(p, n) do { p = (void *)SDL_GL_GetProcAddress(n); if (!p) { gl_note_failure("%s is missing", n); ok = 0; } } while (0)
     LOAD(p_glCreateShader, "glCreateShader");   LOAD(p_glShaderSource, "glShaderSource");
     LOAD(p_glCompileShader, "glCompileShader"); LOAD(p_glGetShaderiv, "glGetShaderiv");
     LOAD(p_glGetShaderInfoLog, "glGetShaderInfoLog"); LOAD(p_glDeleteShader, "glDeleteShader");
@@ -438,6 +459,7 @@ static int load_modern_gl(void) {
     LOAD(p_glBindRenderbuffer, "glBindRenderbuffer");
     LOAD(p_glRenderbufferStorage, "glRenderbufferStorage");
     LOAD(p_glFramebufferRenderbuffer, "glFramebufferRenderbuffer");
+    LOAD(p_glGetRenderbufferParameteriv, "glGetRenderbufferParameteriv");
     /* GPU timer queries — optional (frame_perf). Don't fail the renderer if
      * absent; gl_perf just stays disabled. */
     p_glGenQueries          = (void *)SDL_GL_GetProcAddress("glGenQueries");
@@ -2645,7 +2667,7 @@ static GLuint compile_shader(GLenum type, const char *src) {
     GLuint s = p_glCreateShader(type);
 #if defined(PSX_GL_ES)
     static const char desktop[] = "#version 330\n";
-    const char *parts[2] = { es_shader_prefix(), src };
+    const char *parts[2] = { es_shader_prefix(src), src };
     if (!strncmp(src, desktop, sizeof desktop - 1)) parts[1] += sizeof desktop - 1;
     p_glShaderSource(s, 2, parts, NULL);
 #else
@@ -2654,13 +2676,13 @@ static GLuint compile_shader(GLenum type, const char *src) {
     p_glCompileShader(s);
     GLint ok = 0; p_glGetShaderiv(s, PSXGL_COMPILE_STATUS, &ok);
     if (!ok) { char log[1024]; log[0]=0; p_glGetShaderInfoLog(s, sizeof log, NULL, log);
-        fprintf(stdout, "psxrecomp: GL shader compile failed: %s\n", log);
+        gl_note_failure("GL shader compile failed: %.500s", log);
         p_glDeleteShader(s); return 0; }
     return s;
 }
 static GLuint build_program_ex(const char *vs, const char *fs, int dual_source) {
     GLuint v = compile_shader(PSXGL_VERTEX_SHADER, vs), f = compile_shader(PSXGL_FRAGMENT_SHADER, fs);
-    if (!v || !f) return 0;
+    if (!v || !f) { if (v) p_glDeleteShader(v); if (f) p_glDeleteShader(f); return 0; }
     GLuint p = p_glCreateProgram();
     p_glAttachShader(p, v); p_glAttachShader(p, f);
     if (dual_source && p_glBindFragDataLocationIndexed) {
@@ -2671,7 +2693,9 @@ static GLuint build_program_ex(const char *vs, const char *fs, int dual_source) 
     p_glDeleteShader(v); p_glDeleteShader(f);
     GLint ok = 0; p_glGetProgramiv(p, PSXGL_LINK_STATUS, &ok);
     if (!ok) { char log[1024]; log[0]=0; p_glGetProgramInfoLog(p, sizeof log, NULL, log);
-        fprintf(stdout, "psxrecomp: GL program link failed: %s\n", log); return 0; }
+        gl_note_failure("GL program link failed: %.500s", log);
+        if (p_glDeleteProgram) p_glDeleteProgram(p);
+        return 0; }
     return p;
 }
 static GLuint build_program(const char *vs, const char *fs) {
@@ -6523,7 +6547,7 @@ static int make_fbo(GLuint *out_fbo, GLuint color_tex, GLuint stencil_rb) {
     s_last_fbo_status = st;
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
     if (st != PSXGL_FRAMEBUFFER_COMPLETE) {
-        fprintf(stdout, "psxrecomp: GL FBO incomplete (0x%X)\n", st);
+        gl_note_failure("GL FBO incomplete (0x%X)", st);
         return 0;
     }
     return 1;
@@ -6602,6 +6626,65 @@ static int alloc_hr_targets(int S) {
     return ok;
 }
 
+/* The programs the renderer cannot start without. */
+static int build_raster_programs(void) {
+    GLuint *const progs[] = { &s_geo_prog, &s_tex_prog, &s_blit_prog, &s_blit_hi_prog,
+                              &s_pack_prog, &s_stencil_prog };
+    s_geo_prog  = build_program(GEO_VS, GEO_FS);
+    s_tex_prog  = s_geo_prog ? build_program_ex(TEX_VS, TEX_FS, 1) : 0;
+    s_blit_prog = s_tex_prog ? build_program(BLIT_VS, BLIT_FS) : 0;
+    s_blit_hi_prog = s_blit_prog ? build_program(BLIT_VS_HI, BLIT_FS) : 0;
+    s_pack_prog = s_blit_hi_prog ? build_program(PACK_VS, PACK_FS) : 0;
+    s_stencil_prog = s_pack_prog ? build_program(PACK_VS, STENCIL_FS) : 0;
+    if (s_stencil_prog) return 1;
+    for (size_t i = 0; i < sizeof progs / sizeof *progs; i++) {
+        if (*progs[i] && p_glDeleteProgram) p_glDeleteProgram(*progs[i]);
+        *progs[i] = 0;
+    }
+    return 0;
+}
+
+#if defined(PSX_GL_ES)
+/* Phone drivers have offered dual-source blending without doing it. Blend one
+ * pixel and look: 1/4 + 1/2 of what was there, with a factor of 1/2. */
+static int es_dual_source_works(void) {
+    GLuint prog = build_program_ex(PACK_VS, "#version 330\n" PSX_DUAL_OUT_GLSL
+        "void main(){ frag = vec4(0.25, 0.0, 0.5, 1.0); blend_factor = vec4(0.5); }\n", 1);
+    GLuint tex, fbo = 0, vao = 0;
+    uint8_t px[4] = { 0 };
+    int ok;
+    if (!prog) return 0;
+    tex = make_tex(GL_RGBA8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE);
+    p_glGenVertexArrays(1, &vao);
+    ok = make_fbo(&fbo, tex, 0);
+    if (ok) {
+        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, 1, 1);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0.5f, 0.5f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        p_glUseProgram(prog);
+        p_glBindVertexArray(vao);
+        glEnable(GL_BLEND);
+        p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
+        p_glBlendFuncSeparate(GL_ONE, PSXGL_SRC1_ALPHA, GL_ONE, GL_ZERO);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_BLEND);
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        p_glBindVertexArray(0);
+        p_glUseProgram(0);
+        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+        ok = glGetError() == GL_NO_ERROR && abs(px[0] - 128) <= 3 && abs(px[1] - 64) <= 3 &&
+             abs(px[2] - 128) <= 3 && px[3] == 255;
+    }
+    p_glDeleteFramebuffers(1, &fbo);
+    p_glDeleteVertexArrays(1, &vao);
+    glDeleteTextures(1, &tex);
+    p_glDeleteProgram(prog);
+    return ok;
+}
+#endif
+
 static int init_gpu_raster(void) {
     /* Effective scale: the request, clamped to what the driver can allocate
      * for the full-VRAM surface and to the memory budget. Logged whenever it
@@ -6672,14 +6755,19 @@ static int init_gpu_raster(void) {
         s_scale_alloc_retries = 0;
     }
 
-    s_geo_prog  = build_program(GEO_VS, GEO_FS);
-    s_tex_prog  = build_program_ex(TEX_VS, TEX_FS, 1);
-    s_blit_prog = build_program(BLIT_VS, BLIT_FS);
-    s_blit_hi_prog = build_program(BLIT_VS_HI, BLIT_FS);
-    s_pack_prog = build_program(PACK_VS, PACK_FS);
-    s_stencil_prog = build_program(PACK_VS, STENCIL_FS);
-    if (!s_geo_prog || !s_tex_prog || !s_blit_prog || !s_pack_prog || !s_stencil_prog ||
-        !s_blit_hi_prog) return 0;
+#if defined(PSX_GL_ES)
+    if (es_has_dual_source() && !es_dual_source_works()) {
+        fprintf(stdout, "psxrecomp: dual-source blending does not work here; not used\n");
+        s_es_dual_source = 0;
+    }
+    while (!build_raster_programs()) {
+        if (!es_drop_extension()) return 0;
+        fprintf(stdout, "psxrecomp: building the shaders again without an extension\n");
+    }
+    s_dual_source = es_has_dual_source();
+#else
+    if (!build_raster_programs()) return 0;
+#endif
 
     s_conv = (uint32_t *)malloc((size_t)VRAM_W * VRAM_H * sizeof(uint32_t));
     if (!s_conv) return 0;
@@ -7090,7 +7178,7 @@ void gl_renderer_forget_texture_bank_range(uint16_t first, uint32_t count) {
     }
 }
 
-int gl_renderer_init_context(SDL_Window *win) {
+static int init_context(SDL_Window *win) {
     s_win = win;
     s_present_w = 0;
     s_present_h = 0;
@@ -7098,8 +7186,8 @@ int gl_renderer_init_context(SDL_Window *win) {
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
     s_ctx = SDL_GL_CreateContext(win);
     glcap_forget();
-    if (!s_ctx) { fprintf(stdout, "psxrecomp: GL context creation failed (%s)\n", SDL_GetError()); return 0; }
-    if (SDL_GL_MakeCurrent(win, s_ctx) != 0) { fprintf(stdout, "psxrecomp: MakeCurrent failed (%s)\n", SDL_GetError()); SDL_GL_DeleteContext(s_ctx); s_ctx=NULL; return 0; }
+    if (!s_ctx) { gl_note_failure("GL context creation failed (%s)", SDL_GetError()); return 0; }
+    if (SDL_GL_MakeCurrent(win, s_ctx) != 0) { gl_note_failure("MakeCurrent failed (%s)", SDL_GetError()); SDL_GL_DeleteContext(s_ctx); s_ctx=NULL; return 0; }
     /* Swap interval: 1=vsync (tear-free, default), 0=immediate (lowest display
      * latency, may tear; our wall-clock pacer still holds 59.94Hz), -1=adaptive.
      * Adaptive falls back to vsync if the driver rejects it. */
@@ -7108,10 +7196,13 @@ int gl_renderer_init_context(SDL_Window *win) {
         s_swap_interval = 1;
     }
 #if defined(PSX_GL_ES)
-    if (!es_load()) {
-        fprintf(stdout, "psxrecomp: OpenGL ES 3.1 is not available\n");
-        SDL_GL_DeleteContext(s_ctx); s_ctx = NULL;
-        return 0;
+    {
+        const char *why = es_load();
+        if (why) {
+            gl_note_failure("%s", why);
+            SDL_GL_DeleteContext(s_ctx); s_ctx = NULL;
+            return 0;
+        }
     }
 #endif
     glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
@@ -7161,12 +7252,27 @@ int gl_renderer_init_context(SDL_Window *win) {
     }
     if (ok) ok = init_gpu_raster();
     if (!ok) {
+        if (!s_failure[0]) gl_note_failure("GL error 0x%X while starting", (unsigned)glGetError());
+        {   /* A report needs the driver too. */
+            const size_t used = strlen(s_failure);
+            snprintf(s_failure + used, sizeof s_failure - used, " [%s; %s]",
+                     gpu ? gpu : "?", ver ? ver : "?");
+        }
         fprintf(stdout, "psxrecomp: GL pipeline init failed — falling back to software renderer\n");
         SDL_GL_DeleteContext(s_ctx); s_ctx = NULL;
         s_raster_ok = 0;
         return 0;
     }
     return 1;
+}
+
+int gl_renderer_init_context(SDL_Window *win) {
+    s_failure[0] = '\0';
+    s_starting = 1;
+    const int ok = init_context(win);
+    s_starting = 0;
+    if (ok) s_failure[0] = '\0';
+    return ok;
 }
 
 /* Set the GL swap interval (vsync mode): 1=vsync, 0=immediate, -1=adaptive.
@@ -9217,7 +9323,11 @@ static void stereo_dump(const StereoPair *p) {
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     for (int eye = 0; eye < 2; eye++) {
         glBindTexture(GL_TEXTURE_2D, p->tex[eye]);
+#if defined(PSX_GL_ES)
+        es_get_tex_image(w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb + eye * n);
+#else
         glGetTexImage(GL_TEXTURE_2D, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb + eye * n);
+#endif
         snprintf(path, sizeof path, "%s/p%06llu_%s.png", s_stereo_dump_dir,
                  (unsigned long long)p->id, eye ? "right" : "left");
         f = fopen(path, "wb");

@@ -1040,6 +1040,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-context-restart-results")
         set_tests_properties(gl_context_restart_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
+        # The renderer on OpenGL ES with a driver that lacks or refuses things:
+        # it starts without them, or says why it cannot.
+        add_test(NAME gl_es_start_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_render_thread.py" --single
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_es_start.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "${_gl_scale_sdl_inc}"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-es-start-results")
+        set_tests_properties(gl_es_start_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
         # [video] smooth_motion: a draw list drawn again equals the native
         # picture, a named quad is half way at the midpoint, guest VRAM is the
         # same on and off; 1x/4x, 4:3/native-wide, render thread off and on.

@@ -2513,12 +2513,23 @@ static void configure_core_gl_context_attributes() {
 #endif
 #if defined(PSX_GL_ES)   /* gpu_gl_es.h */
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    major = 3; minor = 1;
+    major = 3; minor = 0;
 #endif
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, major);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+}
+
+/* The software picture's own context, when OpenGL could not start. SDL's
+ * OpenGL ES renderer keeps the version set for the window's context, and that
+ * may be what the device refused. It needs no more than 2.0. */
+static void configure_software_present_attributes() {
+#if defined(PSX_GL_ES)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#endif
 }
 
 /* Live native-wide vs squash toggle (ws_nw TCP command) for A/B comparison.
@@ -24739,6 +24750,17 @@ session_reboot:
         game_w, game_h,
         win_flags
     );
+    if (!sdl_window && g_video_renderer == 1) {
+        /* No OpenGL window at all: gl_renderer_init_context below fails on a
+         * plain one, and the software renderer takes over. */
+        std::fprintf(stdout, "psxrecomp: OpenGL window failed (%s); trying a plain one\n",
+                     SDL_GetError());
+        configure_software_present_attributes();
+        win_flags &= ~(Uint32)SDL_WINDOW_OPENGL;
+        sdl_window = SDL_CreateWindow(window_title.c_str(),
+                                      SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                      game_w, game_h, win_flags);
+    }
     if (!sdl_window) {
         std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         return refuse_start("video_init", "Game window could not be opened",
@@ -24828,6 +24850,7 @@ session_reboot:
 
         load_bezel_artwork();   /* after the GL context exists */
         if (!g_gl_active) {
+            configure_software_present_attributes();
             gr_set_backend(GR_BACKEND_SOFTWARE);
             gl_renderer_set_cpu_auth_dual(0);
             g_gl_fbo_present = 0;

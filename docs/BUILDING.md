@@ -193,7 +193,7 @@ On Windows with MSVC or plain MinGW makefiles, swap `-G Ninja` for your generato
 | `PSX_STATIC_RUNTIME` | ON for MinGW Release | Self-contained exe (statically links SDL + libgcc/libstdc++) |
 | `PSX_RECOMP_UI` | OFF | Wire a downstream game's pinned recomp-ui launcher; set OFF for headless/generated builds |
 | `PSX_ENABLE_VULKAN` | **ON** | Build the experimental Vulkan renderer when the SDK tools are present (skipped if not). Pass `OFF` to exclude it outright. |
-| `PSX_GL_ES` | OFF, ON for Android | Build the OpenGL renderer for OpenGL ES 3.1 ([ANDROID.md](ANDROID.md)) |
+| `PSX_GL_ES` | OFF, ON for Android | Build the OpenGL renderer for OpenGL ES 3.0 ([ANDROID.md](ANDROID.md)) |
 | `PSX_NETPLAY` | OFF | Link recomp-net + lobby; advertise full netplay UI (multiplayer titles) |
 | `PSX_SETUP_WIZARD` | OFF | Advertise first-run setup wizard + Generate & rebuild in recomp-ui |
 

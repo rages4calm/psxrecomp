@@ -5,7 +5,7 @@ The runtime builds for Android as a library, `libmain.so`, that SDL's
 buttons, first-start screens and packaging) is the title's own.
 
 - 64-bit ARM only, Android 8.0 (API 26) or newer.
-- The picture needs OpenGL ES 3.1. A device without it, or
+- The picture needs OpenGL ES 3.0. A device without it, or
   `video.renderer = "software"`, gets the software renderer.
 - **Not yet run on a phone.** See [What is checked](#what-is-checked).
 
@@ -70,9 +70,9 @@ which SDL does not put away with the first.
 
 ## OpenGL ES
 
-`PSX_GL_ES` builds the OpenGL renderer for OpenGL ES 3.1. It is always on for
+`PSX_GL_ES` builds the OpenGL renderer for OpenGL ES 3.0. It is always on for
 Android and can be turned on for a desktop build. Some options need more than
-3.1 requires, and check for it:
+3.0 requires, and check for it:
 
 | Missing | Effect |
 |---|---|
@@ -81,6 +81,14 @@ Android and can be turned on for a desktop build. Some options need more than
 | Interpolation without perspective | It is undone in the shader. Colours can differ by a few 8-bit steps in the widescreen margins with smooth motion. |
 
 `PSX_GL_ES_PLAIN=1` in the environment pretends that all three are missing.
+
+The first and the last are also left out when a driver offers them and then refuses
+the shaders, or blends a test pixel wrongly at start.
+
+If the renderer cannot start at all, the software renderer takes over and
+`gl_renderer_failure()` says why, with the driver's name. Show that in a problem
+report. The in-game menu and touch overlays drawn with OpenGL are then absent, so
+touch input must not wait for them.
 
 ## Stack
 
@@ -93,7 +101,9 @@ inside that thread's: Java refuses calls that come from a stack it does not know
 - The build and link for API 26.
 - The guest thread switch (`psx_fiber_test` with `PSX_FIBER_ARM64_ASM`), on a
   64-bit ARM Linux computer.
-- The renderer tests on OpenGL ES 3.1, on a desktop graphics card.
+- The renderer tests on OpenGL ES, on a desktop graphics card.
+- Its start with a driver that lacks or refuses things (`gl_es_start_test`), and
+  that it uses no call beyond OpenGL ES 3.0. No device with only 3.0 was tried.
 - A lost graphics context (`gl_context_restart_test`; `gl_restart_context` on the
   debug server does the same to a running game).
 

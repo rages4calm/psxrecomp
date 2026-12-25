@@ -428,9 +428,9 @@ option(PSX_RECOMP_UI "Build the shared recomp-ui Dear ImGui launcher" OFF)
 # On-screen messages (save states, volume bar, disc...) in a build without the
 # launcher. They use the runtime's own font. Launcher builds always have them.
 option(PSX_HOST_OSD "Draw on-screen messages in builds without the launcher" OFF)
-# The OpenGL renderer on OpenGL ES 3.1 instead of desktop OpenGL 3.3
+# The OpenGL renderer on OpenGL ES 3.0 instead of desktop OpenGL 3.3
 # (gpu_gl_es.h). Android has no other; elsewhere it is for testing.
-option(PSX_GL_ES "Build the OpenGL renderer for OpenGL ES 3.1" OFF)
+option(PSX_GL_ES "Build the OpenGL renderer for OpenGL ES 3.0" OFF)
 if(ANDROID)
     set(PSX_GL_ES ON)
 endif()
