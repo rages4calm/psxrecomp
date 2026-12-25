@@ -1,6 +1,6 @@
 /* The controller settings both launch paths apply before SDL starts gamepads
  * (host_controller_hints.h). The Xbox HIDAPI driver is asked for on Windows
- * only, the Steam Controller's not on Android. */
+ * only, and none on Android. */
 #if defined(TEST_ANDROID)
 #include "psx_sdl.h"
 #define __ANDROID__ 1
@@ -26,11 +26,12 @@ int main(void)
 {
     psx_host_controller_hints();
     expect(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    expect(SDL_HINT_JOYSTICK_HIDAPI, "1");
     expect(SDL_HINT_JOYSTICK_RAWINPUT, "0");
 #if defined(__ANDROID__)
+    expect(SDL_HINT_JOYSTICK_HIDAPI, NULL);
     expect(SDL_HINT_JOYSTICK_HIDAPI_STEAM, NULL);
 #else
+    expect(SDL_HINT_JOYSTICK_HIDAPI, "1");
     expect(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1");
 #endif
 #ifdef _WIN32

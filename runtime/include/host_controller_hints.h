@@ -12,8 +12,12 @@ static inline void psx_host_controller_hints(void)
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     /* Prefer SDL's own HIDAPI driver over platform-native so Steam's virtual
      * Xbox controller (injected by Steam Input / Remote Play) is enumerated
-     * as a game controller rather than a raw HID device. */
+     * as a game controller rather than a raw HID device. Not on Android, where
+     * SDL leaves it off: it takes a USB pad away from the system, and the pad
+     * is dead until the player answers Android's permission question. */
+#if !defined(__ANDROID__)
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+#endif
     SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
     /* SDL3 aliases the SDL2-era PS5 rumble hint to enhanced reports. Enabling
      * it also preserves DualSense rumble on the explicit SDL2 fallback. */
