@@ -121,6 +121,7 @@ enum { NAME_WORDS = (PSX_MOD_GPU_DMA_APERTURE_BASE + PSX_MOD_GPU_DMA_APERTURE_SI
 typedef struct Name {
     uint64_t owner;
     uint32_t id, first, flags, flip;
+    uint32_t used;                  /* the picture whose list used it, 0 = none yet */
     int32_t dx, dy;
     uint8_t moved;
 } Name;
@@ -158,14 +159,17 @@ void psx_mod_draw_owner_moved(uint32_t first, uint32_t end, int32_t dx, int32_t 
     name_range(first, end, n);
 }
 
-/* A name lasts until the frame after the one it was given in: long enough to
- * build a list and draw it past the flip, too short for reused memory. */
-static const Name *name_of(uint32_t address) {
+/* A name is for the lists of one picture, the first that uses it: this one or,
+ * for a list built before the flip and drawn after it, the next. The same
+ * memory in a later list is something else until it is named again. */
+static const Name *name_of(uint32_t address, uint32_t picture) {
     if (address == UINT32_MAX || !s_name_map || !s_names) return NULL;
     const uint32_t w = (address & 0x1FFFFFFFu) / 4u;
     if (w >= NAME_WORDS || !s_name_map[w]) return NULL;
-    const Name *n = &s_names[s_name_map[w] % NAMES];
-    return n->id == s_name_map[w] && s_flips - n->flip <= 1u ? n : NULL;
+    Name *n = &s_names[s_name_map[w] % NAMES];
+    if (n->id != s_name_map[w] || s_flips - n->flip > 1u) return NULL;
+    if (!n->used) n->used = picture;
+    return n->used == picture ? n : NULL;
 }
 
 /* ---- recording ---------------------------------------------------------- */
@@ -679,8 +683,8 @@ static void tap_vram(int x, int y, int w, int h, int after) {
 static void tap_unsupported(void) { frame_drop(WHY_UNSUPPORTED); }
 
 static void tap_command(uint32_t address, uint8_t opcode) {
+    const Name *n = name_of(address, s_flips + 1u);     /* a list not recorded uses it too */
     if (!R.frame) return;
-    const Name *n = name_of(address);
     R.address = address; R.opcode = opcode; R.open = 0;
     R.named = n != NULL;
     R.owner = n ? n->owner : 0;

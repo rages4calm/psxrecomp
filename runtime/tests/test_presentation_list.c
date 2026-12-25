@@ -196,6 +196,37 @@ static void stop(void) {
     assert(!cmd && !draw && !provide && !prepare && live == 0);
 }
 
+/* The same packet memory for every picture: a name ends with its list. */
+static void used_again(uint32_t late) {
+    start();
+    psx_mod_draw_interpolation_config(0, 0, late);
+    for (int i = 0; i < 2; ++i) {
+        if (!late) flip();
+        begin_list();
+        if (!i) psx_mod_draw_owner_range(OT, OT + 16, 7, 0);
+        psx_mod_draw_owner_range(OT + 64, OT + 80, 8, 0);
+        sprite(OT + 4, 100 + i * 30, 50, 0); sprite(OT + 68, 10 + i * 10, 90, 0);
+        cmd->list(0);
+        if (late) flip();
+        if (!i) { (void)vblank(0); (void)vblank(0); }
+    }
+    if (!late) assert(!vblank(0));
+    assert(vblank(0) && left(1) == 130.0f && left(2) == 15.0f);
+    stop();
+}
+/* Named before the flip and drawn after it: still named. */
+static void named_before_flip(void) {
+    start();
+    for (int i = 0; i < 3; ++i) {
+        psx_mod_draw_owner_range(OT, OT + 16, 7, 0);
+        flip(); begin_list();
+        sprite(OT + 4, 10 + i * 10, 50, 0);
+        cmd->list(0);
+        assert(!vblank(0) && vblank(0) == (i > 0));
+    }
+    assert(left(1) == 25.0f);
+    stop();
+}
 /* Drawn onto the picture on screen after the next one's list: the native
  * picture has it, an in-between one would not. */
 static void drew_on_shown(uint32_t late) {
@@ -481,6 +512,9 @@ int main(void) {
     refuse = 0;
     stop();
 
+    used_again(0);
+    used_again(PSX_MOD_DRAW_INTERPOLATION_LATE);
+    named_before_flip();
     drew_on_shown(0);
     drew_on_shown(PSX_MOD_DRAW_INTERPOLATION_LATE);
     drew_on_texels();
