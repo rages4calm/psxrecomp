@@ -69,6 +69,10 @@ static int g_failures = 0;
 static int g_geometry = -1;
 static int g_texture = -1;
 extern "C" int psx_netplay_active(void) { return 0; }
+extern "C" uint8_t psx_host_read_byte(uint32_t) { return 0; }
+extern "C" uint16_t psx_host_read_half(uint32_t) { return 0; }
+extern "C" uint32_t psx_host_read_word(uint32_t) { return 0; }
+extern "C" void gpu_ws_set_edge_stretch(int) {}
 /* No external HD pack is configured by the PGXP session fixture. */
 extern "C" void gpu_hd_textures_shutdown(void) {}
 extern "C" int gpu_hd_textures_configure(const char*, int, int, char*, size_t) { return 0; }
