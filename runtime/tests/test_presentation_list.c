@@ -146,6 +146,29 @@ static void depth_scene(int m) {
     cmd->list(0);
 }
 
+/* One 20 pixel tile, two triangles; part is its exact position's fraction, or
+ * below 0 when that is not known. */
+static void tile(uint64_t owner, int column, int row, int x, float part) {
+    const uint32_t address = OT + 1024 + (uint32_t)(row * 8 + column) * 40;
+    const int px[4] = { x, x + 20, x, x + 20 }, py[4] = { 0, 0, 20, 20 };
+    const uint32_t c[3] = { 0x808080u, 0x808080u, 0x808080u };
+    psx_mod_draw_owner_range(address, address + 40, owner, 0);
+    cmd->command(address, 0x20);
+    for (int t = 0; t < 2; ++t) {
+        int tx[3], ty[3];
+        for (int i = 0; i < 3; ++i) {
+            tx[i] = px[i + t] + column * 20; ty[i] = py[i + t] + back_y() + 60 + row * 20;
+            state.precise_xy[i * 2] = (int32_t)(((float)tx[i] + part) * 65536);
+            state.precise_xy[i * 2 + 1] = ty[i] * 65536;
+        }
+        state.precise = part >= 0;
+        draw->triangle(&state, tx, ty, NULL, NULL, c, 0, 0, 0, 0, 0);
+    }
+    state.precise = 0;
+}
+/* Corner j of triangle n past the clear, in pixels from the picture's top. */
+static double at_x(int n, int j) { return tris[2 + n].vertices[j].x; }
+
 static void picture(int x, uint32_t flags) {
     begin_list();
     psx_mod_draw_owner_range(OT, OT + 16, 7, flags);
@@ -189,7 +212,7 @@ int main(void) {
     assert(tri_count == 6 && left(1) == 15.0f && top(1) == 50.0f);
     assert(left(2) == 20.0f && top(2) == 90.0f);      /* unnamed: as in the newer list */
     assert(psx_draw_list_stats_json(json, sizeof json));
-    assert(strstr(json, "\"blended\":1,\"moved\":0,\"no_partner\":0,\"jumped\":0,\"held\":0,\"unnamed\":2"));
+    assert(strstr(json, "\"blended\":1,\"moved\":0,\"no_partner\":0,\"joined\":0,\"jumped\":0,\"held\":0,\"unnamed\":2"));
     /* The end points by hand. */
     assert(psx_draw_list_write_png("x", 0.0) && left(1) == 10.0f);
     assert(psx_draw_list_write_png("x", 1.0) && left(1) == 20.0f);
@@ -267,7 +290,7 @@ int main(void) {
     assert(left(3) == 150.0f && left(4) == 170.0f);
     assert(tris[2].vertices[0].color[0] == 1.0f && tris[4].vertices[0].color[1] == 1.0f);
     assert(psx_draw_list_stats_json(json, sizeof json));
-    assert(strstr(json, "\"blended\":0,\"moved\":2,\"no_partner\":0,\"jumped\":1,\"held\":1"));
+    assert(strstr(json, "\"blended\":0,\"moved\":2,\"no_partner\":0,\"joined\":0,\"jumped\":1,\"held\":1"));
 
     assert(!strcmp(psx_mod_draw_interpolation_reason(), "none"));
 
@@ -285,6 +308,25 @@ int main(void) {
     rules.on = 0;                           /* off: known, not tested */
     flip(); depth_scene(20); (void)vblank(0); (void)vblank(0);
     flip(); depth_scene(30); assert(!vblank(0) && vblank(0) && deep(0) == Z && deep(4) == 0 && deep(9) == Z);
+
+    /* Tiles that meet stay together: a new one, and one behind it that only
+     * touches that, go with the tiles that were there. One tile's exact place
+     * is not known in the older picture. */
+    flip(); begin_list(); tile(100, 0, 0, 100, 0.25f); tile(101, 1, 0, 100, -1); cmd->list(0); (void)vblank(0); (void)vblank(0);
+    flip(); begin_list();
+    tile(100, 0, 0, 104, 0.75f); tile(101, 1, 0, 104, 0.75f); tile(103, 3, 0, 104, 0.75f); tile(102, 2, 0, 104, 0.75f);
+    tile(104, 1, 3, 104, 0.75f);            /* new and by itself: where it is */
+    tile(105, 4, 1, 104, 0.75f);            /* touches one corner only: too */
+    cmd->list(0);
+    assert(!vblank(0) && vblank(0) && tri_count == 14);
+    assert(at_x(0, 0) == 102.5 && at_x(0, 1) == 122.5);
+    /* Its far edge has no exact neighbour: it came 4 whole pixels. */
+    assert(at_x(2, 0) == 122.5 && at_x(2, 1) == 142.75);
+    assert(at_x(6, 0) == 142.75 && at_x(6, 1) == 162.75);
+    assert(at_x(4, 0) == 162.75 && at_x(4, 1) == 182.75 && at_x(5, 2) == 182.75);
+    assert(at_x(8, 0) == 124.75 && at_x(10, 0) == 184.75);
+    assert(psx_draw_list_stats_json(json, sizeof json));
+    assert(strstr(json, "\"blended\":2,\"moved\":0,\"no_partner\":2,\"joined\":2,"));
 
     /* Replacement textures stay native, and the title can ask why. */
     flip(); flip();

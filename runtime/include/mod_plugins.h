@@ -1556,7 +1556,8 @@ int psx_mod_set_local_mouse_capture_across_transitions(int enabled);
  * its GPU packets, name the memory they are in. A primitive is paired with the
  * one of the same owner at the same place in the range (and of the same GP0
  * kind). One without a partner, or one never named, is drawn as in the newer
- * frame. OpenGL only; nothing the guest can read changes. */
+ * frame, but a named polygon that shares an edge with ones that move goes with
+ * them, such as a map tile that just came into view. OpenGL only; nothing the guest can read changes. */
 #define PSX_MOD_DRAW_CUT  1u  /* do not blend this owner in this frame (it teleported) */
 #define PSX_MOD_DRAW_HOLD 2u  /* fixed to the screen: menus, text, cursors */
 /* [first, end) are guest addresses in main RAM or in memory from

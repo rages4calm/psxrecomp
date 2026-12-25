@@ -133,9 +133,13 @@ What is drawn:
 - Order, texture coordinates, textures, blending and clips are the newer list's.
   Positions and vertex colours move. Sprites and unprecise polygons move by whole
   output pixels, so they stay as sharp as native ones.
-- No partner, `HOLD`, `CUT`, unnamed, or moved too far: as in the newer list. That
-  is not an error. Something that enters at the screen edge has no partner in its
-  first frame, so a title that culls exactly at the edge should draw a margin.
+- Named polygons that share a corner in both lists move it by the same amount, also
+  when only one of them has an exact (PGXP) position, so no crack opens between
+  them. A polygon without a partner that shares an edge with ones that move goes
+  with them (`joined`): a map tile that has just come into view.
+- No partner and no such neighbour, `HOLD`, `CUT`, unnamed, or moved too far: as in
+  the newer list. That is not an error. What has left the newer list is not drawn,
+  so a title that culls exactly at the screen edge should draw a margin.
 - Nothing blended at all: the native picture stays.
 
 A picture is everything drawn into the hidden buffer between two changes of the
@@ -161,7 +165,7 @@ renderer draws its queued triangles together, and those are tested against the
 earlier ones but not against each other; the recorder notes where each such run
 ends, so an in-between picture hides the same surfaces as its neighbours.
 
-The debug command `draw_list` reports the last pair (blended, moved, no partner,
+The debug command `draw_list` reports the last pair (blended, moved, no partner, joined,
 jumped, held, unnamed) and those counts, and with `"png":"path","percent":50` saves the
 picture that far between the last two frames, with the window hidden too. 100
 draws the newer list unmoved, which must look like the native picture.

@@ -61,12 +61,21 @@ typedef struct Draw {
     uint8_t depth, depth_test;      /* z is known; the depth buffer tests it */
     float z[3];
     uint32_t run, clear;            /* tested: its run and depth clear, counted */
+    /* A polygon's corners as the game sent them: where two are the same, the
+     * polygons share that corner. */
+    uint8_t polygon;
+    int16_t px[3], py[3];
+    /* Newer frame: how far each corner came, and whether that is a whole number
+     * of native pixels. */
+    uint8_t moves, whole_move[3];
+    float mx[3], my[3];
 } Draw;
 typedef struct Command {
     uint64_t owner;
     uint32_t sub, first, draws;
     uint16_t kind;
     uint8_t named, flags, moved;
+    uint8_t lone;                   /* newer frame: no partner, stands still */
     float move[2];                  /* moved: new minus old place, native pixels */
     uint32_t match;                 /* newer frame: 1 + the older command */
 } Command;
@@ -89,7 +98,7 @@ typedef struct Frame {
     uint32_t epoch;
     /* GL owner: the result of pairing with an older frame. */
     uint32_t paired;
-    uint32_t blended, moved, alone, jumped, held, unnamed;
+    uint32_t blended, moved, alone, joined, jumped, held, unnamed;
 } Frame;
 
 static Frame s_frames[FRAMES];
@@ -99,7 +108,7 @@ static _Atomic uint32_t s_generation = 1;
 
 static struct {
     _Atomic uint64_t frames, shown, rendered, why[WHY_COUNT], late, not_ready, cut, wide_native;
-    _Atomic uint32_t primitives, blended, moved, alone, jumped, held, unnamed, period;
+    _Atomic uint32_t primitives, blended, moved, alone, joined, jumped, held, unnamed, period;
 } s_stats;
 static _Atomic int s_last_why, s_suspended, s_wide_refused;
 
@@ -526,7 +535,9 @@ static void tap_triangle(const GrDrawState *s, const int x[3], const int y[3], c
     wide_state(s, &d);
     material_state(s, &m);
     d.precise = s->precise != 0;
+    d.polygon = 1;
     for (int i = 0; i < 3; ++i) {
+        d.px[i] = (int16_t)x[i]; d.py[i] = (int16_t)y[i];
         d.x[i] = s->precise ? (float)s->precise_xy[i * 2] / 65536.0f : (float)x[i];
         d.y[i] = s->precise ? (float)s->precise_xy[i * 2 + 1] / 65536.0f : (float)y[i];
         d.color[i] = c[i];
@@ -767,6 +778,8 @@ static struct {
     PsxPresentationMaterial *materials;
     uint32_t triangle_room, material_room;
     uint32_t *hash, hash_room;
+    struct Corner *corners;
+    uint32_t corner_room;
 } G;
 static _Atomic int s_hold_mode;
 static _Atomic uint32_t s_move_limit = 48;
@@ -818,6 +831,124 @@ static float place_x(const Frame *f, const Draw *d, int i) {
 }
 static float place_y(const Frame *f, const Draw *d, int i) { return d->y[i] - (float)f->region.y; }
 
+/* ---- corners ------------------------------------------------------------ *
+ * Polygons that share an edge in the picture must still share it halfway. By
+ * themselves they would not: one that has just come into view has no partner
+ * and would stand still, and one whose exact position is known in only one of
+ * the two lists comes a fraction of a pixel further than its neighbour. So a
+ * corner has one movement for all polygons that meet there. */
+typedef struct Corner {
+    uint32_t at, from;              /* whole pixels in the newer and older picture */
+    float mx, my;
+    uint32_t uses;                  /* 0: free entry */
+    uint8_t exact;
+} Corner;
+static uint32_t corner_key(const Frame *f, const Draw *d, int i) {
+    const int x = d->px[i] - (d->wide_space ? 0 : f->region.x) + d->shift, y = d->py[i] - f->region.y;
+    return (uint32_t)(x & 0xFFFF) << 16 | (uint32_t)(y & 0xFFFF);
+}
+static uint32_t corner_first(uint32_t at) { return at * 2654435761u >> 7 & (G.corner_room - 1u); }
+static void corner_add(uint32_t at, uint32_t from, float mx, float my, int exact) {
+    uint32_t i = corner_first(at);
+    for (; G.corners[i].uses; i = (i + 1u) & (G.corner_room - 1u)) {
+        Corner *c = &G.corners[i];
+        if (c->at != at || c->from != from) continue;
+        if (exact && !c->exact) { c->mx = mx; c->my = my; c->exact = 1; }
+        ++c->uses;
+        return;
+    }
+    G.corners[i] = (Corner){ at, from, mx, my, 1, (uint8_t)exact };
+}
+/* from: the older place, or NULL for the one most polygons came from. */
+static const Corner *corner_find(uint32_t at, const uint32_t *from) {
+    const Corner *best = NULL;
+    for (uint32_t i = corner_first(at); G.corners[i].uses; i = (i + 1u) & (G.corner_room - 1u)) {
+        const Corner *c = &G.corners[i];
+        if (c->at == at && (from ? c->from == *from : !best || c->uses > best->uses)) best = c;
+    }
+    return best;
+}
+
+/* A command without a partner that shares an edge with ones that have one goes
+ * with them; a corner of its own goes as far as the shared ones on average. */
+static int join_neighbours(Frame *b, Command *c) {
+    uint32_t seen = 0;
+    int shared = 0, edge = 0;
+    float mx = 0, my = 0;
+    for (uint32_t k = 0; k < c->draws; ++k) {
+        const Draw *d = &b->draws[c->first + k];
+        if (!d->polygon) return 0;
+        for (int j = 0; j < 3; ++j) {
+            const uint32_t at = corner_key(b, d, j);
+            const Corner *n = corner_find(at, NULL);
+            if (!n) continue;
+            edge |= shared && at != seen;
+            seen = at;
+            ++shared; mx += n->mx; my += n->my;
+        }
+    }
+    if (!edge) return 0;
+    mx /= (float)shared; my /= (float)shared;
+    for (uint32_t k = 0; k < c->draws; ++k) {
+        Draw *d = &b->draws[c->first + k];
+        for (int j = 0; j < 3; ++j) {
+            const uint32_t at = corner_key(b, d, j);
+            const Corner *n = corner_find(at, NULL);
+            if (!n) { corner_add(at, at, mx, my, 1); n = corner_find(at, NULL); }
+            d->mx[j] = n->mx; d->my[j] = n->my; d->whole_move[j] = !n->exact;
+        }
+        d->moves = 1;
+    }
+    return 1;
+}
+
+static int move_corners(const Frame *a, Frame *b) {
+    uint32_t room = 1024;
+    while (room < b->draw_count * 6u) room *= 2u;
+    if (room > G.corner_room) {
+        Corner *p = (Corner *)realloc(G.corners, room * sizeof *p);
+        if (!p) return 0;
+        G.corners = p; G.corner_room = room;
+    }
+    memset(G.corners, 0, G.corner_room * sizeof *G.corners);
+    for (uint32_t i = 0; i < b->draw_count; ++i) b->draws[i].moves = 0;
+    for (int pass = 0; pass < 2; ++pass)
+        for (uint32_t i = 0; i < b->command_count; ++i) {
+            const Command *c = &b->commands[i];
+            if (!c->match || c->match == (uint32_t)MATCH_MOVED) continue;
+            const Draw *o = &a->draws[a->commands[c->match - 1u].first];
+            for (uint32_t k = 0; k < c->draws; ++k, ++o) {
+                Draw *d = &b->draws[c->first + k];
+                if (!d->polygon || !o->polygon) continue;
+                for (int j = 0; j < 3; ++j) {
+                    const uint32_t at = corner_key(b, d, j), from = corner_key(a, o, j);
+                    if (!pass) {
+                        const int exact = d->precise && o->precise;
+                        corner_add(at, from,
+                                   exact ? place_x(b, d, j) - place_x(a, o, j) : (float)((int16_t)(at >> 16) - (int16_t)(from >> 16)),
+                                   exact ? place_y(b, d, j) - place_y(a, o, j) : (float)((int16_t)at - (int16_t)from), exact);
+                        continue;
+                    }
+                    const Corner *n = corner_find(at, &from);
+                    d->mx[j] = n->mx; d->my[j] = n->my; d->whole_move[j] = !n->exact;
+                }
+                d->moves = 1;
+            }
+        }
+    /* A row of new tiles: each one that joined gives the next its corners. */
+    for (int again = 1, round = 0; again && round < 8; ++round) {
+        again = 0;
+        for (uint32_t i = 0; i < b->command_count; ++i) {
+            Command *c = &b->commands[i];
+            if (!c->lone || !join_neighbours(b, c)) continue;
+            c->lone = 0;
+            --b->alone; ++b->joined;
+            again = 1;
+        }
+    }
+    return 1;
+}
+
 /* Find each named command of b in a. The older frame's commands are chained by
  * hash; the k-th use of one name matches the k-th. */
 static int pair_frames(const Frame *a, Frame *b) {
@@ -838,10 +969,11 @@ static int pair_frames(const Frame *a, Frame *b) {
         G.hash[at] = i + 1u;        /* equal names stay in list order */
     }
     const float limit = (float)atomic_load(&s_move_limit);
-    b->blended = b->moved = b->alone = b->jumped = b->held = b->unnamed = 0;
+    b->blended = b->moved = b->alone = b->joined = b->jumped = b->held = b->unnamed = 0;
     for (uint32_t i = 0; i < b->command_count; ++i) {
         Command *c = &b->commands[i];
         c->match = 0;
+        c->lone = 0;
         if (!c->named) { ++b->unnamed; continue; }
         if (c->flags & (PSX_MOD_DRAW_CUT | PSX_MOD_DRAW_HOLD)) { ++b->held; continue; }
         if (c->moved) {             /* the title knows: no partner needed */
@@ -859,9 +991,9 @@ static int pair_frames(const Frame *a, Frame *b) {
                 break;
             }
         }
-        if (!found) { ++b->alone; continue; }
+        if (!found) { ++b->alone; c->lone = 1; continue; }
         const Command *o = &a->commands[found - 1u];
-        if (o->draws != c->draws) { ++b->alone; continue; }
+        if (o->draws != c->draws) { ++b->alone; c->lone = 1; continue; }
         int usable = 1, near_enough = 1;
         for (uint32_t k = 0; k < c->draws && usable; ++k) {
             const Draw *n = &b->draws[c->first + k], *p = &a->draws[o->first + k];
@@ -870,16 +1002,18 @@ static int pair_frames(const Frame *a, Frame *b) {
                 if (fabsf(place_x(b, n, j) - place_x(a, p, j)) > limit ||
                     fabsf(place_y(b, n, j) - place_y(a, p, j)) > limit) near_enough = 0;
         }
-        if (!usable) { ++b->alone; continue; }
+        if (!usable) { ++b->alone; c->lone = 1; continue; }
         if (!near_enough) { ++b->jumped; continue; }
         c->match = found;
         ++b->blended;
     }
+    if (!move_corners(a, b)) return 0;
     b->paired = a->serial + 1u;
     atomic_store(&s_stats.primitives, b->command_count);
     atomic_store(&s_stats.blended, b->blended);
     atomic_store(&s_stats.moved, b->moved);
     atomic_store(&s_stats.alone, b->alone);
+    atomic_store(&s_stats.joined, b->joined);
     atomic_store(&s_stats.jumped, b->jumped);
     atomic_store(&s_stats.held, b->held);
     atomic_store(&s_stats.unnamed, b->unnamed);
@@ -985,10 +1119,10 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
         float x = d->x[j], y = d->y[j], now[4];
         if (d->fill) fill_color(d->color[j], b->accurate, now);
         else for (int e = 0; e < 4; ++e) now[e] = e < 3 ? (float)(d->color[j] >> (8 * e) & 255u) / 255.0f : 1.0f;
-        if (o || move) {
-            float mx = out->back * (move ? move[0] : place_x(b, d, j) - place_x(a, o, j));
-            float my = out->back * (move ? move[1] : place_y(b, d, j) - place_y(a, o, j));
-            if (!d->precise && out->grid > 0) {   /* whole output pixels keep sprites sharp */
+        if (o || move || d->moves) {
+            float mx = out->back * (d->moves ? d->mx[j] : move ? move[0] : place_x(b, d, j) - place_x(a, o, j));
+            float my = out->back * (d->moves ? d->my[j] : move ? move[1] : place_y(b, d, j) - place_y(a, o, j));
+            if ((d->moves ? d->whole_move[j] : !d->precise) && out->grid > 0) {   /* whole output pixels keep sprites sharp */
                 mx = floorf(mx * out->grid + 0.5f) / out->grid;
                 my = floorf(my * out->grid + 0.5f) / out->grid;
             }
@@ -1239,7 +1373,7 @@ int psx_draw_list_stats_json(char *out, size_t capacity) {
     int n = snprintf(out, capacity,
         "\"mode\":\"%s\",\"supported\":%s,\"active\":%s,\"late_mode\":%s,\"max_move\":%u,"
         "\"frames\":%llu,\"shown\":%llu,\"rendered\":%llu,"
-        "\"last\":{\"primitives\":%u,\"blended\":%u,\"moved\":%u,\"no_partner\":%u,\"jumped\":%u,\"held\":%u,"
+        "\"last\":{\"primitives\":%u,\"blended\":%u,\"moved\":%u,\"no_partner\":%u,\"joined\":%u,\"jumped\":%u,\"held\":%u,"
         "\"unnamed\":%u,\"vblanks\":%u},"
         "\"next_not_drawn\":%llu,\"drew_after_handover\":%llu,\"cut\":%llu,\"wide_native\":%llu,\"native\":{",
         modes[s_mode], s_supported ? "true" : "false", s_installed ? "true" : "false",
@@ -1247,6 +1381,7 @@ int psx_draw_list_stats_json(char *out, size_t capacity) {
         (unsigned long long)atomic_load(&s_stats.frames), (unsigned long long)atomic_load(&s_stats.shown),
         (unsigned long long)atomic_load(&s_stats.rendered), atomic_load(&s_stats.primitives),
         atomic_load(&s_stats.blended), atomic_load(&s_stats.moved), atomic_load(&s_stats.alone),
+        atomic_load(&s_stats.joined),
         atomic_load(&s_stats.jumped),
         atomic_load(&s_stats.held), atomic_load(&s_stats.unnamed), atomic_load(&s_stats.period),
         (unsigned long long)atomic_load(&s_stats.not_ready), (unsigned long long)atomic_load(&s_stats.late),
