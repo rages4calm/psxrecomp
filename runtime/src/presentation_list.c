@@ -467,8 +467,8 @@ static int material_texture(const GrDrawState *s, PsxPresentationMaterial *m, ui
     m->texpage = texpage;
     m->clut_x = clut_x & (VRAM_W - 1); m->clut_y = clut_y & (VRAM_H - 1);
     for (int k = 0; k < 4; ++k) m->uv_limits[k] = (uint16_t)limits[k];
-    const int filter = gr_texture_filter();
-    m->filter = (uint8_t)(filter == 2 && (rect || !(s->precise || s->perspective)) ? 0 : filter & 3);
+    const int filter = gr_texture_filter(), world = !rect && (s->precise || s->perspective);
+    m->filter = (uint8_t)((filter == 2 && !world ? 0 : filter & 3) | (world ? PSX_PRESENTATION_FILTER_LOD : 0));
 
     const int whole = (s->texture_window & 0x3FFu) != 0;
     const int u0 = whole ? 0 : limits[0], u1 = whole ? 255 : limits[2];

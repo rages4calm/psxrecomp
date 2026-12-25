@@ -5,7 +5,8 @@
  *   - half way, a named quad at x 10 then 20 is at 15 and an unnamed one is
  *     where the newer list has it, also in the pictures the window shows
  *   - guest VRAM is the same words with smooth motion on and off
- *   - with the PGXP depth buffer, perspective colours and widened seams too
+ *   - with the PGXP depth buffer, perspective colours and widened seams too,
+ *     and with mipmapped, anisotropic textures
  *   - the private target is no larger than the picture, also with a graphics card
  *     whose largest surface is, and says so when there is no room for it
  *   - what may glow and how deep it is, for post effects, as in the native one
@@ -418,6 +419,10 @@ int main(void) {
         gl_renderer_pgxp_render_stats(&tested, NULL, &seams);
         check(tested && seams, "the scene uses the depth buffer and widened seams");
     }
+    gl_renderer_set_texture_lod(1, 8);
+    s_deep = 1;
+    both(0, 1, 0);                          /* 1x: smaller than its texels */
+    gl_renderer_set_texture_lod(0, 1);
     /* The same with a glow on, whose chain reads the mask, and one for depth. */
     s_post = 1;
     gl_renderer_set_bloom(1.0f);

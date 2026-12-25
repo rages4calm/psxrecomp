@@ -702,7 +702,7 @@ static int pgpu_validate(const PsxPresentationTriangle *tri,uint32_t count,
     for(uint32_t i=0;i<count;++i) {
         if(tri[i].resource>=materials)return 0;
         const PsxPresentationMaterial *m=&mat[tri[i].resource];
-        if(m->semi< -1 || m->semi>3 || m->filter>3 || (m->flags&~63u) ||
+        if(m->semi< -1 || m->semi>3 || (m->filter&~PSX_PRESENTATION_FILTER_LOD)>3 || (m->flags&~63u) ||
             ((m->flags&PSX_PRESENTATION_PLACED) && (!isfinite(m->scale_x) || m->scale_x<=0 ||
                 m->scale_x>1000 || !isfinite(m->center_x))) ||
             (m->texture_window&~0xFFFFFu) || m->clip[0]<0 || m->clip[1]<0 ||
@@ -746,7 +746,7 @@ static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle 
         for(unsigned k=0;k<4;++k)out[14+k]=m->uv_limits[k];
         out[18]=(m->semi<0?0:m->semi+1)+((m->flags&PSX_PRESENTATION_DITHER)?8:0);
         out[19]=(tri->flags&PSX_PRESENTATION_AFFINE_UV)?0:(float)v->reciprocal_z;
-        out[20]=(float)m->texture_window;out[26]=m->filter;
+        out[20]=(float)m->texture_window;out[26]=s_tex_lod?m->filter:m->filter&3;
     }
 }
 static void pgpu_geometry_vertices(float *vertices,const PsxPresentationTriangle *tri,const PsxPresentationMaterial *m) {
@@ -875,7 +875,7 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     }
     pgpu_program_state(s_pgpu_geo_prog);pgpu_program_state(s_pgpu_tex_prog);
     pgpu_uniform_i(s_pgpu_tex_prog,"u_vram",0);pgpu_uniform_i(s_pgpu_tex_prog,"u_palette",1);
-    pgpu_uniform_i(s_pgpu_tex_prog,"u_hd_texture",2);pgpu_uniform_i(s_pgpu_tex_prog,"u_aniso",1);
+    pgpu_uniform_i(s_pgpu_tex_prog,"u_hd_texture",2);pgpu_uniform_i(s_pgpu_tex_prog,"u_aniso",s_tex_aniso);
     float place[2][3]={{(float)-s_pgpu_view_x,1,0},{(float)-s_pgpu_view_x,1,0}};   /* pgpu_program_state */
     int needs_stencil=strict;
     for(uint32_t i=0;i<count && !needs_stencil;++i)
