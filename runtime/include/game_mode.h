@@ -28,6 +28,13 @@ int psx_game_mode_detect(const PsxGameModeEnv *env, const char **why);
  * own Fullscreen setting is off. The launcher's other modes ask for nothing. */
 int psx_launcher_mode_fullscreen(const char *recomplauncher_mode, int fullscreen);
 
+/* 1 when a restart from the in-game menu must not hand the environment variable
+ * `name` on. A cold restart drops a start from a save state or a replay
+ * (PSX_LOAD_SLOT, PSX_REPLAY_FILE), or it would repeat every time. Without a
+ * fullscreen mode of this run (fullscreen_run 0) the player's own choice
+ * counts, and RECOMPLAUNCHER_MODE would overrule a chosen window. */
+int psx_restart_drops_env(const char *name, int cold, int fullscreen_run);
+
 #ifdef __cplusplus
 }
 #endif

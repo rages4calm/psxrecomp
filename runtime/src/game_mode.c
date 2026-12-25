@@ -9,6 +9,11 @@ int psx_launcher_mode_fullscreen(const char *mode, int fullscreen) {
     return mode && strcmp(mode, "bigpicture") == 0 && fullscreen == 0;
 }
 
+int psx_restart_drops_env(const char *name, int cold, int fullscreen_run) {
+    if (strcmp(name, "RECOMPLAUNCHER_MODE") == 0) return !fullscreen_run;
+    return cold && (strcmp(name, "PSX_LOAD_SLOT") == 0 || strcmp(name, "PSX_REPLAY_FILE") == 0);
+}
+
 int psx_game_mode_detect(const PsxGameModeEnv *e, const char **why) {
     const char *dummy;
     if (!why) why = &dummy;

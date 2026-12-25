@@ -20377,23 +20377,23 @@ void ovl_session_service(void) {
 /* The disc this session booted (the launcher's choice included), for the
  * menu's restart straight back into the game. */
 std::string g_ovl_session_disc;
+/* The relaunched process inherits this environment, less what must not repeat. */
+void ovl_relaunch_env(int cold) {
+    for (const char* name : {"PSX_LOAD_SLOT", "PSX_REPLAY_FILE", "RECOMPLAUNCHER_MODE"}) {
+        if (!psx_restart_drops_env(name, cold, g_fullscreen_run)) continue;
+#if defined(_WIN32)
+        _putenv_s(name, "");
+#else
+        unsetenv(name);
+#endif
+    }
+}
 /* Restart into the game: the original arguments, then --no-launcher and the
  * mounted disc (a later --disc wins), so a quick restart neither shows the
  * launcher nor falls back to disc 1 of a multi-disc game. */
 void ovl_relaunch_into_game(void) {
-    /* The relaunched process inherits this environment. A start from a save
-     * state or a replay (PSX_LOAD_SLOT, PSX_REPLAY_FILE, set by the launcher's
-     * Start from or by the player) would repeat at every restart; Restart game
-     * is a cold boot, so it drops them. A settings restart keeps them. */
-    if (g_ovl_restart_cold.exchange(0)) {
-        for (const char* name : {"PSX_LOAD_SLOT", "PSX_REPLAY_FILE"}) {
-#if defined(_WIN32)
-            _putenv_s(name, "");
-#else
-            unsetenv(name);
-#endif
-        }
-    }
+    /* Restart game is a cold boot, a settings restart is not. */
+    ovl_relaunch_env(g_ovl_restart_cold.exchange(0));
     std::string disc;
     const int boot_disc = g_ovl_boot_disc.exchange(0);
     const int mounted = boot_disc > 0 ? boot_disc : mh_disc_mounted();
@@ -20699,6 +20699,7 @@ static void host_pause_service(void) {
                 std::fflush(stdout);
                 psx_crash_trace_set_exit_origin("menu_to_launcher");
                 shutdown_runtime();
+                ovl_relaunch_env(0);
                 const char* extra[1] = {"--launcher"};
                 psx_relaunch_self_with(g_main_argc, g_main_argv, extra, 1);
                 std::fprintf(stderr, "psxrecomp: relaunch failed (%s)\n", std::strerror(errno));

@@ -38,7 +38,8 @@ the player's Fullscreen setting is off. An exclusive or borderless choice is
 kept. Nothing else changes, and any other value is ignored.
 
 The setting itself is not changed, here or in Game Mode. Picking a mode in the
-in-game menu is the player's choice and is saved as usual.
+in-game menu is the player's choice and is saved as usual. A restart from
+the menu then no longer opens fullscreen because of `RECOMPLAUNCHER_MODE`.
 
 ## Log
 
