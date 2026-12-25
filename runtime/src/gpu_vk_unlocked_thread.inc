@@ -692,8 +692,7 @@ static int ut_present_slot(const UtSlot *sl, const UtPair *p, uint64_t target) {
         p_vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
         VkViewport view = { (float)dst[0].x, (float)dst[0].y,
                             (float)(dst[1].x - dst[0].x), (float)(dst[1].y - dst[0].y), 0.0f, 1.0f };
-        VkRect2D sci = { { dst[0].x, dst[0].y },
-                         { (uint32_t)(dst[1].x - dst[0].x), (uint32_t)(dst[1].y - dst[0].y) } };
+        VkRect2D sci = present_scissor(dst);
         p_vkCmdSetViewport(cb, 0, 1, &view);
         p_vkCmdSetScissor(cb, 0, 1, &sci);
         p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pp_pipe);

@@ -2764,6 +2764,21 @@ static void picture_shown(const VkOffset3D at[2], int column, int columns, int l
         (float)column, (float)s_picture_line, (float)columns, (float)lines });
 }
 
+/* A whole-step rect can start left of the window and end right of it
+ * (integer_fit.h); a scissor or a blit must stay inside the image. */
+static void clamp_to_swapchain(VkOffset3D r[2]) {
+    for (int i = 0; i < 2; i++) {
+        if (r[i].x < 0) r[i].x = 0;
+        if (r[i].x > (int)s_sc_extent.width) r[i].x = (int)s_sc_extent.width;
+    }
+}
+static VkRect2D present_scissor(const VkOffset3D dst[2]) {
+    VkOffset3D r[2] = { dst[0], dst[1] };
+    clamp_to_swapchain(r);
+    return (VkRect2D){ { r[0].x, r[0].y },
+                       { (uint32_t)(r[1].x - r[0].x), (uint32_t)(r[1].y - r[0].y) } };
+}
+
 /* ---- opaque swapchain present pass --------------------------------------- */
 /* The plain present path blitted the VRAM image into the swapchain with
  * vkCmdBlitImage, which copies alpha too. VRAM alpha is the PSX mask/STP bit
@@ -2976,8 +2991,7 @@ static int pp_draw(VkCommandBuffer cb, uint32_t idx, uint32_t fr, VkImageView sr
     p_vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
     VkViewport view = { (float)dst[0].x, (float)dst[0].y,
                         (float)(dst[1].x - dst[0].x), (float)(dst[1].y - dst[0].y), 0.0f, 1.0f };
-    VkRect2D sci = { { dst[0].x, dst[0].y },
-                     { (uint32_t)(dst[1].x - dst[0].x), (uint32_t)(dst[1].y - dst[0].y) } };
+    VkRect2D sci = present_scissor(dst);
     p_vkCmdSetViewport(cb, 0, 1, &view);
     p_vkCmdSetScissor(cb, 0, 1, &sci);
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pp_pipe);
@@ -3220,6 +3234,7 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     blit.dstSubresource.layerCount = 1;
     blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
+    clamp_to_swapchain(blit.dstOffsets);
 
     img_to(cb, image, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     p_vkCmdBlitImage(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -3341,6 +3356,7 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
     blit.srcOffsets[1].x = src_w; blit.srcOffsets[1].y = src_h; blit.srcOffsets[1].z = 1;
     blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; blit.dstSubresource.layerCount = 1;
     blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
+    clamp_to_swapchain(blit.dstOffsets);
     p_vkCmdBlitImage(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      1, &blit, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     finish_present(cb, sc, idx, fr);
@@ -3407,6 +3423,7 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
     blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     blit.dstSubresource.layerCount = 1;
     blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
+    clamp_to_swapchain(blit.dstOffsets);
     p_vkCmdBlitImage(cb, s_wide_img[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                      sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      1, &blit, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
@@ -5510,6 +5527,7 @@ int vk_renderer_present_geometry_extra(uint64_t version) {
         blit.srcOffsets[1].z = 1;
         blit.dstSubresource = blit.srcSubresource;
         blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
+        clamp_to_swapchain(blit.dstOffsets);
         img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         p_vkCmdBlitImage(cb, color->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                          sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,

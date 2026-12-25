@@ -1156,7 +1156,9 @@ are one screen pixel wider or taller than others, so 2D art looks uneven. With
 `integer_scaling = true` the picture is the largest whole number of steps that
 fits, centred on black (or the bezel). At 4:3 a step is 320 columns by the lines
 the game shows (240, 224...), with guest pixels square: 1280x960 in a 1920x1080
-window, each guest pixel 4x4. A wide aspect uses its own columns. A window
+window, each guest pixel 4x4. A wide aspect uses its own columns; where they are
+the aspect's width rounded up (534 for 533.3 at 20:9), at most one column in all
+may hang over the sides, so the picture still fills a 1600x720 window. A window
 smaller than one step keeps the normal fit.
 
 High-resolution modes (640 wide, 448 or 480 lines) keep the same size and are

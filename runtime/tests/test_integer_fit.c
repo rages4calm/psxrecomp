@@ -34,6 +34,17 @@ int main(void) {
     assert(fit(1920, 1080, 16, 9, 428, 240) && is(104, 60, 1712, 960));
     assert(fit(1920, 1080, 16, 9, 0, 0) && is(106, 60, 1708, 960));
     assert(fit(3440, 1440, 21, 9, 560, 240) && is(40, 0, 3360, 1440));
+    /* A wide frame is rounded up to whole columns (534 for 533.3): it still
+     * uses the full height, with at most one column over the edges. */
+    assert(fit(1600, 720, 20, 9, 534, 240) && is(-1, 0, 1602, 720));
+    assert(fit(3200, 1440, 20, 9, 534, 240) && is(-2, 0, 3204, 1440));
+    assert(fit(5120, 1440, 32, 9, 854, 240) && is(-2, 0, 5124, 1440));
+    assert(fit(3440, 1440, 43, 18, 574, 240) && is(-2, 0, 3444, 1440));
+    assert(fit(1280, 720, 16, 9, 342, 240) && is(0, 0, 1281, 720));
+    assert(fit(2560, 1440, 16, 9, 342, 240) && is(-1, 0, 2562, 1440));
+    assert(fit(1599, 720, 20, 9, 534, 240) && is(265, 120, 1068, 480));
+    /* A source that really is wider stays inside. */
+    assert(fit(1280, 720, 16, 9, 430, 240) && is(210, 120, 860, 480));
     /* Smaller than one step, or no window: the caller's normal fit. */
     assert(!fit(319, 480, 4, 3, 320, 240) && !fit(640, 239, 4, 3, 320, 240));
     assert(!fit(0, 0, 4, 3, 320, 240));

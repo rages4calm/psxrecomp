@@ -14,7 +14,11 @@
  * half: their pixels are even when the step count is. The width takes the
  * source's own columns when they are the aspect's to within 1/32 (a wide
  * frame of 428 for 426.7); a 256, 368 or 512 wide mode fills the same width as
- * a 320 one, as on a TV, so its columns are only even when the maths allows. */
+ * a 320 one, as on a TV, so its columns are only even when the maths allows.
+ *
+ * Columns that are only the aspect's width rounded up (534 for 533.3) do not
+ * cost a step: the rectangle may then hang one column in all over the sides,
+ * so x can be negative and x + w larger than ww. */
 static inline int psx_integer_fit(int ww, int wh, int num, int den,
                                   int src_w, int src_h,
                                   int *x, int *y, int *w, int *h) {
@@ -26,8 +30,12 @@ static inline int psx_integer_fit(int ww, int wh, int num, int den,
     const int off = own > cols ? own - cols : cols - own;
     if (own > 0 && off * 32 <= cols) cols = own;
     if (cols < 1) return 0;
-    int k = wh / lines;
-    if (ww / cols < k) k = ww / cols;
+    int k = ww / cols;
+    if (cols * den - 240 * num <= den) {
+        const int exact = (int)((long long)ww * den / (240LL * num));
+        if (exact > k) k = exact;
+    }
+    if (wh / lines < k) k = wh / lines;
     if (k < 1) return 0;   /* smaller than one step: the caller's normal fit */
     *w = k * cols;
     *h = k * lines;
