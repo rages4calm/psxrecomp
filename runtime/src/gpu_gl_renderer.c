@@ -2217,6 +2217,7 @@ static const char *TEX_VS =
     "flat out int v_twin;\n"
     "flat out vec4 v_hd_source; flat out int v_hd_mode;\n"
     "flat out int v_filter;\n"
+    "flat out int v_seam; flat out vec4 v_uv_range;\n"
     "smooth out vec3 v_col_p; flat out int v_cp;\n"
     "linear_var out float v_b3d;   /* bloom source: 1 on a PGXP 3D vertex */\n"
     "linear_var out vec2 v_npos;  /* native VRAM position (dithering) */\n"
@@ -2230,7 +2231,11 @@ static const char *TEX_VS =
     "  v_twin = int(a_twin + 0.5);\n"
     "  v_filter = int(a_filter + 0.5);\n"
     "  v_hd_source=a_hd_source; v_hd_mode=int(a_hd_mode+0.5);\n"
-    "  v_limits = ivec4(floor(a_limits + 0.5));\n"
+    "  ivec4 lim = ivec4(floor(a_limits + 0.5));\n"
+    "  v_limits = lim & 255;\n"
+    "  /* A widened triangle (seam_uv_range) also carries its own UV range. */\n"
+    "  v_seam = lim.x > 255 ? 1 : 0;\n"
+    "  v_uv_range = vec4((lim >> 8) - 1) / 16.0;\n"
     "  /* u_shift: align GL's center-sample grid with the PS1 integer grid (see\n"
     "   * GEO_VS) so interpolated uv at a fragment equals the PS1 DDA value. */\n"
     "  float xb = a_pos.x;\n"
@@ -2275,6 +2280,7 @@ static const char *TEX_FS =
     "flat in int v_dith;      /* dither-eligible (modulated polygon, E1 bit 9) */\n"
     "flat in int v_twin;      /* texture window, GP0(E2h) bits 0..19 */\n"
     "flat in int v_filter;    /* sampling mode belongs to this primitive */\n"
+    "flat in int v_seam; flat in vec4 v_uv_range; /* widened: UVs before it */\n"
     "flat in vec4 v_hd_source; flat in int v_hd_mode;\n"
     "uniform sampler2D u_hd_texture;\n"
     "uniform usampler2D u_vram;\n"
@@ -2451,6 +2457,10 @@ static const char *TEX_FS =
     "   * default is the PS1's affine (noperspective) mapping. */\n"
     "  vec2 uv = (v_persp != 0) ? v_uv_p : LINEAR(v_uv);\n"
     "  vec2 dx=dFdx(uv), dy=dFdy(uv);\n"
+    "  /* The pixels a widened edge adds repeat the triangle's own edge texel.\n"
+    "   * v_limits is not enough: it can include the end texel no pixel of the\n"
+    "   * triangle reaches, and it applies after the wrap to 0..255. */\n"
+    "  if (v_seam != 0) uv = clamp(uv, v_uv_range.xy, max(v_uv_range.xy, v_uv_range.zw - 1.0/32.0));\n"
     "  vec2 uv0=uv, dx0=dx, dy0=dy;   /* the PS1 sample point (texture_lod) */\n"
     "  if (v_hd_mode == 5) {\n"
     "    /* Indexed replacement: red = CLUT index (alpha 0 = transparent),\n"
@@ -5077,10 +5087,24 @@ static int seam_geo(float *v, float z[3]) {
     for (int i = 0; i < 3; i++) { v[i * 6] = x[i]; v[i * 6 + 1] = y[i]; }
     return 1;
 }
+/* The triangle's own UV range, before widening moves its corners, packed above
+ * the 8-bit sampling limits (a_limits, TEX_VS) in 1/16 texels: exact as a
+ * float, and the vertex stays TEXV floats. */
+static void seam_uv_range(float *t) {
+    for (int axis = 0; axis < 2; axis++) {
+        const float a = t[2 + axis], b = t[TEXV + 2 + axis], c = t[2 * TEXV + 2 + axis];
+        const float lo = ceilf(fminf(a, fminf(b, c)) * 16.0f), hi = floorf(fmaxf(a, fmaxf(b, c)) * 16.0f);
+        for (int i = 0; i < 3; i++) {
+            t[i * TEXV + 14 + axis] += 256.0f * (fmaxf(lo, 0.0f) + 1.0f);
+            t[i * TEXV + 16 + axis] += 256.0f * (fmaxf(hi, 0.0f) + 1.0f);
+        }
+    }
+}
 static int seam_tex(float *t, float z[3], int perspective) {
     float x[3], y[3], B[3][3];
     for (int i = 0; i < 3; i++) { x[i] = t[i * TEXV]; y[i] = t[i * TEXV + 1]; }
     if (!seam_expand(x, y, pgxp_seam_width(), B)) return 0;
+    seam_uv_range(t);
     float q[3] = { t[19], t[TEXV + 19], t[2 * TEXV + 19] };
     float qc[3] = { 1.0f / z[0], 1.0f / z[1], 1.0f / z[2] };
     seam_attr(B, t + 2, TEXV, 2, perspective ? q : NULL);          /* uv  */
