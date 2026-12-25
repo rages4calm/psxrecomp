@@ -1448,6 +1448,17 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         add_test(NAME host_android_test COMMAND host_android_test)
     endif()
 
+    # The software renderer's picture on a Windows PC without OpenGL.
+    if(WIN32 AND PSX_SDL3)
+        add_executable(sdl_render_driver_test tests/test_sdl_render_driver.c)
+        target_include_directories(sdl_render_driver_test PRIVATE
+            include ${PSX_SDL_INCLUDE_DIRS})
+        target_compile_definitions(sdl_render_driver_test PRIVATE SDL_MAIN_HANDLED PSX_SDL3=1)
+        target_link_libraries(sdl_render_driver_test PRIVATE ${PSX_SDL_LIBRARIES})
+        add_test(NAME sdl_render_driver_test COMMAND sdl_render_driver_test)
+        set_tests_properties(sdl_render_driver_test PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+
     # One set of controller settings, applied before either launch path starts
     # SDL's gamepads.
     add_executable(host_controller_hints_test tests/test_host_controller_hints.c)

@@ -52,6 +52,11 @@ static inline SDL_Window *psx_sdl_create_window(
     return SDL_CreateWindow(title, w, h, (SDL_WindowFlags)flags);
 }
 
+/* SDL_HINT_RENDER_DRIVER for the software renderer's picture on Windows.
+ * OpenGL first: it keeps clear of GDI (see main.cpp). The others are for a PC
+ * where it cannot start; SDL tries no driver that is not named. */
+#define PSX_SDL_RENDER_DRIVERS "opengl,direct3d11,direct3d12,direct3d,software"
+
 static inline SDL_Renderer *psx_sdl_create_renderer(
     SDL_Window *window, int driver_index, Uint32 flags)
 {
@@ -289,6 +294,9 @@ static inline int psx_sdl_cond_wait_timeout(
 #else
 
 #include <SDL.h>
+
+/* As above; SDL2 takes one name only. */
+#define PSX_SDL_RENDER_DRIVERS "opengl"
 
 #define PSX_SDL_WINDOW_HIGH_DENSITY SDL_WINDOW_ALLOW_HIGHDPI
 

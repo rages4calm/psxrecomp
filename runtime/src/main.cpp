@@ -2953,7 +2953,7 @@ static int ensure_sw_sdl_present(void) {
         return -1;
     if (!sdl_renderer) {
 #ifdef _WIN32
-        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, PSX_SDL_RENDER_DRIVERS);
 #endif
         Uint32 rflags = SDL_RENDERER_ACCELERATED |
                         (present_effective_swap_interval() != 0
@@ -24805,11 +24805,13 @@ session_reboot:
         game_w, game_h,
         win_flags
     );
+    std::string no_gl_window;   /* why; the next SDL call may replace SDL's text */
     if (!sdl_window && g_video_renderer == 1) {
-        /* No OpenGL window at all: gl_renderer_init_context below fails on a
-         * plain one, and the software renderer takes over. */
+        /* No OpenGL window at all: the software renderer takes over on a
+         * plain one. */
+        no_gl_window = SDL_GetError();
         std::fprintf(stdout, "psxrecomp: OpenGL window failed (%s); trying a plain one\n",
-                     SDL_GetError());
+                     no_gl_window.c_str());
         configure_software_present_attributes();
         win_flags &= ~(Uint32)SDL_WINDOW_OPENGL;
         sdl_window = SDL_CreateWindow(window_title.c_str(),
@@ -24889,7 +24891,8 @@ session_reboot:
         (void)gl_renderer_set_post_aa(g_video_post_aa);
         gl_renderer_set_bloom(g_video_bloom);
         gl_renderer_set_post_shader(g_video_post_shader.c_str());
-        g_gl_active = (gl_renderer_init_context(sdl_window) != 0);
+        g_gl_active = no_gl_window.empty() ? gl_renderer_init_context(sdl_window) != 0
+                                           : gl_renderer_no_window(no_gl_window.c_str()) != 0;
         dynres_setup();
         psx_video_current(&g_video_boot);  /* boot snapshot for restart-only rows */
         recomp_overlay_setup(argv[0], s_picker_game_name, disc_path_str,
@@ -24980,7 +24983,7 @@ session_reboot:
      * fall back progressively if a driver can't provide vsync/accel. */
   if (!g_gl_active && !g_vk_active) {
 #ifdef _WIN32
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, PSX_SDL_RENDER_DRIVERS);
 #endif
     /* PRESENTVSYNC only when driver vsync owns cadence; otherwise the
      * wall-clock pacer holds 59.94Hz (may tear). */

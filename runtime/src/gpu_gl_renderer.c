@@ -7144,6 +7144,11 @@ int gl_renderer_init_context(SDL_Window *win) {
     return 1;
 }
 
+int gl_renderer_no_window(const char *why) {
+    snprintf(s_failure, sizeof s_failure, "no OpenGL window (%s)", why);
+    return 0;
+}
+
 /* Set the GL swap interval (vsync mode): 1=vsync, 0=immediate, -1=adaptive.
  * Safe to call before or after context creation; applies live when a context
  * exists. Adaptive falls back to vsync if unsupported. */

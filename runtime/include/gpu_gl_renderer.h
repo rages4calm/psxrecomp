@@ -24,6 +24,9 @@ int  gl_renderer_init_context(struct SDL_Window *win);
  * line or a shader log, and the driver's name if it got that far. "" if it
  * did not fail. Same thread. */
 const char *gl_renderer_failure(void);
+/* In place of gl_renderer_init_context when no window with SDL_WINDOW_OPENGL
+ * could be made: keeps `why` as the failure and returns 0. */
+int  gl_renderer_no_window(const char *why);
 /* Select a retained immutable bank for the next textured submission; zero
  * selects live VRAM. Emulation/GL owning thread only. Returns 0 if unavailable. */
 int gl_renderer_select_texture_bank(uint16_t id);

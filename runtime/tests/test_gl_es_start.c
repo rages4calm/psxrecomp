@@ -207,6 +207,8 @@ int main(void) {
     fails("no memory at all", "GL surface 1024x512 refused (0x505)", 1);
     driver.max_height = 0;
     gr_set_scale(1);
+    check(gl_renderer_no_window("no surface") == 0 && strstr(gl_renderer_failure(), "no surface"),
+          "the window's own error is the reason");
     check(starts("the real driver again") == full, "same picture");
     uploads_once("replacement pictures with anisotropic filtering");
     driver.no_aniso = 1;
