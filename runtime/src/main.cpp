@@ -20821,6 +20821,8 @@ static void host_pause_service(void) {
              * and drop its pause, or the match would start paused. */
             g_ovl_pause_wanted = 0;
             if (g_ovl_pause_held) { psx_host_pause_pop(); g_ovl_pause_held = false; }
+            psx_host_pause_request(0);   /* nor does the title's own pause */
+            psx_host_pause_request_service();
             if (g_ovl->set_open) g_ovl->set_open(g_ovl->ctx, 0);
             /* A lobby match start (the runtime's pending-launch exit, or the
              * provider's own lobby view asking once its match started) keeps
