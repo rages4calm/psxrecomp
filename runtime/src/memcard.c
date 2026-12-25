@@ -21,6 +21,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <errno.h>
 #include <fcntl.h>
 #ifdef _WIN32
 #include <direct.h>
@@ -28,6 +29,7 @@
 #include <process.h>
 #include <windows.h>
 #else
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -35,7 +37,7 @@
 
 typedef struct {
     uint8_t data[MEMCARD_SIZE];
-    char filepath[512];
+    char filepath[MEMCARD_PATH_MAX];
     int present;
     int dirty;
     uint8_t* extension;
@@ -44,6 +46,7 @@ typedef struct {
     int extension_codec_failed;
     int flush_result;
     uint64_t content_id; /* 0 = to be computed; memcard_content_id */
+    MemcardProblem problem;
 } MemCard;
 
 static MemCard cards[MAX_CARDS];
@@ -66,6 +69,10 @@ void memcard_set_extension_codec(MemcardExtensionLoad load,
 
 int memcard_last_flush_result(int card) {
     return card >= 0 && card < MAX_CARDS ? cards[card].flush_result : -1;
+}
+
+MemcardProblem memcard_slot_problem(int card) {
+    return card >= 0 && card < MAX_CARDS ? cards[card].problem : MEMCARD_PROBLEM_NONE;
 }
 
 int memcard_extension_codec_active(void) {
@@ -184,13 +191,13 @@ static void memcard_format(uint8_t *data) {
 
 /* mkdir -p: create each path component (guest sandbox is <memcard>/netplay). */
 static void memcard_ensure_dir(const char* dir) {
-    char tmp[512];
+    char tmp[MEMCARD_PATH_MAX];
     size_t len;
     size_t i;
     if (!dir || !dir[0]) return;
-    strncpy(tmp, dir, sizeof(tmp) - 1);
-    tmp[sizeof(tmp) - 1] = '\0';
-    len = strlen(tmp);
+    len = strlen(dir);
+    if (len >= sizeof(tmp)) return;
+    memcpy(tmp, dir, len + 1);
     while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) {
         tmp[--len] = '\0';
     }
@@ -216,6 +223,35 @@ static void memcard_ensure_dir(const char* dir) {
 #endif
 }
 
+/* The slot's file: `path`, or the usual name in `dir`. A name that does not fit
+ * leaves the slot without a file, since a cut one would name another. */
+static int bind_file(MemCard* c, const char* path, const char* dir) {
+    const int n = path && path[0]
+        ? snprintf(c->filepath, sizeof(c->filepath), "%s", path)
+        : snprintf(c->filepath, sizeof(c->filepath), "%s/card%d.mcd", dir, (int)(c - cards) + 1);
+    if (n > 0 && (size_t)n < sizeof(c->filepath)) return 0;
+    c->filepath[0] = '\0';
+    return -1;
+}
+
+/* Open a card's file for reading. `missing` is set only when there is no such
+ * file. One that another program (a backup, a virus scanner) holds for a moment
+ * is tried again. */
+static FILE* open_card(const char* path, int* missing) {
+    for (int tries = 0;; ++tries) {
+        errno = 0;
+        FILE* f = fopen(path, "rb");
+        *missing = !f && (errno == ENOENT || errno == ENOTDIR);
+        if (f || *missing || tries == 10) return f;
+#ifdef _WIN32
+        Sleep(20);
+#else
+        const struct timespec pause = { 0, 20 * 1000 * 1000 };
+        nanosleep(&pause, NULL);
+#endif
+    }
+}
+
 void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
     if (replay_active) return;
     for (int i = 0; i < MAX_CARDS; ++i) discard_extension(&cards[i]);
@@ -230,34 +266,31 @@ void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
         const char* path  = slots ? slots[i].path : NULL;
         if (!enabled) continue;  /* slot empty: no card inserted */
 
-        if (path && path[0]) {
-            snprintf(cards[i].filepath, sizeof(cards[i].filepath), "%s", path);
-        } else if (dir) {
-            snprintf(cards[i].filepath, sizeof(cards[i].filepath),
-                     "%s/card%d.mcd", dir, i + 1);
-        } else {
+        if (!(path && path[0]) && !dir)
             continue;  /* no path and no dir: cannot resolve a file */
+        if (bind_file(&cards[i], path, dir) != 0) {
+            cards[i].problem = MEMCARD_PROBLEM_PATH_TOO_LONG;
+            continue;
         }
 
-        FILE* f = fopen(cards[i].filepath, "rb");
+        int missing;
+        FILE* f = open_card(cards[i].filepath, &missing);
         if (f) {
-            int result = load_card_image(i, f);
-            fclose(f);
-            if (result == 0) {
+            if (load_card_image(i, f) == 0)
                 cards[i].present = 1;
+            else
+                cards[i].problem = ferror(f) ? MEMCARD_PROBLEM_UNREADABLE : MEMCARD_PROBLEM_SIZE;
+            fclose(f);
+        } else if (missing) {
+            memcard_format(cards[i].data);
+            if (publish_card(&cards[i], NULL, 0) == 0) {
+                cards[i].present = 1;
+                notify_extension_load(i);
+            } else {
+                cards[i].problem = MEMCARD_PROBLEM_NOT_CREATED;
             }
         } else {
-            memcard_format(cards[i].data);
-            f = fopen(cards[i].filepath, "wb");
-            if (f) {
-                size_t n = fwrite(cards[i].data, 1, MEMCARD_SIZE, f);
-                int flush_ok = (fflush(f) == 0);
-                int close_ok = (fclose(f) == 0);
-                if (n == MEMCARD_SIZE && flush_ok && close_ok) {
-                    cards[i].present = 1;
-                    notify_extension_load(i);
-                }
-            }
+            cards[i].problem = MEMCARD_PROBLEM_UNREADABLE;
         }
     }
 }
@@ -272,14 +305,7 @@ int memcard_format_file(const char* path) {
     uint8_t* data = (uint8_t*)malloc(MEMCARD_SIZE);
     if (!data) return -1;
     memcard_format(data);
-    FILE* f = fopen(path, "wb");
-    int ok = 0;
-    if (f) {
-        size_t n = fwrite(data, 1, MEMCARD_SIZE, f);
-        int flush_ok = (fflush(f) == 0);
-        int close_ok = (fclose(f) == 0);
-        ok = (n == MEMCARD_SIZE && flush_ok && close_ok);
-    }
+    const int ok = recomp_atomic_file_store(path, data, MEMCARD_SIZE);
     free(data);
     return ok ? 0 : -1;
 }
@@ -536,36 +562,33 @@ int memcard_import_raw(int card, const uint8_t *src) {
 
 int memcard_rebind_dir(const char *dir) {
     int i;
+    int result = 0;
     if (!dir || !dir[0] || replay_active) return -1;
     memcard_ensure_dir(dir);
     for (i = 0; i < MAX_CARDS; i++) {
         if (!cards[i].present && cards[i].filepath[0] == '\0')
             continue;
-        snprintf(cards[i].filepath, sizeof(cards[i].filepath),
-                 "%s/card%d.mcd", dir, i + 1);
+        if (bind_file(&cards[i], NULL, dir) != 0) result = -1;
         /* Force a flush of current RAM into the sandbox path when dirty or
          * when establishing the guest mirror for the first time. */
         cards[i].dirty = 1;
         memcard_flush(i);
     }
-    return 0;
+    return result;
 }
 
 int memcard_rebind_paths(const char *path0, const char *path1) {
+    int result = 0;
     if (replay_active) return -1;
-    if (path0 && path0[0]) {
-        snprintf(cards[0].filepath, sizeof(cards[0].filepath), "%s", path0);
-    }
-    if (path1 && path1[0]) {
-        snprintf(cards[1].filepath, sizeof(cards[1].filepath), "%s", path1);
-    }
-    return 0;
+    if (path0 && path0[0] && bind_file(&cards[0], path0, NULL) != 0) result = -1;
+    if (path1 && path1[0] && bind_file(&cards[1], path1, NULL) != 0) result = -1;
+    return result;
 }
 
 int memcard_rebind_path(int card, const char *path) {
     if (card < 0 || card >= MAX_CARDS || replay_active) return -1;
-    if (path && path[0]) {
-        snprintf(cards[card].filepath, sizeof(cards[card].filepath), "%s", path);
+    const int named = path && path[0];
+    if (named && bind_file(&cards[card], path, NULL) == 0) {
         /* The first flush must not fail on a missing directory (the host's
          * netplay/ dir does not exist until a guest card is bound there). */
         {
@@ -579,12 +602,12 @@ int memcard_rebind_path(int card, const char *path) {
                 memcard_ensure_dir(dir);
             }
         }
-    } else {
-        cards[card].filepath[0] = '\0';
-        cards[card].present = 0;
-        cards[card].dirty = 0;
+        return 0;
     }
-    return 0;
+    cards[card].filepath[0] = '\0';
+    cards[card].present = 0;
+    cards[card].dirty = 0;
+    return named ? -1 : 0;
 }
 
 int memcard_reload_bound(void) {
@@ -592,13 +615,14 @@ int memcard_reload_bound(void) {
     if (replay_active) return 0;
     for (i = 0; i < MAX_CARDS; i++) {
         FILE *f;
+        int missing;
         if (cards[i].filepath[0] == '\0') {
             discard_extension(&cards[i]);
             cards[i].present = 0;
             cards[i].dirty = 0;
             continue;
         }
-        f = fopen(cards[i].filepath, "rb");
+        f = open_card(cards[i].filepath, &missing);
         if (!f) {
             discard_extension(&cards[i]);
             cards[i].present = 0;
