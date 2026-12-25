@@ -324,6 +324,27 @@ static void every_vblank(void) {
     scale = 1; stop();
 }
 
+/* One packet name for many draws: the k-th goes with the k-th of its own name,
+ * and one the older list does not have stays where it is. */
+static void many_of_one_name(void) {
+    start();
+    for (int m = 0; m < 2; ++m) {
+        flip(); begin_list();
+        psx_mod_draw_owner_range(OT, OT + 16, 7, 0); psx_mod_draw_owner_range(OT + 64, OT + 80, 8, 0);
+        for (int k = 0; k < 10; ++k) {
+            sprite(OT + 4, 20 * k + m * 2 * k, 50, 0);
+            if (k < 9 + m) sprite(OT + 68, 20 * k + m * 10, 90, 0);
+        }
+        cmd->list(0); (void)vblank(0);
+    }
+    assert(vblank(0) && tri_count == 42);
+    for (int k = 0; k < 10; ++k) {
+        assert(left(1 + k * 2) == 21.0f * (float)k);
+        assert(left(2 + k * 2) == 20.0f * (float)k + (k < 9 ? 5.0f : 10.0f));
+    }
+    stop();
+}
+
 int main(void) {
     char json[2048];
     enum { Z = PSX_PRESENTATION_DEPTH, T = Z | PSX_PRESENTATION_DEPTH_TEST, RUN = T | PSX_PRESENTATION_DEPTH_RUN,
@@ -570,6 +591,7 @@ int main(void) {
     refuse = 0;
     stop();
 
+    many_of_one_name();
     used_again(0);
     used_again(PSX_MOD_DRAW_INTERPOLATION_LATE);
     named_before_flip();

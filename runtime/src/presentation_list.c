@@ -967,24 +967,26 @@ static int move_corners(const Frame *a, Frame *b) {
     return 1;
 }
 
-/* Find each named command of b in a. The older frame's commands are chained by
- * hash; the k-th use of one name matches the k-th. */
+/* Find each named command of b in a. The older frame's names are in a hash
+ * table and the uses of one name in a chain: the k-th matches the k-th. */
 static int pair_frames(const Frame *a, Frame *b) {
     if (b->paired == a->serial + 1u) return 1;
     uint32_t room = 1024;
     while (room < a->command_count * 2u) room *= 2u;
     if (room > G.hash_room) {
-        uint32_t *p = (uint32_t *)realloc(G.hash, room * sizeof *p);
+        uint32_t *p = (uint32_t *)realloc(G.hash, (room + room / 2u) * sizeof *p);
         if (!p) return 0;
         G.hash = p; G.hash_room = room;
     }
+    uint32_t *const follows = G.hash + room;    /* by command: 1 + the next use of its name */
     memset(G.hash, 0, room * sizeof *G.hash);
-    for (uint32_t i = 0; i < a->command_count; ++i) {
+    for (uint32_t i = a->command_count; i-- > 0;) {     /* backwards: the first use ends up in front */
         const Command *c = &a->commands[i];
         if (!c->named || c->moved) continue;
         uint32_t at = hash_of(c) & (room - 1u);
-        while (G.hash[at]) at = (at + 1u) & (room - 1u);
-        G.hash[at] = i + 1u;        /* equal names stay in list order */
+        while (G.hash[at] && !same_command(&a->commands[G.hash[at] - 1u], c)) at = (at + 1u) & (room - 1u);
+        follows[i] = G.hash[at];
+        G.hash[at] = i + 1u;
     }
     const float limit = (float)atomic_load(&s_move_limit);
     b->blended = b->moved = b->alone = b->joined = b->jumped = b->held = b->unnamed = 0;
@@ -1002,10 +1004,10 @@ static int pair_frames(const Frame *a, Frame *b) {
         }
         uint32_t at = hash_of(c) & (room - 1u), found = 0;
         for (; G.hash[at]; at = (at + 1u) & (room - 1u)) {
-            if (G.hash[at] == UINT32_MAX) continue;      /* used by an earlier twin */
+            if (G.hash[at] == UINT32_MAX) continue;      /* earlier twins took all its uses */
             if (same_command(&a->commands[G.hash[at] - 1u], c)) {
                 found = G.hash[at];
-                G.hash[at] = UINT32_MAX;
+                G.hash[at] = follows[found - 1u] ? follows[found - 1u] : UINT32_MAX;
                 break;
             }
         }
