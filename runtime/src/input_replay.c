@@ -97,6 +97,11 @@ void input_replay_init(void)
         fprintf(stderr, "[replay] input record/replay OFF: both PSX_X_INPUT_RECORD and PSX_X_INPUT_REPLAY set\n");
         return;
     }
+    if (!(rec && *rec) && !(rep && *rep)) {
+        fprintf(stderr, "[replay] input record/replay OFF (PSX_X_INPUT_RECORD / PSX_X_INPUT_REPLAY not set)\n");
+        return;
+    }
+    /* Reads the whole program file, so only for a recording or a replay. */
     uint8_t exe[32];
     memset(exe, 0, sizeof exe);
     const int have_exe = psx_running_executable_sha256(exe);
@@ -132,36 +137,32 @@ void input_replay_init(void)
                 s_reload_after_save ? " + reload" : "");
         return;
     }
-    if (rep && *rep) {
-        snprintf(s_path, sizeof s_path, "%s", rep);
-        FILE *f = fopen(s_path, "rb");
-        if (!f) {
-            fprintf(stderr, "[replay] input REPLAY OFF: cannot open %s\n", s_path);
-            return;
-        }
-        const char *why = ir_read(f, &s_rec);
-        fclose(f);
-        if (why) {
-            fprintf(stderr, "[replay] input REPLAY OFF: %s refused: %s\n", s_path, why);
-            return;
-        }
-        s_exe_match = have_exe && memcmp(exe, s_rec.hdr.exe_sha256, 32) == 0;
-        char rec_hex[17];
-        hex8(s_rec.hdr.exe_sha256, rec_hex);
-        s_exit_at_end = env_flag("PSX_X_INPUT_REPLAY_EXIT", 0);
-        const int exec_match = strcmp(s_rec.hdr.exec_id, PSX_EXECUTION_ID) == 0;
-        s_mode = IR_REPLAY;
-        g_input_replay_on = 1;
-        g_sio_pad_read_hook = input_replay_on_pad_read;
-        fprintf(stderr, "[replay] input REPLAY ON <- %s (stage=%s frames=%u segments=%u hashes=%u%s; "
-                        "recorded exe=%s this exe=%s: %s; execution identity %s; exit at end=%d)\n",
-                s_path, s_rec.hdr.stage, s_rec.frames, s_rec.seg_count, s_rec.hash_count,
-                s_rec.ended ? "" : " not closed", rec_hex, exe_hex,
-                s_exe_match ? "same build" : "OTHER BUILD (drift = not a fix failure)",
-                exec_match ? "same" : "DIFFERS (its save states will be rejected by this build)", s_exit_at_end);
+    snprintf(s_path, sizeof s_path, "%s", rep);
+    FILE *f = fopen(s_path, "rb");
+    if (!f) {
+        fprintf(stderr, "[replay] input REPLAY OFF: cannot open %s\n", s_path);
         return;
     }
-    fprintf(stderr, "[replay] input record/replay OFF (PSX_X_INPUT_RECORD / PSX_X_INPUT_REPLAY not set)\n");
+    const char *why = ir_read(f, &s_rec);
+    fclose(f);
+    if (why) {
+        fprintf(stderr, "[replay] input REPLAY OFF: %s refused: %s\n", s_path, why);
+        return;
+    }
+    s_exe_match = have_exe && memcmp(exe, s_rec.hdr.exe_sha256, 32) == 0;
+    char rec_hex[17];
+    hex8(s_rec.hdr.exe_sha256, rec_hex);
+    s_exit_at_end = env_flag("PSX_X_INPUT_REPLAY_EXIT", 0);
+    const int exec_match = strcmp(s_rec.hdr.exec_id, PSX_EXECUTION_ID) == 0;
+    s_mode = IR_REPLAY;
+    g_input_replay_on = 1;
+    g_sio_pad_read_hook = input_replay_on_pad_read;
+    fprintf(stderr, "[replay] input REPLAY ON <- %s (stage=%s frames=%u segments=%u hashes=%u%s; "
+                    "recorded exe=%s this exe=%s: %s; execution identity %s; exit at end=%d)\n",
+            s_path, s_rec.hdr.stage, s_rec.frames, s_rec.seg_count, s_rec.hash_count,
+            s_rec.ended ? "" : " not closed", rec_hex, exe_hex,
+            s_exe_match ? "same build" : "OTHER BUILD (drift = not a fix failure)",
+            exec_match ? "same" : "DIFFERS (its save states will be rejected by this build)", s_exit_at_end);
 }
 
 void input_replay_set_quit_handler(void (*quit)(void)) { s_quit = quit; }

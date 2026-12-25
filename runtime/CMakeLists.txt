@@ -1763,6 +1763,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(game_options_test tests/test_game_options.c src/game_options.c)
     target_include_directories(game_options_test PRIVATE include)
     add_test(NAME game_options_test COMMAND game_options_test)
+    add_executable(input_replay_start_test tests/test_input_replay_start.c
+        src/input_replay_format.c src/psx_sha256.c)
+    target_include_directories(input_replay_start_test PRIVATE include)
+    add_test(NAME input_replay_start_test COMMAND input_replay_start_test)
     add_executable(psx_stick_test tests/test_psx_stick.cpp src/psx_stick.c)
     target_include_directories(psx_stick_test PRIVATE include)
     add_test(NAME psx_stick_test COMMAND psx_stick_test)
