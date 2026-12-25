@@ -5,6 +5,7 @@
  *   - half way, a named quad at x 10 then 20 is at 15 and an unnamed one is
  *     where the newer list has it, also in the pictures the window shows
  *   - guest VRAM is the same words with smooth motion on and off
+ *   - with the PGXP depth buffer, perspective colours and widened seams too
  * Original source-owned scene; no retail payload. */
 #define main rt_fixture_main
 #include "test_gl_render_thread.c"
@@ -18,6 +19,7 @@ int psx_mod_gpu_dma_memory_contains(uint32_t address, uint32_t bytes) { (void)ad
 
 enum { W = 320, H = 240, WIDE = 426, OFF = 53, OT_BASE = 0x80010000 };
 static int s_on, s_res, s_buf, s_wide_on, s_packet;
+static int s_deep;                      /* a scene for the depth buffer */
 static int s_below;                     /* buffers one above the other, else side by side */
 #define BX(b) (s_below ? 0 : (b) * W)
 #define BY(b) (s_below ? (b) * 256 : 0)
@@ -33,6 +35,39 @@ static void upload(int x, int y, int w, int h, uint16_t seed) {
     for (int i = 0; i < w * h; ++i) p[i] = (uint16_t)((seed * (i + 3)) ^ (i >> 2)) & 0x7FFF;
     cmd(0xA0, 0);
     cpu_upload(x, y, w, h, p);
+}
+
+/* A 3D triangle of one colour or textured; z is its depth per corner. */
+static void solid(int bx, int by, const float p[6], const float z[3], const uint32_t c[3], int textured) {
+    int32_t at[6];
+    for (int i = 0; i < 6; ++i) at[i] = (int32_t)((p[i] + (float)(i & 1 ? by : bx)) * 65536.0f);
+#define PX(i) (at[(i) * 2] >> 16), (at[(i) * 2 + 1] >> 16)
+    gr_set_precise_triangle(1, at[0], at[1], at[2], at[3], at[4], at[5]);
+    gr_set_depth_triangle(1, z[0], z[1], z[2]);
+    if (textured) {
+        gr_set_perspective_triangle(1, 1024 / z[0], 1024 / z[1], 1024 / z[2]);
+        cmd(0x34, 1);
+        gr_draw_shaded_textured_triangle(PX(0), 0, 0, c[0], PX(1), 63, 4, c[1], PX(2), 8, 63, c[2], 704, 256, 0x000B, 0);
+    } else { cmd(0x30, 1); gr_draw_gouraud_triangle(PX(0), c[0], PX(1), c[1], PX(2), c[2]); }
+    gr_set_perspective_triangle(0, 0, 0, 0);
+}
+static void depth_scene(int bx, int by, int m) {
+    static const uint32_t warm[3] = { 0x2040F0, 0x3060E0, 0x1020A0 }, cool[3] = { 0xF08020, 0xC0A040, 0xA04010 };
+    const float x = (float)m;
+    for (int part = 0; part < 2; ++part) {
+        const float y = 70 + (float)part * 70;
+        /* Two that cross, then one behind both, one near the camera, a far one. */
+        solid(bx, by, (float[6]){ 100 + x, y, 180.3f + x, y + 5.7f, 110.6f + x, y + 60 }, (float[3]){ 2000, 5000, 2600 }, warm, part);
+        gr_draw_flat_rect(bx + 5, by + 5, 4, 4, 0x1234);
+        solid(bx, by, (float[6]){ 100, y + 20.4f, 190.2f, y, 170.5f, y + 62 }, (float[3]){ 5200, 1900, 3000 }, cool, part);
+        solid(bx, by, (float[6]){ 95, y - 4, 200, y - 3, 150, y + 66 }, (float[3]){ 5400, 5400, 5400 }, warm, part ^ 1);
+        solid(bx, by, (float[6]){ 60, y + 30.5f, 130, y + 25.2f, 90, y + 64 }, (float[3]){ 900, 1500, 1200 }, cool, part);
+        solid(bx, by, (float[6]){ -40 + x, y + 10, 90, y, 40, y + 50 }, (float[3]){ 70000, 90000, 66000 }, warm, part);
+        /* A floor whose pieces meet in the middle of an edge. */
+        solid(bx, by, (float[6]){ 210 + x, y, 300 + x, y + 3.3f, 212 + x, y + 60 }, (float[3]){ 3000, 3000, 2000 }, cool, part);
+        solid(bx, by, (float[6]){ 300 + x, y + 3.3f, 256.1f + x, y + 31.7f, 330 + x, y + 58 }, (float[3]){ 3000, 2500, 2000 }, cool, part);
+        solid(bx, by, (float[6]){ 256.1f + x, y + 31.7f, 212 + x, y + 60, 330 + x, y + 58 }, (float[3]){ 2500, 2000, 2000 }, cool, part);
+    }
 }
 
 /* One picture into the hidden buffer; m is how far the named things moved. */
@@ -53,6 +88,19 @@ static void picture(int m) {
     gr_set_color_modulation(128, 128, 128, 0);
     cmd(0x60, 1); gr_draw_flat_rect(bx + 10 + m, by + 20, 16, 16, 0x001F);     /* red, named */
     cmd(0x60, 0); gr_draw_flat_rect(bx + 10 + m, by + 50, 16, 16, 0x03E0);     /* green, unnamed */
+    if (s_deep) {
+        gr_set_dither(1);
+        depth_scene(bx, by, m);
+        gr_set_dither(0);
+        if (s_deep == 2) {                  /* with the mask bit read back */
+            mask_bits(0, 1);
+            depth_scene(bx, by, m);
+            mask_bits(0, 0);
+        }
+        cmd(0x60, 1); gr_draw_flat_rect(bx + 120, by + 90, 12, 60, 0x7FFF);   /* 2D over it */
+        if (cmd_tap) cmd_tap->list(0);
+        return;
+    }
     gr_set_dither(1);
     cmd(0x30, 1); gr_draw_gouraud_triangle(bx - 40 + m, by + 80, 0x0000F8, bx + 90 + m, by + 85, 0x00F800,
                                            bx + 10, by + 130, 0xF80000);
@@ -138,7 +186,9 @@ static void compare(const char *label, GLuint native, int nx, int px, int w) {
         for (int k = 0; k < 2; ++k) for (int i = 0; i < stride * H * s_res; ++i) fwrite((k ? b : a) + i * 4, 1, 3, f);
         fclose(f);
     }
-    check(bad == 0, label);
+    /* A wide surface has other clip coordinates than the private target, so a
+     * pixel of the depth scene may round its dither the other way. */
+    check(bad <= (s_deep && w != W ? 3 : 0), label);
     free(a); free(b);
 }
 /* Left edge, in native pixels, of the first strongly red / green run in a row
@@ -149,6 +199,18 @@ static double edge(const uint8_t *p, int stride, int row, int green) {
         if (q[green] > 100 && q[1 - green] < 60 && q[2] < 60) return (double)x / s_res;
     }
     return -1;
+}
+
+/* Nothing in the depth scene has the mask bit but its texels with bit 15:
+ * a widened, flat-coloured triangle leaves the words under it without. */
+static void check_mask_bits(void) {
+    static uint16_t p[60 * 20];
+    int set = 0;
+    gr_vram_transfer_out(BX(s_buf) + 20, BY(s_buf) + 84, 60, 20, p);
+    for (int i = 0; i < 60 * 20; ++i) set += p[i] >> 15;
+    gr_vram_transfer_out(BX(s_buf) + 225, BY(s_buf) + 76, 60, 20, p);
+    for (int i = 0; i < 60 * 20; ++i) set += p[i] >> 15;
+    check(set == 0, "flat 3D triangles do not set the mask bit");
 }
 
 static uint64_t run(int on, int wide, int scale, int threaded) {
@@ -171,6 +233,7 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
         flip();
     }
     vblank();
+    if (s_deep) check_mask_bits();
     if (on) {
         check(psx_draw_list_stats_json(stats, sizeof stats), "stats");
         printf("%s\n", stats);
@@ -214,6 +277,11 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
     return fnv(out, sizeof out, 0xcbf29ce484222325ull);
 }
 
+static void both(int wide, int scale, int threaded) {
+    printf("-- below %d deep %d wide %d scale %d thread %d\n", s_below, s_deep, wide, scale, threaded);
+    const uint64_t off = run(0, wide, scale, threaded), on = run(1, wide, scale, threaded);
+    check(on == off, "guest VRAM is the same on and off");
+}
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -242,11 +310,17 @@ int main(void) {
         g_osd_busy = accurate;              /* a message must not hold it back */
         for (int wide = 0; wide < 4; ++wide)
             for (int scale = 1; scale <= 4; scale += 3)
-                for (int threaded = 0; threaded < 2; ++threaded) {
-                    printf("-- accurate %d wide %d scale %d thread %d\n", accurate, wide, scale, threaded);
-                    const uint64_t off = run(0, wide, scale, threaded), on = run(1, wide, scale, threaded);
-                    check(on == off, "guest VRAM is the same on and off");
-                }
+                for (int threaded = 0; threaded < 2; ++threaded) both(wide, scale, threaded);
+    }
+    /* The depth buffer: fewer combinations, both seam widths. */
+    gl_renderer_set_pgxp_depth(1);
+    for (s_deep = 1; s_deep < 3; ++s_deep) {
+        uint64_t tested = 0, seams = 0;
+        gl_renderer_set_pgxp_seam(s_deep);
+        gl_renderer_set_pgxp_color_perspective(s_deep == 1);
+        for (int k = 0; k < 6; ++k) both(k & 1, k < 2 ? 1 : 4, k > 3);
+        gl_renderer_pgxp_render_stats(&tested, NULL, &seams);
+        check(tested && seams, "the scene uses the depth buffer and widened seams");
     }
     check(glGetError() == GL_NO_ERROR, "GL errors");
     printf("checks=%d failures=%d\n", checks, failures);

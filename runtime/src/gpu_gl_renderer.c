@@ -4894,15 +4894,25 @@ static void pgxp_tri_log_tri(char kind, int dmode, int semi, const float *v, int
  * road decal's depth disagree with its road by more than any sane tolerance
  * (the lane dash cut off at the bottom of the screen), and painter order is
  * what the game was built for. PSX_PGXP_DEPTH_NEAR tunes it (0 = off). */
-static float s_pgxp_depth_near = -1.0f;
+static float pgxp_depth_near(void) {
+    static float near_sz = -1.0f;
+    if (near_sz < 0.0f) {
+        const char *e = getenv("PSX_PGXP_DEPTH_NEAR");
+        near_sz = e && *e ? (float)atof(e) : 1024.0f;
+    }
+    return near_sz;
+}
 static int pgxp_tri_depth_mode(int semi) {
     if (!(s_pgxp_depth && semi < 0 && pgxp_tri_is_3d())) return 0;
-    if (s_pgxp_depth_near < 0.0f) {
-        const char *e = getenv("PSX_PGXP_DEPTH_NEAR");
-        s_pgxp_depth_near = e && *e ? (float)atof(e) : 1024.0f;
-    }
     const float zmin = fminf(s_pz[0], fminf(s_pz[1], s_pz[2]));
-    return zmin >= s_pgxp_depth_near ? 1 : 0;
+    return zmin >= pgxp_depth_near() ? 1 : 0;
+}
+void gl_renderer_pgxp_depth_rules(GlPgxpDepthRules *out) {
+    out->on = s_pgxp_depth;
+    out->window_batching = s_twin_batching;
+    out->run = TEXBATCH_MAXV / 3;
+    out->near_sz = pgxp_depth_near();
+    out->threshold = s_pgxp_depth_threshold;
 }
 /* Per-vertex code the shaders decode: SZ (0 = none) plus 65536 when the
  * vertex's Gouraud colour interpolates perspective-correct. */
@@ -5017,7 +5027,6 @@ static int seam_expand(float x[3], float y[3], float e, float B[3][3]) {
         }
     }
     for (int k = 0; k < 3; k++) { x[k] = ox[k]; y[k] = oy[k]; }
-    s_seam_tris++;
     return 1;
 }
 /* Extrapolate n attributes (stride apart) of 3 vertices with B. q != NULL:
@@ -5056,6 +5065,33 @@ static void seam_sz(const float B[3][3], float z[3]) {
         if (o[k] > limit) o[k] = limit;
     }
     for (int k = 0; k < 3; k++) z[k] = o[k];
+}
+/* Widen one queued triangle (GEO layout, TEX layout) and its depths z. */
+static int seam_geo(float *v, float z[3]) {
+    float x[3], y[3], B[3][3];
+    for (int i = 0; i < 3; i++) { x[i] = v[i * 6]; y[i] = v[i * 6 + 1]; }
+    if (!seam_expand(x, y, pgxp_seam_width(), B)) return 0;
+    float qc[3] = { 1.0f / z[0], 1.0f / z[1], 1.0f / z[2] };
+    seam_attr(B, v + 2, 6, 3, s_pgxp_cpersp ? qc : NULL);
+    seam_sz(B, z);
+    for (int i = 0; i < 3; i++) { v[i * 6] = x[i]; v[i * 6 + 1] = y[i]; }
+    return 1;
+}
+static int seam_tex(float *t, float z[3], int perspective) {
+    float x[3], y[3], B[3][3];
+    for (int i = 0; i < 3; i++) { x[i] = t[i * TEXV]; y[i] = t[i * TEXV + 1]; }
+    if (!seam_expand(x, y, pgxp_seam_width(), B)) return 0;
+    float q[3] = { t[19], t[TEXV + 19], t[2 * TEXV + 19] };
+    float qc[3] = { 1.0f / z[0], 1.0f / z[1], 1.0f / z[2] };
+    seam_attr(B, t + 2, TEXV, 2, perspective ? q : NULL);          /* uv  */
+    seam_attr(B, t + 4, TEXV, 3, s_pgxp_cpersp ? (perspective ? q : qc) : NULL);
+    if (perspective) {
+        seam_q(B, q);
+        for (int i = 0; i < 3; i++) t[i * TEXV + 19] = q[i];
+    }
+    seam_sz(B, z);
+    for (int i = 0; i < 3; i++) { t[i * TEXV] = x[i]; t[i * TEXV + 1] = y[i]; }
+    return 1;
 }
 
 /* Untextured vertex colour: cs is 24-bit 0x00BBGGRR. Gouraud primitives pass
@@ -5265,16 +5301,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
          * Only a triangle the depth buffer tests (mode 1) expands: without
          * depth, or near the camera where triangles stay painter-ordered, a
          * widened edge would draw over its neighbour. */
-        if (dmode == 1 && s_pgxp_seam) {
-            float x[3], y[3], B[3][3];
-            for (int i = 0; i < 3; i++) { x[i] = v0[i * 6]; y[i] = v0[i * 6 + 1]; }
-            if (seam_expand(x, y, pgxp_seam_width(), B)) {
-                float qc[3] = { 1.0f / z[0], 1.0f / z[1], 1.0f / z[2] };
-                seam_attr(B, v0 + 2, 6, 3, s_pgxp_cpersp ? qc : NULL);
-                seam_sz(B, z);
-                for (int i = 0; i < 3; i++) { v0[i * 6] = x[i]; v0[i * 6 + 1] = y[i]; }
-            }
-        }
+        if (dmode == 1 && s_pgxp_seam) s_seam_tris += seam_geo(v0, z);
         for (int i = 0; i < 3; i++)
             v0[i * 6 + 5] = z[i] > 65535.0f
                 ? -pgxp_far_vertex_code(z[i], ((int)mask_a & 1), mask_a >= GPU_GEO_DITHER_CODE)
@@ -5444,22 +5471,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         if (pgxp_tri_is_3d()) {
             float *t0 = &s_tb[s_tb_n * TEXV];
             float z[3] = { s_pz[0], s_pz[1], s_pz[2] };
-            if (tdmode == 1 && s_pgxp_seam) {   /* depth-tested only (gpu_geometry) */
-                float x[3], y[3], B[3][3];
-                for (int i = 0; i < 3; i++) { x[i] = t0[i * TEXV]; y[i] = t0[i * TEXV + 1]; }
-                if (seam_expand(x, y, pgxp_seam_width(), B)) {
-                    float q[3] = { t0[19], t0[TEXV + 19], t0[2 * TEXV + 19] };
-                    float qc[3] = { 1.0f / z[0], 1.0f / z[1], 1.0f / z[2] };
-                    seam_attr(B, t0 + 2, TEXV, 2, s_pq_valid ? q : NULL);          /* uv  */
-                    seam_attr(B, t0 + 4, TEXV, 3, s_pgxp_cpersp ? (s_pq_valid ? q : qc) : NULL);
-                    if (s_pq_valid) {
-                        seam_q(B, q);
-                        for (int i = 0; i < 3; i++) t0[i * TEXV + 19] = q[i];
-                    }
-                    seam_sz(B, z);
-                    for (int i = 0; i < 3; i++) { t0[i * TEXV] = x[i]; t0[i * TEXV + 1] = y[i]; }
-                }
-            }
+            if (tdmode == 1 && s_pgxp_seam)   /* depth-tested only (gpu_geometry) */
+                s_seam_tris += seam_tex(t0, z, s_pq_valid);
             for (int i = 0; i < 3; i++) {
                 const float code = pgxp_vertex_code(z[i]);
                 if (z[i] > 65535.0f) t0[i * TEXV + 7] = pgxp_far_vertex_code(z[i], 0, 0);

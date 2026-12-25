@@ -9,6 +9,7 @@
  * one) are paired, and the newer list is drawn into the private target. */
 #include "presentation_list.h"
 #include "gpu.h"
+#include "gpu_gl_renderer.h"
 #include "gpu_render.h"
 #include "gpu_uv.h"
 #include "mod_memory.h"
@@ -39,11 +40,12 @@ enum { IN_NATIVE = 1, IN_WIDE = 2 };
 /* Why a frame has no in-between picture. */
 enum {
     WHY_NONE, WHY_NO_TARGET, WHY_FRONT, WHY_FEEDBACK, WHY_UNSUPPORTED, WHY_UPLOADS,
-    WHY_BUFFER, WHY_EMPTY, WHY_ROOM, WHY_BUSY, WHY_COUNT
+    WHY_BUFFER, WHY_EMPTY, WHY_ROOM, WHY_BUSY, WHY_TEXTURES, WHY_COUNT
 };
 static const char *const why_name[WHY_COUNT] = {
     "none", "single_buffer", "drew_on_shown_picture", "samples_own_picture", "unsupported_draw",
-    "too_many_vram_changes", "unexpected_buffer", "no_draws", "too_many_draws", "renderer_busy"
+    "too_many_vram_changes", "unexpected_buffer", "no_draws", "too_many_draws", "renderer_busy",
+    "replacement_textures"
 };
 
 typedef struct Rect { int x, y, w, h; } Rect;
@@ -56,6 +58,9 @@ typedef struct Draw {
     uint8_t stretch;                /* native-wide backdrop: 0, 1, 2 (edges only) */
     uint8_t wide_space;             /* x already counts wide columns */
     uint8_t fill;                   /* colour is a 5-bit GP0(02h) clear */
+    uint8_t depth, depth_test;      /* z is known; the depth buffer tests it */
+    float z[3];
+    uint32_t run, clear;            /* tested: its run and depth clear, counted */
 } Draw;
 typedef struct Command {
     uint64_t owner;
@@ -96,6 +101,7 @@ static struct {
     _Atomic uint64_t frames, shown, rendered, why[WHY_COUNT], late, not_ready, cut, wide_native;
     _Atomic uint32_t primitives, blended, moved, alone, jumped, held, unnamed, period;
 } s_stats;
+static _Atomic int s_last_why, s_suspended, s_wide_refused;
 
 /* ---- names -------------------------------------------------------------- */
 enum { NAMES = 65536 };
@@ -169,6 +175,12 @@ static struct {
     uint32_t sub;
     int open;                       /* its Command exists */
     uint64_t sampled[VRAM_H / 16];  /* 16x16 cells read by this epoch's draws */
+    /* The native renderer's depth buffer (depth_before_tri, flush_tex_batch). */
+    GlPgxpDepthRules rules;
+    int depth_kept, run_open, run_length;
+    uint32_t run, clear, area_changes;
+    float last_z;
+    struct { int textured, mask, stretch; uint32_t window, breaks; } key;
 } R;
 
 static int overlap(const Rect *a, const Rect *b) {
@@ -192,7 +204,10 @@ static Rect rect_of(int x0, int y0, int x1, int y1) {   /* inclusive corners */
 
 static void frame_free(Frame *f) { atomic_store(&f->state, FRAME_FREE); }
 
-static void count_why(int why) { atomic_fetch_add(&s_stats.why[why], 1); }
+static void count_why(int why) {
+    atomic_fetch_add(&s_stats.why[why], 1);
+    atomic_store(&s_last_why, why);
+}
 
 /* Give up on the frame being recorded. Its earlier snapshots may still be in
  * the renderer's queue, so only an ordered callback may reuse it then. */
@@ -239,6 +254,7 @@ static int epoch_close(void) {
     }
     ++f->epoch;
     memset(R.sampled, 0, sizeof R.sampled);
+    R.run_open = 0;                 /* a snapshot draws what is queued */
     return 1;
 }
 
@@ -467,13 +483,46 @@ static Rect bounds_of(const int *x, const int *y, int n) {
     return rect_of(x0, y0, x1 + 1, y1 + 1);
 }
 
+/* Whether the depth buffer tests this triangle, what it has been cleared of,
+ * and which run of triangles it joins: the native renderer draws its queued
+ * triangles together, and those do not hide each other. */
+static void depth_state(const GrDrawState *s, int textured, Draw *d) {
+    const GlPgxpDepthRules *r = &R.rules;
+    d->depth = s->precise && s->depth;
+    if (d->depth) memcpy(d->z, s->z, sizeof d->z);
+    if (!r->on || s->semi || !d->depth || fminf(d->z[0], fminf(d->z[1], d->z[2])) < r->near_sz) {
+        R.run_open = 0;
+        return;
+    }
+    const float z = (d->z[0] + d->z[1] + d->z[2]) * (1.0f / 3.0f);
+    if (s->area_changes != R.area_changes || (r->threshold > 0 && z - R.last_z >= r->threshold)) R.depth_kept = 0;
+    R.area_changes = s->area_changes;
+    R.last_z = z;
+    if (!R.depth_kept) { ++R.clear; R.run_open = 0; }
+    R.depth_kept = 1;
+    const uint32_t window = r->window_batching && !s->mask_check ? 0 : s->texture_window;
+    if (!R.run_open || R.run_length >= r->run || R.key.textured != textured || R.key.mask != s->mask_set ||
+        R.key.stretch != R.stretch || R.key.breaks != s->breaks || (textured && R.key.window != window)) {
+        ++R.run;
+        R.run_length = 0;
+    }
+    R.run_open = 1;
+    ++R.run_length;
+    R.key.textured = textured; R.key.mask = s->mask_set; R.key.stretch = R.stretch;
+    R.key.window = window; R.key.breaks = s->breaks;
+    d->depth_test = 1;
+    d->run = R.run; d->clear = R.clear;
+}
+
 static void tap_triangle(const GrDrawState *s, const int x[3], const int y[3], const int *u, const int *v,
                          const uint32_t c[3], int gouraud, uint16_t clut_x, uint16_t clut_y,
                          uint16_t texpage, int raw) {
-    if (!begin_draw(s, bounds_of(x, y, 3), 0)) return;
     Draw d;
     PsxPresentationMaterial m;
     memset(&d, 0, sizeof d);
+    const int recorded = begin_draw(s, bounds_of(x, y, 3), 0);
+    depth_state(s, u != NULL, &d);
+    if (!recorded) return;
     wide_state(s, &d);
     material_state(s, &m);
     d.precise = s->precise != 0;
@@ -502,6 +551,7 @@ static void tap_rect(const GrDrawState *s, int x, int y, int w, int h, const int
                      uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
     if (w <= 0 || h <= 0) return;
     const Rect r = { x, y, w, h };
+    R.run_open = 0;
     if (!begin_draw(s, r, !uv && !s->semi && !s->mask_check && contains(&r, &R.target))) return;
     Draw d;
     PsxPresentationMaterial m;
@@ -536,6 +586,7 @@ static void tap_rect(const GrDrawState *s, int x, int y, int w, int h, const int
 static void tap_line(const GrDrawState *s, int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1,
                      int gouraud) {
     const int x[2] = { x0, x1 }, y[2] = { y0, y1 };
+    R.run_open = 0;
     if (!begin_draw(s, bounds_of(x, y, 2), 0)) return;
     Draw d;
     PsxPresentationMaterial m;
@@ -566,6 +617,7 @@ static void clear_push(Rect r, uint16_t color, int where) {
 static void tap_fill(const GrDrawState *s, int x, int y, int w, int h, uint16_t color) {
     (void)s;
     const Rect r = { x, y, w, h };
+    R.run_open = R.depth_kept = 0;
     if (w <= 0 || h <= 0) return;
     const int into = goes_into_frame(&r, &r);
     texture_change(r);
@@ -597,6 +649,7 @@ static void tap_vram(int x, int y, int w, int h, int after) {
     const Rect all = { 0, 0, VRAM_W, VRAM_H };
     Rect r = { x & (VRAM_W - 1), y & (VRAM_H - 1), w, h };
     if (w <= 0 || h <= 0) return;
+    R.run_open = 0;
     if (r.x + r.w > VRAM_W || r.y + r.h > VRAM_H) r = all;   /* wraps */
     if (!after) { texture_change(r); return; }
     if (goes_into_frame(&r, &r)) image_push(R.frame->ops ? common(&r, &R.target) : R.target);
@@ -646,9 +699,11 @@ static void frame_send(uint32_t shown) {
         return;
     }
     atomic_fetch_add(&s_stats.frames, 1);
+    atomic_store(&s_last_why, WHY_NONE);
     R.sent = f;
     R.frame = NULL;
     R.ended = WHY_NONE;
+    R.run_open = 0;
 }
 
 static void frame_begin(void) {
@@ -657,7 +712,7 @@ static void frame_begin(void) {
     R.ended = WHY_NONE;
     memset(R.sampled, 0, sizeof R.sampled);
     if (!R.have_target) { R.ended = WHY_NO_TARGET; count_why(WHY_NO_TARGET); return; }
-    if (R.flags & PSX_DRAW_LIST_UNSUPPORTED) { R.ended = WHY_UNSUPPORTED; count_why(WHY_UNSUPPORTED); return; }
+    if (R.flags & PSX_DRAW_LIST_UNSUPPORTED) { R.ended = WHY_TEXTURES; count_why(WHY_TEXTURES); return; }
     for (unsigned i = 0; i < FRAMES; ++i) {
         Frame *f = &s_frames[i];
         if (atomic_load(&f->state) != FRAME_FREE) continue;
@@ -877,7 +932,13 @@ static void line_corners(const PsxPresentationDrawVertex end[2], PsxPresentation
 /* Draw b's list with its matched commands at t between a and b, where frame
  * `at` is in VRAM: the caller shows the place that is already on screen. */
 enum { PASS_NATIVE, PASS_WIDE, PASS_CENTER };
-typedef struct Output { uint32_t triangles, materials; int ox, oy; float grid, back; } Output;
+typedef struct Output {
+    uint32_t triangles, materials;
+    int ox, oy;
+    float grid, back;
+    int tested;                     /* this pass has depth-tested triangles: */
+    uint32_t run, clear;            /* the last one's */
+} Output;
 
 static int emit_material(Output *out, const Frame *b, const Draw *d, int pass) {
     const Material *source = &b->materials[d->material];
@@ -942,6 +1003,11 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
         v[j].x = x; v[j].y = y + (float)out->oy;
         v[j].reciprocal_z = d->q[j];
         v[j].uv[0] = d->u[j]; v[j].uv[1] = d->v[j];
+        if (d->depth) {
+            const float far_z = d->z[j] > 65535.0f ? 2147483648.0f : 65535.0f;
+            now[3] = d->z[j] + (o && o->depth ? out->back * (d->z[j] - o->z[j]) : 0);
+            now[3] = now[3] < 1 ? 1 : now[3] > far_z ? far_z : now[3];
+        }
         memcpy(v[j].color, now, sizeof now);
     }
     /* Nothing of it in the margins: the centre comes from the 4:3 draws. */
@@ -953,6 +1019,13 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
     memset(t, 0, 2 * sizeof *t);
     t->resource = out->materials - 1u;
     t->flags = d->perspective ? 0 : PSX_PRESENTATION_AFFINE_UV;
+    if (d->depth) t->flags |= PSX_PRESENTATION_DEPTH;
+    if (d->depth_test) {
+        t->flags |= PSX_PRESENTATION_DEPTH_TEST;
+        if (!out->tested || out->run != d->run) t->flags |= PSX_PRESENTATION_DEPTH_RUN;
+        if (!out->tested || out->clear != d->clear) t->flags |= PSX_PRESENTATION_DEPTH_CLEAR;
+        out->tested = 1; out->run = d->run; out->clear = d->clear;
+    }
     if (n == 3) {
         memcpy(t->vertices, v, sizeof v);
         ++out->triangles;
@@ -985,12 +1058,15 @@ static uint64_t render_between(const Frame *a, Frame *b, const Frame *at, double
         if (!p) return 0;
         G.materials = (PsxPresentationMaterial *)p; G.material_room = room;
     }
-    Output out = { 0, 0, wide ? 0 : at->region.x - b->region.x, at->region.y - b->region.y,
-                   (float)psx_presentation_gpu_output_scale(), (float)(t - 1.0) };
+    Output out = { 0 };
+    out.ox = wide ? 0 : at->region.x - b->region.x;
+    out.oy = at->region.y - b->region.y;
+    out.grid = (float)psx_presentation_gpu_output_scale();
+    out.back = (float)(t - 1.0);
     /* A wide picture is its margins from the wide draws and its middle from the
      * 4:3 ones, as the native present puts it together, or the wide draws alone. */
     const int first = wide ? PASS_WIDE : PASS_NATIVE, last = !wide ? PASS_NATIVE : b->whole ? PASS_WIDE : PASS_CENTER;
-    for (int pass = first; pass <= last; ++pass)
+    for (int pass = first; pass <= last; ++pass, out.tested = 0)
         for (uint32_t i = 0; i < b->command_count; ++i) {
             const Command *c = &b->commands[i];
             const float *move = c->match == (uint32_t)MATCH_MOVED ? c->move : NULL;
@@ -1034,6 +1110,7 @@ static uint64_t draw_moment(double after, int *waiting) {
     const int found = moment(after, &a, &b, &t);
     if (waiting) *waiting = found < 0;
     if (found <= 0 || !pair_frames(a, b) || !(b->blended || b->moved)) return 0;
+    atomic_store(&s_wide_refused, G.wide && b->wide <= 0);
     if (G.wide && b->wide <= 0) { atomic_fetch_add(&s_stats.wide_native, 1); return 0; }
     return render_between(a, b, G.shown, t, G.wide);
 }
@@ -1113,6 +1190,7 @@ void psx_draw_list_vblank(uint32_t flags) {
     if (!s_installed) return;
     collect_orphans();
     const int record = !(flags & PSX_DRAW_LIST_SUSPEND);
+    atomic_store(&s_suspended, !record);
     if (record != capturing) {
         if (!record) psx_draw_list_reset();
         capturing = record;
@@ -1121,6 +1199,10 @@ void psx_draw_list_vblank(uint32_t flags) {
     capture(1);
     R.flags = flags;
     ++R.vblanks;
+    const int depth_was_on = R.rules.on;
+    gl_renderer_pgxp_depth_rules(&R.rules);
+    /* This VBlank's present draws what is queued and clears the depth. */
+    if (R.rules.on || depth_was_on) R.run_open = R.depth_kept = 0;
     /* The whole next picture is drawn: hand it over now, so the repeats of the
      * one on screen can move toward it without delaying anything. */
     const uint32_t lists = s_lists_per_frame ? s_lists_per_frame : R.last_lists;
@@ -1142,6 +1224,15 @@ void psx_mod_draw_interpolation_cut(void) {
     R.cut_next = 1;
 }
 int psx_mod_draw_interpolation_active(void) { return s_installed; }
+const char *psx_mod_draw_interpolation_reason(void) {
+    if (s_mode == PSX_SMOOTH_MOTION_OFF) return "off";
+    if (!s_supported) return "not_named";
+    if (gr_backend() != GR_BACKEND_OPENGL) return "not_opengl";
+    if (!s_installed) return "own_pictures";
+    if (atomic_load(&s_suspended)) return "suspended";
+    const int why = atomic_load(&s_last_why);
+    return why == WHY_NONE && atomic_load(&s_wide_refused) ? "wide_native" : why_name[why];
+}
 
 int psx_draw_list_stats_json(char *out, size_t capacity) {
     static const char *const modes[3] = { "off", "60", "display" };

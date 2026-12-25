@@ -3,6 +3,7 @@
  * much, and when the native picture must stay. No GL context. */
 #include "presentation_list.h"
 #include "gpu.h"
+#include "gpu_gl_renderer.h"
 #include "gpu_render.h"
 #include "mod_memory.h"
 #include "mod_plugins.h"
@@ -33,6 +34,8 @@ const GrDrawState *gr_draw_state(void) { return &state; }
 GrBackend gr_backend(void) { return (GrBackend)backend; }
 int gr_texture_filter(void) { return 0; }
 void gpu_set_command_tap(const GpuCommandTap *t) { cmd = t; }
+static GlPgxpDepthRules rules = { 0, 0, 3, 1024.0f, 4096.0f };
+void gl_renderer_pgxp_depth_rules(GlPgxpDepthRules *out) { *out = rules; }
 
 static PsxPresentationProvider provide;
 static PsxPresentationPrepareFn prepare;
@@ -103,6 +106,46 @@ static float left(int n) {
 }
 static float top(int n) { return (float)(tris[n * 2].vertices[0].y - buffer * 240); }
 
+static uint32_t areas;
+static void world(uint32_t address, int x, float z, int proven) {
+    const int px[3] = { x, x + 20, x }, py[3] = { back_y() + 10, back_y() + 10, back_y() + 30 };
+    const uint32_t c[3] = { 0x808080u, 0x808080u, 0x808080u };
+    cmd->command(address, 0x20);
+    state.precise = state.depth = proven;
+    state.area_changes = areas;
+    for (int i = 0; i < 3; ++i) {
+        state.precise_xy[i * 2] = px[i] * 65536; state.precise_xy[i * 2 + 1] = py[i] * 65536;
+        state.z[i] = z;
+    }
+    draw->triangle(&state, px, py, NULL, NULL, c, 0, 0, 0, 0, 0);
+    state.precise = state.depth = 0;
+}
+/* Flags of triangle n of the depth scene (0 and 1 are the clear). */
+static uint32_t deep(int n) {
+    return tris[2 + n].flags & (PSX_PRESENTATION_DEPTH | PSX_PRESENTATION_DEPTH_TEST | PSX_PRESENTATION_DEPTH_RUN |
+                                PSX_PRESENTATION_DEPTH_CLEAR);
+}
+static void depth_scene(int m) {
+    begin_list();
+    psx_mod_draw_owner_range(OT, OT + 512, 40, 0);
+    ++areas;
+    world(OT + 0, 10 + m, 2000.0f + (float)m * 10, 1);
+    world(OT + 32, 40, 2000, 1);
+    world(OT + 64, 70, 500, 1);             /* near the camera: painter order */
+    world(OT + 96, 100, 2000, 1);
+    world(OT + 128, 130, 2000, 0);          /* not proven 3D */
+    world(OT + 160, 160, 2000, 1);
+    world(OT + 192, 160, 2000, 1);
+    world(OT + 224, 160, 2000, 1);
+    world(OT + 256, 160, 2000, 1);          /* a run holds three */
+    world(OT + 288, 190, 9000, 1);          /* a new pass over the same place */
+    ++state.breaks;
+    world(OT + 320, 190, 9000, 1);
+    ++areas;
+    world(OT + 352, 220, 9000, 1);
+    cmd->list(0);
+}
+
 static void picture(int x, uint32_t flags) {
     begin_list();
     psx_mod_draw_owner_range(OT, OT + 16, 7, flags);
@@ -126,12 +169,16 @@ static void stop(void) {
 
 int main(void) {
     char json[2048];
+    enum { Z = PSX_PRESENTATION_DEPTH, T = Z | PSX_PRESENTATION_DEPTH_TEST, RUN = T | PSX_PRESENTATION_DEPTH_RUN,
+           CLEAR = RUN | PSX_PRESENTATION_DEPTH_CLEAR };
+    assert(!strcmp(psx_mod_draw_interpolation_reason(), "off"));
     /* Off, or a title that never asked: nothing is installed. */
     psx_draw_list_vblank(0);
     assert(!cmd && !draw && !provide);
     psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
     psx_draw_list_vblank(0);
     assert(!cmd && !draw && !provide);
+    assert(!strcmp(psx_mod_draw_interpolation_reason(), "not_named"));
 
     start();
     picture(10, 0); assert(!vblank(0));     /* no pair yet */
@@ -222,6 +269,34 @@ int main(void) {
     assert(psx_draw_list_stats_json(json, sizeof json));
     assert(strstr(json, "\"blended\":0,\"moved\":2,\"no_partner\":0,\"jumped\":1,\"held\":1"));
 
+    assert(!strcmp(psx_mod_draw_interpolation_reason(), "none"));
+
+    /* PGXP depth buffer: tested, cleared and grouped as the native renderer
+     * does, and a depth moves with its corner. */
+    rules.on = 1;
+    flip(); depth_scene(0); assert(!vblank(0));
+    flip(); depth_scene(10); assert(!vblank(0) && vblank(0) && tri_count == 14);
+    {
+        const uint32_t want[12] = { CLEAR, T, Z, RUN, 0, RUN, T, T, RUN, CLEAR, RUN, CLEAR };
+        for (int i = 0; i < 12; ++i) assert(deep(i) == want[i]);
+    }
+    assert(tris[2].vertices[0].x == 15.0 && tris[2].vertices[0].color[3] == 2050.0f);
+    assert(tris[3].vertices[2].color[3] == 2000.0f && tris[6].vertices[0].color[3] == 1.0f);
+    rules.on = 0;                           /* off: known, not tested */
+    flip(); depth_scene(20); (void)vblank(0); (void)vblank(0);
+    flip(); depth_scene(30); assert(!vblank(0) && vblank(0) && deep(0) == Z && deep(4) == 0 && deep(9) == Z);
+
+    /* Replacement textures stay native, and the title can ask why. */
+    flip(); flip();
+    psx_draw_list_vblank(PSX_DRAW_LIST_UNSUPPORTED);
+    flip(); picture(10, 0); (void)vblank(PSX_DRAW_LIST_UNSUPPORTED);
+    assert(!strcmp(psx_mod_draw_interpolation_reason(), "replacement_textures"));
+    flip(); picture(10, 0); (void)vblank(PSX_DRAW_LIST_UNSUPPORTED);
+    psx_draw_list_vblank(0);
+    flip(); picture(10, 0); (void)vblank(0);
+    assert(!strcmp(psx_mod_draw_interpolation_reason(), "none"));
+    flip(); picture(200, 0); (void)vblank(0);
+
     /* A cut: called with the list sent, it is for the next one; called with
      * the list still to come, for that one (and, harmlessly, the one after). */
     flip(); picture(10, 0); assert(!vblank(0) && !vblank(0));
@@ -235,7 +310,7 @@ int main(void) {
 
     /* Fast-forward and loaded states start over. */
     flip(); picture(70, 0); assert(!vblank(PSX_DRAW_LIST_SUSPEND));
-    assert(!cmd && !draw);
+    assert(!cmd && !draw && !strcmp(psx_mod_draw_interpolation_reason(), "suspended"));
     psx_draw_list_vblank(0);
     flip(); flip();
     picture(10, 0); assert(!vblank(0) && !vblank(0));
@@ -319,9 +394,9 @@ int main(void) {
     title_provider = 1;
     psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
     psx_draw_list_vblank(0);
-    assert(!cmd && !draw && !provide);
+    assert(!cmd && !draw && !provide && !strcmp(psx_mod_draw_interpolation_reason(), "own_pictures"));
     title_provider = 0; backend = GR_BACKEND_VULKAN;
     psx_draw_list_vblank(0);
-    assert(!cmd && !draw && !provide);
+    assert(!cmd && !draw && !provide && !strcmp(psx_mod_draw_interpolation_reason(), "not_opengl"));
     return 0;
 }

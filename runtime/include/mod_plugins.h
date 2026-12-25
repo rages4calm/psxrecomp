@@ -1584,6 +1584,14 @@ void psx_mod_draw_interpolation_config(uint32_t max_move, uint32_t lists_per_fra
 void psx_mod_draw_interpolation_cut(void);
 /* Nonzero while the player has it on, so a title can skip naming otherwise. */
 int psx_mod_draw_interpolation_active(void);
+/* Why the newest picture has no in-between ones, for a title's own menu:
+ * "none" when it has. Before any picture: "off", "not_named" (no call from the
+ * title yet), "not_opengl", "own_pictures" (the title draws them itself).
+ * "suspended": fast-forward, a movie or netplay. Otherwise the reason the
+ * debug command draw_list counts, such as "replacement_textures" or
+ * "single_buffer". One of these can be true for a single picture only, so show
+ * one that stays. The text is constant. */
+const char *psx_mod_draw_interpolation_reason(void);
 
 /* The folder that holds this run's player files (settings.toml, saves, mods):
  * the program's own folder, or the one --data-dir / RECOMP_DATA_DIR /

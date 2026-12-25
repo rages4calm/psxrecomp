@@ -12344,8 +12344,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         psx_draw_list_vblank(
             (manual_turbo_active || turbo_load_paced || di.depth24 || mdec_recently_active(2) ||
              psx_netplay_active() || psx_selfcheck_resim_active() ? PSX_DRAW_LIST_SUSPEND : 0u) |
-            (gpu_hd_textures_replacements_enabled() || gl_renderer_get_pgxp_depth()
-                 ? PSX_DRAW_LIST_UNSUPPORTED : 0u) |
+            (gpu_hd_textures_replacements_enabled() ? PSX_DRAW_LIST_UNSUPPORTED : 0u) |
             (gl_renderer_accurate_blending() ? PSX_DRAW_LIST_ACCURATE : 0u));
         const bool game_view =
             netplay_game_local_view(di, &gv_x, &gv_y, &gv_w, &gv_h);

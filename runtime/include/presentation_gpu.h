@@ -14,6 +14,16 @@ enum {
 /* Triangle flag beside PSX_PRESENTATION_AFFINE_UV: vertices 0 and 1 are a line,
  * drawn as the native renderer draws one at internal resolution 1. OpenGL. */
 enum { PSX_PRESENTATION_LINE = 8 };
+/* PGXP depth for a triangle from the game's own list, OpenGL. DEPTH: color[3]
+ * of each vertex is its GTE SZ, not an alpha. DEPTH_TEST (opaque, with DEPTH):
+ * the depth buffer tests it as the native renderer would, with the player's
+ * seam setting. Such triangles are drawn in runs that see the depth of earlier
+ * runs, not of each other; DEPTH_RUN starts a new one, DEPTH_CLEAR also clears
+ * the buffer over the material's clip first. */
+enum {
+    PSX_PRESENTATION_DEPTH = 16, PSX_PRESENTATION_DEPTH_TEST = 32,
+    PSX_PRESENTATION_DEPTH_RUN = 64, PSX_PRESENTATION_DEPTH_CLEAR = 128
+};
 typedef struct PsxPresentationMaterial {
     uint64_t texture_version; /* retained immutable native-word texture */
     uint32_t flags, texture_window;

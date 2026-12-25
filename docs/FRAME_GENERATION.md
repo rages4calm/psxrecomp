@@ -150,8 +150,16 @@ over texels it has already used, the snapshot before that change is kept, up to
 three per frame. The native picture stays, with the reason counted, for: one
 buffer only, drawing on the shown buffer, sampling the frame's own picture, more
 VRAM changes than that, host texture banks, projected mod geometry, replacement
-textures, the PGXP depth buffer and the software and Vulkan renderers. A title
-that installs its own presentation provider keeps it.
+textures and the software and Vulkan renderers. A title that installs its own
+presentation provider keeps it. `psx_mod_draw_interpolation_reason()` gives a
+title the current reason as a word, so its menu can say why nothing changes.
+
+With the PGXP depth buffer on, the list is drawn with one too: the same
+triangles are tested, the buffer is cleared at the same places, seams are widened
+by the same setting, and a vertex's depth moves with its position. The native
+renderer draws its queued triangles together, and those are tested against the
+earlier ones but not against each other; the recorder notes where each such run
+ends, so an in-between picture hides the same surfaces as its neighbours.
 
 The debug command `draw_list` reports the last pair (blended, moved, no partner,
 jumped, held, unnamed) and those counts, and with `"png":"path","percent":50` saves the

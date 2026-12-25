@@ -403,6 +403,17 @@ int  gl_renderer_get_pgxp_color_perspective(void);
 void gl_renderer_set_pgxp_seam(int mode);
 int  gl_renderer_get_pgxp_seam(void);
 void gl_renderer_set_pgxp_depth_threshold(float sz);
+/* What decides, for a triangle in the drawing order, whether the depth buffer
+ * tests it, when that buffer is cleared, and which triangles go to it together.
+ * presentation_list.c follows the same rules for its pictures. Any thread. */
+typedef struct GlPgxpDepthRules {
+    int on;
+    int window_batching;   /* a texture window change does not end a run */
+    int run;               /* most triangles in one run */
+    float near_sz;         /* nearer than this keeps painter order */
+    float threshold;       /* an average SZ this much further back: clear */
+} GlPgxpDepthRules;
+void gl_renderer_pgxp_depth_rules(GlPgxpDepthRules *out);
 /* Cumulative depth clears by cause: config, drawing-area change, fill,
  * average-SZ jump-back threshold, displayed frame. */
 void gl_renderer_pgxp_depth_clear_reasons(uint64_t out[5]);

@@ -91,8 +91,8 @@ static uint32_t tap_mod(void) {
     return (uint32_t)(g_ds.mod_r & 255) | (uint32_t)(g_ds.mod_g & 255) << 8 |
            (uint32_t)(g_ds.mod_b & 255) << 16;
 }
-/* The precise and perspective overrides belong to one triangle. */
-static void tap_consumed(void) { g_ds.precise = g_ds.perspective = 0; }
+/* The precise, perspective and depth overrides belong to one triangle. */
+static void tap_consumed(void) { g_ds.precise = g_ds.perspective = g_ds.depth = 0; }
 
 static int g_hd_offset_x, g_hd_offset_y;
 static uint32_t g_hd_texture_window;
@@ -192,7 +192,7 @@ int  gr_scale(void)                                  { return g_b->scale(); }
 void gr_set_texture_filter(int bilinear)             { g_b->set_texture_filter(bilinear); }
 int  gr_texture_filter(void)                         { return g_b->texture_filter(); }
 void gr_set_semi_transparency(int e, int m)          { g_b->set_semi_transparency(e, m); g_hd_semi=e; g_ds.semi=e; g_ds.semi_mode=m; }
-void gr_set_mask_bits(int s, int c)                  { g_b->set_mask_bits(s, c); g_ds.mask_set=s; g_ds.mask_check=c; }
+void gr_set_mask_bits(int s, int c)                  { g_b->set_mask_bits(s, c); g_ds.breaks += !g_ds.mask_check != !c; g_ds.mask_set=s; g_ds.mask_check=c; }
 void gr_set_texture_window(uint32_t raw)             { g_b->set_texture_window(raw); g_hd_texture_window=raw; g_ds.texture_window=raw; }
 void gr_set_color_modulation(int r, int g, int b, int raw) { g_b->set_color_modulation(r, g, b, raw); g_ds.mod_r=r; g_ds.mod_g=g; g_ds.mod_b=b; g_ds.mod_raw=raw; }
 void gr_set_precise_triangle(int enabled, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
@@ -216,6 +216,8 @@ void gr_set_dither(int enabled) {
     if (g_b->set_dither) g_b->set_dither(enabled);
 }
 void gr_set_depth_triangle(int enabled, float z0, float z1, float z2) {
+    g_ds.depth = enabled && z0 > 0 && z1 > 0 && z2 > 0;
+    g_ds.z[0] = z0; g_ds.z[1] = z1; g_ds.z[2] = z2;
     if (g_b->set_depth_triangle)
         g_b->set_depth_triangle(enabled, z0, z1, z2);
 }
@@ -340,9 +342,14 @@ void gr_vram_write(int x, int y, uint16_t pixel)     { if (g_tap) g_tap->vram(x,
 uint16_t gr_vram_read(int x, int y)                  { return g_b->vram_read(x, y); }
 void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d)  { if (g_tap) g_tap->vram(x, y, w, h, 0); g_b->vram_transfer_in(x, y, w, h, d); hd_note(GR_HD_NOTE_TRACK_UPLOAD, x, y, w, h, d); if (g_tap) g_tap->vram(x, y, w, h, 1); }
 void gr_vram_transfer_out(int x, int y, int w, int h, uint16_t *d)       { g_b->vram_transfer_out(x, y, w, h, d); }
-void gr_set_draw_area(int x1, int y1, int x2, int y2){ g_b->set_draw_area(x1, y1, x2, y2); g_ds.area[0]=x1; g_ds.area[1]=y1; g_ds.area[2]=x2; g_ds.area[3]=y2; }
+void gr_set_draw_area(int x1, int y1, int x2, int y2) {
+    g_b->set_draw_area(x1, y1, x2, y2);
+    g_ds.area_changes += g_ds.area[0] != x1 || g_ds.area[1] != y1 || g_ds.area[2] != x2 || g_ds.area[3] != y2;
+    ++g_ds.breaks;
+    g_ds.area[0] = x1; g_ds.area[1] = y1; g_ds.area[2] = x2; g_ds.area[3] = y2;
+}
 void gr_get_draw_area(int *x1, int *y1, int *x2, int *y2) { g_b->get_draw_area(x1, y1, x2, y2); }
-void gr_set_draw_offset(int x, int y)                { g_b->set_draw_offset(x, y); g_hd_offset_x=x; g_hd_offset_y=y; }
+void gr_set_draw_offset(int x, int y)                { g_b->set_draw_offset(x, y); ++g_ds.breaks; g_hd_offset_x=x; g_hd_offset_y=y; }
 
 /* Native-wide compositor — present only on backends that supply it. */
 int  gr_wide_supported(void) { return g_b->render_wide_display != 0; }
@@ -351,16 +358,18 @@ void gr_wide_configure(int wide_w, int offset) {
     if (g_b->wide_configure) g_b->wide_configure(wide_w, offset);
 }
 void gr_wide_set_view(int enabled, int shift, int pad_left, int pad_right) {
+    g_ds.breaks += g_ds.view_enabled != enabled || g_ds.view_shift != shift ||
+                   g_ds.view_pad_left != pad_left || g_ds.view_pad_right != pad_right;
     g_ds.view_enabled = enabled; g_ds.view_shift = shift;
     g_ds.view_pad_left = pad_left; g_ds.view_pad_right = pad_right;
     if (g_b->wide_set_view) g_b->wide_set_view(enabled, shift, pad_left, pad_right);
 }
 void gr_wide_set_target(int base_x) {
-    g_ds.wide_target = 1; g_ds.wide_base = base_x;
+    g_ds.wide_target = 1; g_ds.wide_base = base_x; ++g_ds.breaks;
     if (g_b->wide_set_target) g_b->wide_set_target(base_x);
 }
 void gr_wide_disable_target(void) {
-    g_ds.wide_target = 0;
+    g_ds.wide_target = 0; ++g_ds.breaks;
     if (g_b->wide_disable_target) g_b->wide_disable_target();
 }
 void gr_wide_clear(int base_x, int y, int h, uint16_t color) {

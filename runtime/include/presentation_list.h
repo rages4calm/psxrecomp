@@ -19,7 +19,7 @@ int  psx_draw_list_mode(void);
 /* Emulation thread, once per host VBlank, before that VBlank's present. */
 enum {
     PSX_DRAW_LIST_SUSPEND = 1,     /* fast-forward, movies, netplay: show native pictures */
-    PSX_DRAW_LIST_UNSUPPORTED = 2, /* a renderer feature this path cannot reproduce */
+    PSX_DRAW_LIST_UNSUPPORTED = 2, /* replacement textures: this path cannot reproduce them */
     PSX_DRAW_LIST_ACCURATE = 4     /* [video] accurate_blending */
 };
 void psx_draw_list_vblank(uint32_t flags);

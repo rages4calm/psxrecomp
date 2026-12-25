@@ -175,6 +175,10 @@ typedef struct GrDrawState {
     int32_t precise_xy[6];
     int perspective;                 /* next triangle only */
     float q[3];
+    int depth;                       /* next triangle only: gr_set_depth_triangle */
+    float z[3];
+    uint32_t area_changes;           /* counts new drawing areas */
+    uint32_t breaks;                 /* counts calls that end a run of queued triangles */
     int area[4];                     /* x1, y1, x2, y2 inclusive */
     int wide_width, wide_offset;     /* 0 = no native-wide surface */
     int wide_target;                 /* a wide surface is the mirror target */
