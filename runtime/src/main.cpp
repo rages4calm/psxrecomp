@@ -535,6 +535,8 @@ struct PlayerInput {
     /* Keyboard seat temporarily driving an adopted pad (kind 1 -> 2);
      * reverts to keyboard when that pad goes away. Never persisted. */
     bool    adopted_pad = false;
+    /* The GUID of a pad open_player found by itself, "" for the player's choice. */
+    char    auto_guid[40] = {0};
     /* EXPERIMENTAL JogCon force feedback on this pad's SDL haptics
      * ([controller] experimental_jogcon_force_feedback; psx_jogcon_ffb.h). */
     PsxJogconHaptic    ffb_haptic = {nullptr, -1, -1};
@@ -7128,9 +7130,18 @@ static void close_player(PlayerInput& p) {
     p.steering_wheel = false;
 }
 
+/* Gamepads of no seat that are open only to hear a button on them
+ * (watch_spare_pads). Their events go nowhere else. */
+struct SparePad { SDL_JoystickID instance; SDL_GameController* handle; };
+static std::vector<SparePad> g_spare_pads;
+static PsxPadClaim g_pad_claim;
+
 static void close_controller(void) {
     for (int s = 0; s < PSX_MAX_PLAYERS; s++)
         close_player(g_players[s]);
+    for (const SparePad& pad : g_spare_pads) SDL_GameControllerClose(pad.handle);
+    g_spare_pads.clear();
+    g_pad_claim = PsxPadClaim();
 }
 
 static int device_claimed_by_other(int self_slot, SDL_JoystickID inst) {
@@ -7192,6 +7203,7 @@ static void open_player(PlayerInput& p, int self_slot) {
         }
     }
     if (fallback < 0) fallback = valve_fallback;
+    const bool automatic = chosen < 0 || !p.guid[0] || std::strcmp(p.guid, p.auto_guid) == 0;
     if (chosen < 0) chosen = fallback;
     if (chosen < 0) return;
 
@@ -7207,6 +7219,7 @@ static void open_player(PlayerInput& p, int self_slot) {
             SDL_JoystickGUID g = SDL_JoystickGetDeviceGUID(chosen);
             SDL_JoystickGetGUIDString(g, p.guid, (int)sizeof(p.guid));
         }
+        std::snprintf(p.auto_guid, sizeof(p.auto_guid), "%s", automatic ? p.guid : "");
         const char* name = SDL_GameControllerName(p.handle);
         /* A wheel presents a JogCon only for a title that offers one; for
          * every other title it is a standard pad. */
@@ -7222,6 +7235,133 @@ static void open_player(PlayerInput& p, int self_slot) {
         p.rumble_known = false;
         p.rumble_warned = false;
     }
+}
+
+/* Whether a button on a free pad can make it player 1's now. */
+static bool player_one_takes_pads(void) {
+    if (psx_netplay_active() || psx_selfcheck_input_locked() || psx_capture_requested() ||
+        input_replay_playing(nullptr)) return false;
+    if (g_players[0].kind != 2 || !g_players[0].handle) return false;
+    for (int s = 1; s < PSX_MAX_PLAYERS; ++s)   /* the next pad is that seat's */
+        if (g_players[s].kind == 2 && !g_players[s].handle) return false;
+    return true;
+}
+
+/* SDL reports buttons only of open pads, so the free ones are opened. When the
+ * player chose the pad of seat 1, only its twins are (the same GUID: SDL cannot
+ * tell which of them was meant). A physical Valve pad stays with Steam. */
+static void watch_spare_pads(void) {
+    std::vector<SparePad> keep;
+    const PlayerInput& one = g_players[0];
+    const bool automatic = one.auto_guid[0] && std::strcmp(one.guid, one.auto_guid) == 0;
+    const int count = player_one_takes_pads() ? SDL_NumJoysticks() : 0;
+    for (int i = 0; i < count; ++i) {
+        if (!SDL_IsGameController(i)) continue;
+        const SDL_JoystickID instance = SDL_JoystickGetDeviceInstanceID(i);
+        if (device_claimed_by_other(-1, instance)) continue;
+        const SDL_JoystickGUID g = SDL_JoystickGetDeviceGUID(i);
+        char guid[40] = {0};
+        SDL_JoystickGetGUIDString(g, guid, (int)sizeof(guid));
+        if (!automatic && std::strcmp(guid, one.guid) != 0) continue;
+        if (psx_controller_is_physical_valve_pad((unsigned)g.data[4] | ((unsigned)g.data[5] << 8),
+                                                 (unsigned)g.data[8] | ((unsigned)g.data[9] << 8)))
+            continue;
+        const auto open = std::find_if(g_spare_pads.begin(), g_spare_pads.end(),
+            [&](const SparePad& pad) { return pad.instance == instance; });
+        if (open != g_spare_pads.end()) {
+            keep.push_back(*open);
+            g_spare_pads.erase(open);
+        } else if (SDL_GameController* handle = SDL_GameControllerOpen(i)) {
+            keep.push_back({instance, handle});
+        }
+    }
+    for (const SparePad& pad : g_spare_pads) SDL_GameControllerClose(pad.handle);
+    g_spare_pads = std::move(keep);
+}
+
+/* First in every event loop: true for the events of a spare pad, which the
+ * game and its menus must not see (a doubled pad would press twice). */
+static bool spare_pad_event(const SDL_Event& ev) {
+    if (g_spare_pads.empty() || ev.type < SDL_JOYAXISMOTION || ev.type >= SDL_FINGERDOWN) return false;
+    if (ev.type == SDL_JOYDEVICEADDED || ev.type == SDL_JOYDEVICEREMOVED ||
+        ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) return false;
+#if defined(PSX_SDL3)
+    const SDL_JoystickID instance = ev.gdevice.which;   /* the same place in all of them */
+#else
+    const SDL_JoystickID instance = ev.cbutton.which;
+#endif
+    const bool pressed = ev.type == SDL_CONTROLLERBUTTONDOWN;
+    if (instance == g_players[0].instance) {
+        if (pressed) psx_pad_claim_seat(g_pad_claim, SDL_GetTicks64());
+        return false;
+    }
+    for (const SparePad& pad : g_spare_pads) {
+        if (pad.instance != instance) continue;
+        if (pressed) psx_pad_claim_press(g_pad_claim, (int64_t)instance, SDL_GetTicks64());
+        return true;
+    }
+    return false;
+}
+
+/* Every frame, in the game and in its menus. */
+static void refresh_player_devices(void);
+static void player_one_takes_pressed_pad(void) {
+    PlayerInput& p = g_players[0];
+    if (g_spare_pads.empty()) return;
+    const uint64_t now = SDL_GetTicks64();
+    for (int b = 0; g_pad_claim.pad >= 0 && p.handle && b < SDL_CONTROLLER_BUTTON_MAX; ++b)
+        if (SDL_GameControllerGetButton(p.handle, (SDL_GameControllerButton)b)) {
+            psx_pad_claim_seat(g_pad_claim, now);
+            break;
+        }
+    const int64_t pressed = psx_pad_claim_take(g_pad_claim, now);
+    if (pressed < 0 || !player_one_takes_pads()) return;
+    for (const SparePad& pad : g_spare_pads) {
+        if ((int64_t)pad.instance != pressed) continue;
+        SDL_Joystick* joy = SDL_GameControllerGetJoystick(pad.handle);
+        if (!joy) return;
+        const bool automatic = p.auto_guid[0] != '\0';
+        close_player(p);
+        SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(joy), p.guid, (int)sizeof(p.guid));
+        std::snprintf(p.auto_guid, sizeof(p.auto_guid), "%s", automatic ? p.guid : "");
+        p.preferred_instance = pad.instance;
+        const char* name = SDL_GameControllerName(pad.handle);
+        std::fprintf(stdout, "psxrecomp runtime: a button was pressed on a controller without a "
+                     "player: it is player 1's now (instance %d): %s\n",
+                     (int)pad.instance, name ? name : "(unnamed)");
+        open_player(p, 0);
+        refresh_player_devices();
+        return;
+    }
+}
+
+/* One line for each controller SDL lists and whose it is, when that changes. */
+static void log_controllers(void) {
+    static std::string last;
+    std::string text;
+    const int count = SDL_NumJoysticks();
+    for (int i = 0; i < count; ++i) {
+        const SDL_JoystickGUID g = SDL_JoystickGetDeviceGUID(i);
+        const SDL_JoystickID instance = SDL_JoystickGetDeviceInstanceID(i);
+        char guid[40] = {0}, ids[16];
+        SDL_JoystickGetGUIDString(g, guid, (int)sizeof(guid));
+        std::snprintf(ids, sizeof(ids), "%04x:%04x", (unsigned)g.data[4] | ((unsigned)g.data[5] << 8),
+                      (unsigned)g.data[8] | ((unsigned)g.data[9] << 8));
+#if defined(PSX_SDL3)
+        const char* name = SDL_GetJoystickNameForID(instance);
+#else
+        const char* name = SDL_JoystickNameForIndex(i);
+#endif
+        std::string seat = SDL_IsGameController(i) ? "not used" : "not used (SDL has no gamepad mapping for it)";
+        for (int s = 0; s < PSX_MAX_PLAYERS; ++s)
+            if (g_players[s].handle && g_players[s].instance == instance)
+                seat = "player " + std::to_string(s + 1);
+        text += "psxrecomp runtime: controller " + std::string(name ? name : "(unnamed)") + ", " + ids +
+                ", " + guid + ": " + seat + "\n";
+    }
+    if (text == last) return;
+    last = text;
+    std::fputs(text.empty() ? "psxrecomp runtime: no controller is connected\n" : text.c_str(), stdout);
 }
 
 /* Forward the emulated DualShock's two motors to the SDL controller assigned
@@ -7466,6 +7606,8 @@ static void refresh_player_devices(void) {
         const uint8_t released = boot_type == SIO_PAD_NEGCON ? 0 : 0x80;
         sio_set_pad_type(s, boot_type, 0x80, released, released, released);
     }
+    watch_spare_pads();
+    log_controllers();
 }
 
 /* Parse a [controller] device string into a player slot:
@@ -7474,6 +7616,7 @@ static void refresh_player_devices(void) {
 static void set_player_device(PlayerInput& p, const std::string& dev, int mode) {
     p.mode = mode;
     p.guid[0] = '\0';
+    p.auto_guid[0] = '\0';
     p.adopted_pad = false;
     std::string d = lower_copy(trim_copy(dev));
     if (d.empty() || d == "none") { p.kind = 0; }
@@ -10460,7 +10603,9 @@ static void runtime_menu_host_loop(void) {
         debug_server_poll();
 #endif
         SDL_Event ev;
+        player_one_takes_pressed_pad();
         while (!g_headless && SDL_PollEvent(&ev)) {
+            if (spare_pad_event(ev)) continue;
             if (ev.type == SDL_QUIT) {
                 psx_runtime_menu_close();
                 psx_crash_trace_set_exit_origin("sdl_window_close");
@@ -10539,7 +10684,9 @@ static void rewind_host_pause_loop(void) {
             continue;
         }
         SDL_Event ev;
+        player_one_takes_pressed_pad();
         while (SDL_PollEvent(&ev)) {
+            if (spare_pad_event(ev)) continue;
             (void)psx_local_mouse_event(ev);
             host_pause_forward_pad_release(ev);
             if (ev.type == SDL_QUIT) {
@@ -10602,7 +10749,9 @@ static void host_pause_loop(void) {
          * The debug server remains opt-in; polling is a no-op without it. */
         debug_server_poll();
         SDL_Event ev;
+        player_one_takes_pressed_pad();
         while (!g_headless && SDL_PollEvent(&ev)) {
+            if (spare_pad_event(ev)) continue;
             (void)psx_local_mouse_event(ev);
             if (host_pause_event(ev)) continue;
             if (ev.type == SDL_QUIT) {
@@ -10728,7 +10877,9 @@ static void savestate_menu_host_pause_loop(void) {
         debug_server_poll();
 #endif
         SDL_Event ev;
+        player_one_takes_pressed_pad();
         while (SDL_PollEvent(&ev)) {
+            if (spare_pad_event(ev)) continue;
             (void)psx_local_mouse_event(ev);
             host_pause_forward_pad_release(ev);
             if (ev.type == SDL_QUIT) {
@@ -10910,6 +11061,7 @@ static void toggle_live_pad_mode(int s) {
 static bool drain_host_events() {
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
+        if (spare_pad_event(ev)) continue;
         if (steam_desktop_echo_event(ev)) continue;
         if (psx_local_mouse_event(ev)) continue;
         /* In-game overlay provider sees events first (host_overlay.h P3). */
@@ -10936,6 +11088,9 @@ static bool drain_host_events() {
             if (ours) {
                 close_controller();
                 refresh_player_devices();
+            } else {
+                watch_spare_pads();
+                log_controllers();
             }
         } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
 #if defined(PSX_SDL3)
@@ -11906,6 +12061,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         host_pause_service();
         runtime_menu_poll_toggle();
         recover_disconnected_controllers();
+        player_one_takes_pressed_pad();
         savestate_menu_poll_toggle_buttons();
         rewind_poll_toggle_buttons();
         fast_forward_toggle_poll_buttons();

@@ -49,6 +49,36 @@ inline bool psx_controller_recovery_needed(bool selected, bool open,
                         (!open && now_ms - last_retry_ms >= 500));
 }
 
+/* Player 1 on a pad nobody chose: a button pressed on a pad that belongs to no
+ * seat makes that one player 1's. A pad that shows up twice (a mapper's virtual
+ * pad beside the real one) reports each press on both, so a press counts only
+ * when player 1's own pad has none within kPadClaimMs of it. */
+constexpr uint64_t kPadClaimMs = 100;
+struct PsxPadClaim {
+    int64_t pad = -1;            /* the pad pressed, -1 for none */
+    uint64_t pressed_ms = 0;
+    uint64_t seat_ms = 0;        /* player 1's pad last had a button down */
+    bool seat_used = false;
+};
+inline void psx_pad_claim_seat(PsxPadClaim& c, uint64_t now_ms) {
+    c.seat_ms = now_ms;
+    c.seat_used = true;
+}
+inline void psx_pad_claim_press(PsxPadClaim& c, int64_t pad, uint64_t now_ms) {
+    if (c.pad >= 0) return;
+    c.pad = pad;
+    c.pressed_ms = now_ms;
+}
+/* Once per frame: the pad that player 1 changes to, or -1. */
+inline int64_t psx_pad_claim_take(PsxPadClaim& c, uint64_t now_ms) {
+    if (c.pad < 0) return -1;
+    if (c.seat_used && c.seat_ms + kPadClaimMs >= c.pressed_ms) { c.pad = -1; return -1; }
+    if (now_ms < c.pressed_ms + kPadClaimMs) return -1;
+    const int64_t pad = c.pad;
+    c = PsxPadClaim();
+    return pad;
+}
+
 /* A physical Valve controller (Steam Controller 2015 / 2026, Steam Deck) seen
  * directly through SDL's HIDAPI driver, i.e. NOT Steam Input's virtual pad
  * (28DE:11FF). Outside a Steam launch the Steam client still applies its

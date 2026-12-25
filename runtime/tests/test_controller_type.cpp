@@ -83,6 +83,33 @@ int main() {
         std::fprintf(stderr, "steam desktop echo policy failed\n");
         return 1;
     }
+    {
+        PsxPadClaim c;
+        const auto failed = [](const char* what) {
+            std::fprintf(stderr, "pad claim: %s\n", what);
+            return 1;
+        };
+        if (psx_pad_claim_take(c, 1000) != -1) return failed("nothing pressed");
+        /* Player 1's pad was never touched: the pressed one is taken. */
+        psx_pad_claim_press(c, 7, 1000);
+        psx_pad_claim_press(c, 8, 1010);
+        if (psx_pad_claim_take(c, 1016) != -1 || psx_pad_claim_take(c, 1099) != -1)
+            return failed("too early");
+        if (psx_pad_claim_take(c, 1100) != 7) return failed("the first pressed pad");
+        if (psx_pad_claim_take(c, 1200) != -1) return failed("once only");
+        /* The same press on both pads, whichever comes first. */
+        psx_pad_claim_press(c, 7, 2000);
+        psx_pad_claim_seat(c, 2010);
+        if (psx_pad_claim_take(c, 2016) != -1 || psx_pad_claim_take(c, 2200) != -1)
+            return failed("a doubled pad, its copy first");
+        psx_pad_claim_seat(c, 3000);
+        psx_pad_claim_press(c, 7, 3008);
+        if (psx_pad_claim_take(c, 3016) != -1 || psx_pad_claim_take(c, 3200) != -1)
+            return failed("a doubled pad, its copy second");
+        /* Player 1 put the pad down and took the other one. */
+        psx_pad_claim_press(c, 7, 9000);
+        if (psx_pad_claim_take(c, 9100) != 7) return failed("a pad that was used before");
+    }
     std::puts("controller type classification: passed");
     if (!psx_controller_recovery_needed(true, true, false, 10, 0) ||
         psx_controller_recovery_needed(true, true, true, 1000, 0) ||

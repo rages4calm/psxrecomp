@@ -1757,6 +1757,23 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME jogcon_ffb_sdl_test COMMAND jogcon_ffb_sdl_test)
     set_tests_properties(jogcon_ffb_sdl_test PROPERTIES SKIP_RETURN_CODE 77)
 
+    # A button on a gamepad without a player makes it player 1's: main.cpp's own
+    # code with SDL's virtual gamepads. Skips (77) on SDL2.
+    if(Python3_Interpreter_FOUND)
+        set(_spare_pads "${CMAKE_CURRENT_BINARY_DIR}/test_spare_pads.cpp")
+        add_custom_command(OUTPUT "${_spare_pads}"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/make_spare_pads_test.py"
+                --main-source "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp" --output "${_spare_pads}"
+            DEPENDS src/main.cpp tests/make_spare_pads_test.py tests/test_netplay_load_apply_flow.py)
+        add_executable(spare_pads_test "${_spare_pads}")
+        target_include_directories(spare_pads_test PRIVATE include)
+        target_link_libraries(spare_pads_test PRIVATE ${PSX_SDL_LIBRARIES})
+        target_compile_definitions(spare_pads_test PRIVATE PSX_NO_DEBUG_TOOLS=1
+            $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+        add_test(NAME spare_pads_test COMMAND spare_pads_test)
+        set_tests_properties(spare_pads_test PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+
     add_executable(controller_type_test tests/test_controller_type.cpp)
     target_include_directories(controller_type_test PRIVATE include)
     add_test(NAME controller_type_test COMMAND controller_type_test)
