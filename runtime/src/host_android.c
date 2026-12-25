@@ -234,6 +234,7 @@ int psx_android_poll_event(SDL_Event *event) {
  * The message reaches it on another thread, so give it time before the caller
  * exits. */
 void psx_android_request_restart(void) {
+    if (s_ending) return;   /* the player closed the app meanwhile */
     if (SDL_SendAndroidMessage(PSX_ANDROID_MESSAGE_RESTART, 0)) SDL_Delay(5000);
     __android_log_write(ANDROID_LOG_WARN, LOG_TAG, "the app did not restart the game");
 }
