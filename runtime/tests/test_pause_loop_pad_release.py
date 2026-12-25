@@ -57,6 +57,8 @@ void psx_crash_trace_set_exit_origin(const char *) {}
 void shutdown_runtime() {}
 void refresh_player_devices() {}
 void close_controller() {}
+void player_one_takes_pressed_pad() {}
+static bool spare_pad_event(const SDL_Event &) { return false; }
 void rewind_pause_present() {}
 void starvation_watchdog_heartbeat() {}
 void savestate_input_guard_arm() {}
