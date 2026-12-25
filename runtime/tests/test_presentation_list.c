@@ -60,6 +60,7 @@ int psx_presentation_gpu_render(const PsxPresentationTriangle *t, uint32_t n,
 }
 uint64_t psx_presentation_gpu_output_version(void) { return outputs; }
 int psx_presentation_gpu_output_scale(void) { return scale; }
+float psx_presentation_gpu_line_sample(void) { return 1.0f / 64.0f; }
 PsxPresentationProvider psx_presentation_gpu_provider(void) { return provide; }
 int psx_presentation_gpu_has_provider(void) { return provide != NULL; }
 static int too_large;

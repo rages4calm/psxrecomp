@@ -8,8 +8,8 @@
  * sample: native pixel x is sampled at x + sample; above internal resolution 1
  * that is its first sample, the one read back as the console's memory.
  * whole 0 (resolution 1): the line runs through those samples, so the quad
- * covers the console's pixels; `tie` (one step of the GPU's vertex grid)
- * settles the ties. whole 1 (above 1): it runs through the pixels' centres, so
+ * covers the console's pixels; `tie` settles the ties. It is not more on a
+ * coarser vertex grid: that would move places that are no tie. whole 1 (above 1): it runs through the pixels' centres, so
  * the quad covers their whole area.
  *
  * Corners: 0 and 1 at the low end, 2 and 3 at the high end; triangles 0-1-2 and
@@ -20,7 +20,7 @@
 #include <math.h>
 
 static inline void psx_line_quad(float x0, float y0, float x1, float y1,
-                                 float sample, float tie, int whole,
+                                 float sample, int whole,
                                  float x[4], float y[4], float t[4]) {
     const int steep = fabsf(y1 - y0) > fabsf(x1 - x0);
     const float a0 = steep ? y0 : x0, a1 = steep ? y1 : x1;    /* along the longer axis */
@@ -28,6 +28,7 @@ static inline void psx_line_quad(float x0, float y0, float x1, float y1,
     const int back = a1 < a0;
     const float low = back ? a1 : a0, length = fabsf(a1 - a0);
     const float slope = length > 0.0f ? (b1 - b0) / (a1 - a0) : 0.0f;
+    const float tie = 1.0f / 256.0f;
     const float centre = whole ? 0.5f : sample;
     const float across = whole ? centre : centre + (!steep && slope > 0.0f ? tie : -tie);
     for (int i = 0; i < 4; ++i) {

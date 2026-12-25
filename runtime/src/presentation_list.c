@@ -1069,7 +1069,7 @@ static void fill_color(uint32_t c, int accurate, float out[4]) {
 /* A line as the native renderer draws it (gpu_line_quad.h). */
 static void line_corners(const PsxPresentationDrawVertex end[2], int whole, PsxPresentationDrawVertex out[6]) {
     float x[4], y[4], t[4];
-    psx_line_quad(end[0].x, end[0].y, end[1].x, end[1].y, 1.0f / 64.0f, 1.0f / 256.0f, whole, x, y, t);
+    psx_line_quad(end[0].x, end[0].y, end[1].x, end[1].y, psx_presentation_gpu_line_sample(), whole, x, y, t);
     for (int i = 0; i < 6; ++i) {
         const int k = i < 3 ? i : i - 2;
         out[i] = end[0];

@@ -912,10 +912,9 @@ static GLint  s_uBhSrcOff = -1, s_uBhShift = -1, s_uBhXoff = -1, s_uBhXhalf = -1
  * 1/16 pixel (GL_SUBPIXEL_BITS 4, many phones), which would round 1/64 away.
  * There positions move back by `snap` more (native px), and the textured
  * program reads its texel `snap_px` internal pixels back, where it would have
- * been. Both are 0 where the grid is 1/64 pixel or finer. step: the grid in
- * native px. One per scale: the hr surface at s_hr_scale, the hi window and
- * the wide surfaces at s_out_scale. */
-typedef struct { float nominal, snap, snap_px, step; } SampleGrid;
+ * been. Both are 0 where the grid is 1/64 pixel or finer. One per scale: the
+ * hr surface at s_hr_scale, the hi window and the wide surfaces at s_out_scale. */
+typedef struct { float nominal, snap, snap_px; } SampleGrid;
 static SampleGrid s_grid_hr, s_grid_hi;
 static GLint  s_subpixel_bits = 8;
 static GLint  s_geo_uShift = -1, s_tex_uShift = -1, s_tex_uSnap = -1;
@@ -927,7 +926,6 @@ static SampleGrid sample_grid(int scale) {
     g.snap_px = ceilf(margin / step) * step - margin;
     g.snap = g.snap_px / (float)scale;
     g.nominal = 0.5f / (float)scale - 1.0f / 64.0f;
-    g.step = step / (float)scale;
     return g;
 }
 /* For the program in use. */
@@ -5243,7 +5241,7 @@ static void gpu_line(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1,int sem
         const SampleGrid *g = pass ? &s_grid_hi : &s_grid_hr;
         float x[4], y[4], t[4];
         psx_line_quad((float)x0, (float)y0, (float)x1, (float)y1, 1.0f / 64.0f + g->snap,
-                      g->step, (pass ? s_out_scale : s_hr_scale) > 1, x, y, t);
+                      (pass ? s_out_scale : s_hr_scale) > 1, x, y, t);
         if (pass) {
             v = &s_fbl[s_fbl_n * 36];
             s_fbl_at[s_fbl_n++] = s_fb_n - 6;

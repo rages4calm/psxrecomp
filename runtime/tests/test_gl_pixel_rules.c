@@ -124,7 +124,7 @@ static void long_lines(void) {
     }
     printf("long lines: %ld pixels, one off across: %ld, missing or extra: %ld\n", all, off, broken);
     check(broken == 0, "long lines are whole");
-    check(off * (s_subpixel_bits >= 8 ? 50 : 10) < all, "long lines are nearly always on the console's pixel");
+    check(off * 50 < all, "long lines are nearly always on the console's pixel");
 }
 
 /* The margins of native-wide show what the frame shows further in. */

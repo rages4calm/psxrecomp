@@ -148,6 +148,7 @@ uint64_t psx_presentation_gpu_present_tag(void) {
     return rth_replaying()?s_present_tag_replay:s_present_tag_record;
 }
 int psx_presentation_gpu_output_scale(void) { return s_out_scale<1?1:s_out_scale; }
+float psx_presentation_gpu_line_sample(void) { return 1.0f/64.0f+sample_grid(psx_presentation_gpu_output_scale()).snap; }
 static _Atomic int s_pgpu_wide_replace;
 void psx_presentation_gpu_set_wide_replace(int enabled) {
     atomic_store(&s_pgpu_wide_replace,enabled!=0);

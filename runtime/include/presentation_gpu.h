@@ -107,6 +107,7 @@ void psx_presentation_gpu_tag_present(uint64_t tag);
 uint64_t psx_presentation_gpu_present_tag(void);
 /* Internal resolution of the private target: output pixels per native one. */
 int psx_presentation_gpu_output_scale(void);
+float psx_presentation_gpu_line_sample(void);  /* psx_line_quad's sample at that scale */
 /* Opt in to show the provider's picture in place of a native-wide one too: its
  * crop is then {0,display_y,wide_width,height}. Default off: a wide present
  * asks the provider but shows the native picture. */
