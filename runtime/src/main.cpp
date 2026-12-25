@@ -1215,6 +1215,14 @@ extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) 
     host_osd_push(buf, 2000);
 }
 
+static void card_write_failed(int card, const char* path, const char* reason) {
+    std::fprintf(stderr, "psxrecomp: memory card %d could not be written: %s: %s\n",
+                 card + 1, path, reason);
+    char text[96];
+    snprintf(text, sizeof(text), "Not saved: the file of memory card %d cannot be written", card + 1);
+    host_osd_push(text, 6000);
+}
+
 extern "C" void psx_frontend_on_savestate_refused(int is_load, int slot,
                                                   const char *reason) {
     (void)is_load; (void)slot;
@@ -24775,6 +24783,7 @@ session_reboot:
             { mc2.empty() ? nullptr : mc2.c_str(), !PSX_BOARD_EXTERNAL && slot2_on ? 1 : 0 },
         };
         memcard_init_slots(memcard_dir_str.c_str(), slots);
+        memcard_set_write_failed(card_write_failed);
         if (!rematch_session)
             warn_unusable_saves(player_dir_from_argv(argv[0]), memcard_dir);
     }

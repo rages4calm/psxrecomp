@@ -36,6 +36,10 @@ int memcard_extension_codec_active(void);
 /* Last attempted disk flush: 0 success, -1 I/O failure, -2 extension rejected.
  * On failure the card stays dirty and the original file stays intact. */
 int memcard_last_flush_result(int card);
+/* Told once when a card can no longer be written to its file, and again only
+ * after a write that worked. reason: the system's words, or what was refused. */
+typedef void (*MemcardWriteFailed)(int card, const char *path, const char *reason);
+void memcard_set_write_failed(MemcardWriteFailed told);
 
 /* Initialize memcard subsystem. dir = directory for .mcd files (can be NULL).
  * Loads (or formats+creates) card1.mcd / card2.mcd in `dir` for both slots. */

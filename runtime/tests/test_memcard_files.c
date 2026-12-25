@@ -128,6 +128,42 @@ static void test_long_folder_names(void) {
     CHECK(read_file(CARD1, image) == MEMCARD_SIZE && !memcmp(image, before, MEMCARD_SIZE));
 }
 
+static int told;
+static char told_path[MEMCARD_PATH_MAX], told_reason[256];
+static void write_failed_told(int card, const char *path, const char *reason) {
+    CHECK(card == 0);
+    ++told;
+    snprintf(told_path, sizeof told_path, "%s", path);
+    snprintf(told_reason, sizeof told_reason, "%s", reason);
+}
+
+/* A card that stops being writable is reported once, with the file's name and
+ * the system's reason, and again only after a write that worked. */
+static void test_a_failed_write_is_told(void) {
+    static uint8_t sector[MEMCARD_SECTOR_SIZE];
+    write_file(CARD1, before, MEMCARD_SIZE);
+    memcard_init("cards");
+    memcard_set_write_failed(write_failed_told);
+    CHECK(memcard_write_sector(0, 64, sector) == 0);
+    memcard_flush(0);
+    CHECK(told == 0 && memcard_last_flush_result(0) == 0);
+    for (int round = 1; round <= 2; ++round) {
+        CHECK(memcard_rebind_paths("a-file/saves/card1.mcd", NULL) == 0);
+        for (int i = 0; i < 3; ++i) {
+            CHECK(memcard_write_sector(0, 64, sector) == 0);
+            memcard_flush(0);
+            CHECK(memcard_last_flush_result(0) == -1);
+        }
+        CHECK(told == round && !strcmp(told_path, "a-file/saves/card1.mcd"));
+        CHECK(told_reason[0] && strcmp(told_reason, "unknown reason") && strcmp(told_reason, "out of memory"));
+        CHECK(memcard_rebind_paths(CARD1, NULL) == 0);
+        memcard_flush(0);
+        CHECK(told == round && memcard_last_flush_result(0) == 0);
+    }
+    printf("a failed write says: %s\n", told_reason);
+    memcard_set_write_failed(NULL);
+}
+
 int main(void) {
     remove(CARD1);
     remove("cards/card2.mcd");
@@ -135,6 +171,7 @@ int main(void) {
     test_a_short_file_is_named_and_kept();
     test_a_card_that_cannot_be_made();
     test_long_folder_names();
+    test_a_failed_write_is_told();
     printf("memory card files: PASS\n");
     return 0;
 }

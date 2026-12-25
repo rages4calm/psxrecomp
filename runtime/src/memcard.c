@@ -47,6 +47,7 @@ typedef struct {
     int flush_result;
     uint64_t content_id; /* 0 = to be computed; memcard_content_id */
     MemcardProblem problem;
+    int failure_told;    /* memcard_set_write_failed */
 } MemCard;
 
 static MemCard cards[MAX_CARDS];
@@ -55,6 +56,9 @@ static MemcardExtensionSave extension_save;
 /* Replay playback: the player's cards, put back by memcard_replay_end. */
 static MemCard player_cards[MAX_CARDS];
 static int replay_active;
+static MemcardWriteFailed write_failed;
+
+void memcard_set_write_failed(MemcardWriteFailed told) { write_failed = told; }
 
 void memcard_set_extension_codec(MemcardExtensionLoad load,
                                 MemcardExtensionSave save) {
@@ -123,6 +127,23 @@ static int load_card_image(int card, FILE* f) {
 
 /* Publish base and tail together. The exclusive temporary is beside the card,
  * so rename never crosses filesystems. Failed writes never replace the card. */
+static char publish_error[256];   /* why the last one failed */
+
+/* The system's words for the call that just failed. */
+static void publish_failed(void) {
+#ifdef _WIN32
+    const DWORD error = GetLastError();
+    wchar_t text[sizeof publish_error / 4];
+    DWORD n = error ? FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                                     NULL, error, 0, text, (DWORD)(sizeof text / sizeof *text), NULL) : 0;
+    while (n && (text[n - 1] <= L' ' || text[n - 1] == L'.')) --n;
+    const int bytes = n ? WideCharToMultiByte(CP_UTF8, 0, text, (int)n, publish_error,
+                                              (int)sizeof publish_error - 1, NULL, NULL) : 0;
+    if (bytes > 0) { publish_error[bytes] = '\0'; return; }
+#endif
+    snprintf(publish_error, sizeof publish_error, "%s", errno ? strerror(errno) : "unknown reason");
+}
+
 static int publish_card(const MemCard* c, const uint8_t* tail, uint32_t size) {
     if (size && !tail) return -1;
     if ((size_t)size > SIZE_MAX - MEMCARD_SIZE) return -1;
@@ -131,7 +152,12 @@ static int publish_card(const MemCard* c, const uint8_t* tail, uint32_t size) {
     if (!snapshot) return -1;
     memcpy(snapshot, c->data, MEMCARD_SIZE);
     if (size) memcpy(snapshot + MEMCARD_SIZE, tail, size);
+    errno = 0;
+#ifdef _WIN32
+    SetLastError(0);
+#endif
     const int ok = recomp_atomic_file_store(c->filepath, snapshot, bytes);
+    if (!ok) publish_failed();
     free(snapshot);
     return ok ? 0 : -1;
 }
@@ -376,12 +402,7 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {
     return 0;
 }
 
-void memcard_flush(int card) {
-    if (card < 0 || card >= MAX_CARDS) return;
-    if (!cards[card].dirty) return;
-    if (cards[card].filepath[0] == '\0') return;
-
-    MemCard* c = &cards[card];
+static void flush_card(MemCard* c, int card) {
     uint8_t* updated = NULL;
     const uint8_t* tail = c->extension;
     uint32_t size = c->extension_size;
@@ -412,6 +433,19 @@ void memcard_flush(int card) {
         }
     }
     free(updated);
+}
+
+void memcard_flush(int card) {
+    if (card < 0 || card >= MAX_CARDS || !cards[card].dirty || !cards[card].filepath[0]) return;
+    MemCard* c = &cards[card];
+    snprintf(publish_error, sizeof publish_error, "%s", "out of memory");
+    flush_card(c, card);
+    if (c->flush_result == 0) c->failure_told = 0;
+    else if (!c->failure_told && write_failed) {
+        c->failure_told = 1;
+        write_failed(card, c->filepath, c->flush_result == -2
+                     ? "the extra data in the file cannot be used" : publish_error);
+    }
 }
 
 int memcard_block_files_supported(int card) {
