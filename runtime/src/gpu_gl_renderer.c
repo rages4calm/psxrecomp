@@ -398,7 +398,12 @@ static void APIENTRY gl_bind_fb_redirect(GLenum target, GLuint fb) {
     p_glBindFramebuffer_raw(target, fb);
 }
 
-static int s_dual_source = 1;   /* a fragment may give its own blend factor (GL 3.3) */
+/* A fragment may give its own blend factor (GL 3.3; gpu_gl_es.h). */
+#if defined(PSX_GL_ES)
+enum { GL_DUAL_SOURCE = 0 };
+#else
+enum { GL_DUAL_SOURCE = 1 };
+#endif
 
 /* Why the last gl_renderer_init_context failed: its first problem, which the
  * later ones follow from. */
@@ -420,9 +425,6 @@ static void gl_note_failure(const char *fmt, ...) {
 
 static int load_modern_gl(void) {
     int ok = 1;
-#if defined(PSX_GL_ES)
-    s_dual_source = es_has_dual_source();
-#endif
 #define LOAD(p, n) do { p = (void *)SDL_GL_GetProcAddress(n); if (!p) { gl_note_failure("%s is missing", n); ok = 0; } } while (0)
     LOAD(p_glCreateShader, "glCreateShader");   LOAD(p_glShaderSource, "glShaderSource");
     LOAD(p_glCompileShader, "glCompileShader"); LOAD(p_glGetShaderiv, "glGetShaderiv");
@@ -2114,13 +2116,12 @@ static const char *PRESENT_FS =
     "  vec3 k = clamp(floor((c * 255.0 + m[p.y * 4 + p.x]) / 8.0), 0.0, 31.0);\n" \
     "  return u_accurate != 0 ? k * (8.0 / 255.0) : k / 31.0;   /* the surface's basis */\n" \
     "}\n"
-/* A varying interpolated in screen space (the PS1's affine mapping). Where a
- * shader has no noperspective (some OpenGL ES devices), the vertex shader
- * multiplies it by the vertex's w, which cancels the division the GPU does,
- * and LINEAR(v) takes the pixel's w back out. At w = 1, that is without PGXP,
- * both factors are 1. */
+/* A varying interpolated in screen space (the PS1's affine mapping). OpenGL ES
+ * has no noperspective of its own: there the vertex shader multiplies it by the
+ * vertex's w, which cancels the division the GPU does, and LINEAR(v) takes the
+ * pixel's w back out. At w = 1, that is without PGXP, both factors are 1. */
 #define PSX_LINEAR_GLSL \
-    "#ifdef PSX_LINEAR_BY_W\n" \
+    "#ifdef GL_ES\n" \
     "#define linear_var smooth\n" \
     "#define LINEAR(v) ((v) * gl_FragCoord.w)\n" \
     "#define LINEAR_OUT(v) v *= gl_Position.w\n" \
@@ -2133,8 +2134,6 @@ static const char *PRESENT_FS =
 #define PSX_DUAL_OUT_GLSL \
     "#ifndef GL_ES\n" \
     "out vec4 frag; out vec4 blend_factor;\n" \
-    "#elif defined(PSX_DUAL_SOURCE)\n" \
-    "layout(location=0, index=0) out vec4 frag; layout(location=0, index=1) out vec4 blend_factor;\n" \
     "#else\n" \
     "out vec4 frag; vec4 blend_factor;\n" \
     "#endif\n"
@@ -2254,7 +2253,8 @@ static const char *TEX_VS =
     "  v_filter = int(a_filter + 0.5);\n"
     "  v_hd_source=a_hd_source; v_hd_mode=int(a_hd_mode+0.5);\n"
     "  ivec4 lim = ivec4(floor(a_limits + 0.5));\n"
-    "  v_limits = lim & 255;\n"
+    "  /* Mali compilers can turn an ivec4 & constant into the constant. */\n"
+    "  v_limits = ivec4(lim.x & 255, lim.y & 255, lim.z & 255, lim.w & 255);\n"
     "  /* A widened triangle (seam_uv_range) also carries its own UV range. */\n"
     "  v_seam = lim.x > 255 ? 1 : 0;\n"
     "  v_uv_range = vec4((lim >> 8) - 1) / 16.0;\n"
@@ -2667,7 +2667,7 @@ static GLuint compile_shader(GLenum type, const char *src) {
     GLuint s = p_glCreateShader(type);
 #if defined(PSX_GL_ES)
     static const char desktop[] = "#version 330\n";
-    const char *parts[2] = { es_shader_prefix(src), src };
+    const char *parts[2] = { ES_SHADER_PREFIX, src };
     if (!strncmp(src, desktop, sizeof desktop - 1)) parts[1] += sizeof desktop - 1;
     p_glShaderSource(s, 2, parts, NULL);
 #else
@@ -4222,7 +4222,7 @@ static void tex_draw_mixed(int nverts, int tb_mask, int check, int draw) {
     p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
     if (tb_mask) mask_stencil_ex(1, check); else glDisable(GL_STENCIL_TEST);
     p_glUniform1i(s_uSemipass, 0);
-    if (s_dual_source) {
+    if (GL_DUAL_SOURCE) {
         glEnable(GL_BLEND);
         p_glBlendFuncSeparate(GL_ONE, PSXGL_SRC1_ALPHA, GL_ONE, GL_ZERO);
         if (draw) glDrawArrays(GL_TRIANGLES, 0, nverts);
@@ -6644,47 +6644,6 @@ static int build_raster_programs(void) {
     return 0;
 }
 
-#if defined(PSX_GL_ES)
-/* Phone drivers have offered dual-source blending without doing it. Blend one
- * pixel and look: 1/4 + 1/2 of what was there, with a factor of 1/2. */
-static int es_dual_source_works(void) {
-    GLuint prog = build_program_ex(PACK_VS, "#version 330\n" PSX_DUAL_OUT_GLSL
-        "void main(){ frag = vec4(0.25, 0.0, 0.5, 1.0); blend_factor = vec4(0.5); }\n", 1);
-    GLuint tex, fbo = 0, vao = 0;
-    uint8_t px[4] = { 0 };
-    int ok;
-    if (!prog) return 0;
-    tex = make_tex(GL_RGBA8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE);
-    p_glGenVertexArrays(1, &vao);
-    ok = make_fbo(&fbo, tex, 0);
-    if (ok) {
-        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, fbo);
-        glViewport(0, 0, 1, 1);
-        glDisable(GL_SCISSOR_TEST);
-        glClearColor(0.5f, 0.5f, 0.0f, 0.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        p_glUseProgram(prog);
-        p_glBindVertexArray(vao);
-        glEnable(GL_BLEND);
-        p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
-        p_glBlendFuncSeparate(GL_ONE, PSXGL_SRC1_ALPHA, GL_ONE, GL_ZERO);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        glDisable(GL_BLEND);
-        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        p_glBindVertexArray(0);
-        p_glUseProgram(0);
-        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-        ok = glGetError() == GL_NO_ERROR && abs(px[0] - 128) <= 3 && abs(px[1] - 64) <= 3 &&
-             abs(px[2] - 128) <= 3 && px[3] == 255;
-    }
-    p_glDeleteFramebuffers(1, &fbo);
-    p_glDeleteVertexArrays(1, &vao);
-    glDeleteTextures(1, &tex);
-    p_glDeleteProgram(prog);
-    return ok;
-}
-#endif
-
 static int init_gpu_raster(void) {
     /* Effective scale: the request, clamped to what the driver can allocate
      * for the full-VRAM surface and to the memory budget. Logged whenever it
@@ -6755,19 +6714,7 @@ static int init_gpu_raster(void) {
         s_scale_alloc_retries = 0;
     }
 
-#if defined(PSX_GL_ES)
-    if (es_has_dual_source() && !es_dual_source_works()) {
-        fprintf(stdout, "psxrecomp: dual-source blending does not work here; not used\n");
-        s_es_dual_source = 0;
-    }
-    while (!build_raster_programs()) {
-        if (!es_drop_extension()) return 0;
-        fprintf(stdout, "psxrecomp: building the shaders again without an extension\n");
-    }
-    s_dual_source = es_has_dual_source();
-#else
     if (!build_raster_programs()) return 0;
-#endif
 
     s_conv = (uint32_t *)malloc((size_t)VRAM_W * VRAM_H * sizeof(uint32_t));
     if (!s_conv) return 0;
@@ -6990,8 +6937,7 @@ static int init_gpu_raster(void) {
                 "mask-bit stencil, texture window, GPU copy/upload)\n", s_out_scale,
                 s_hiw ? " windowed" : "");
     }
-    fprintf(stdout, "psxrecomp: GL textured batching = %s%s\n", gl_batch_policy_name(),
-            s_dual_source ? "" : " (no dual-source blending: two passes)");
+    fprintf(stdout, "psxrecomp: GL textured batching = %s\n", gl_batch_policy_name());
     return 1;
 }
 

@@ -1,9 +1,8 @@
 /* The renderer's start on OpenGL ES (gpu_gl_es.h), on a real, hidden context,
- * with drivers made poorer than the real one: extensions missing, offered but
- * refused by the shader compiler, or offered and blending wrongly; a call, or
- * every shader, missing. It starts without what is optional and draws the same
- * picture, or it fails and gl_renderer_failure() says why. Original
- * source-owned scene; no retail payload. */
+ * with drivers made poorer than the real one: every shader that asks for an
+ * extension refused, a call missing, or a shader refused in every form. It
+ * needs nothing beyond ES 3.0, or it fails and gl_renderer_failure() says why.
+ * Original source-owned scene; no retail payload. */
 #define PSX_GL_ES 1
 #include "psx_sdl.h"
 #include <stdio.h>
@@ -15,11 +14,10 @@
 #endif
 
 static struct {
-    const char *refuse[2];   /* shaders with either text do not compile */
-    int bad_factor;          /* the second colour is ignored when blending */
+    const char *refuse;      /* shaders with this text do not compile */
     const char *missing;     /* this entry point does not exist */
 } driver;
-static int refused_now, asked_for_3_1;
+static int refused_now, asked_for_3_1, second_colour_used;
 static void (APIENTRY *real_source)(GLuint, GLsizei, const char *const *, const GLint *);
 static void (APIENTRY *real_shader_iv)(GLuint, GLenum, GLint *);
 static void (APIENTRY *real_log)(GLuint, GLsizei, GLsizei *, char *);
@@ -28,8 +26,7 @@ static void (APIENTRY *real_blend)(GLenum, GLenum, GLenum, GLenum);
 static void APIENTRY fake_source(GLuint s, GLsizei n, const char *const *text, const GLint *len) {
     refused_now = 0;
     for (GLsizei i = 0; i < n; i++)
-        for (int k = 0; k < 2; k++)
-            if (driver.refuse[k] && strstr(text[i], driver.refuse[k])) refused_now = 1;
+        if (driver.refuse && strstr(text[i], driver.refuse)) refused_now = 1;
     real_source(s, n, text, len);
 }
 static void APIENTRY fake_shader_iv(GLuint s, GLenum what, GLint *v) {
@@ -41,7 +38,7 @@ static void APIENTRY fake_log(GLuint s, GLsizei cap, GLsizei *n, char *out) {
     else real_log(s, cap, n, out);
 }
 static void APIENTRY fake_blend(GLenum a, GLenum b, GLenum c, GLenum d) {
-    if (driver.bad_factor && b == 0x8589 /* SRC1_ALPHA */) b = GL_ONE;
+    if (b == 0x8589 /* SRC1_ALPHA */ || d == 0x8589) second_colour_used = 1;
     real_blend(a, b, c, d);
 }
 static void *driver_proc(const char *name) {
@@ -60,13 +57,10 @@ static void *driver_proc(const char *name) {
 #define PSX_TEST_SCENE_ONLY
 #include "test_gl_dithering.c"
 
-#define DUAL_EXT "GL_EXT_blend_func_extended"
-#define LINEAR_EXT "GL_NV_shader_noperspective_interpolation"
-
 static SDL_Window *win;
 
 /* Opaque and semi-transparent texels of modes 0, 1 and 3 in one batch: the
- * draw that uses the second colour. */
+ * draw that uses a second colour on the desktop. */
 static uint64_t mixed(void) {
     gr_fill_rect(0, 0, 320, 240, 0x294a);
     gr_set_draw_area(0, 0, 319, 239);
@@ -89,17 +83,14 @@ static uint64_t mixed(void) {
     return fnv(nat, 320 * 240 * 2, 0xcbf29ce484222325ull);
 }
 
-/* Starts, draws and stops. `dual` / `linear`: the extensions in use after. */
-static uint64_t starts(const char *what, int dual, int linear) {
+/* Starts, draws and stops. */
+static uint64_t starts(const char *what) {
     const int ok = gl_renderer_init_context(win);
     check(ok == 1, what);
     if (!ok) { printf("%s: %s\n", what, gl_renderer_failure()); return 0; }
     check(gl_renderer_failure()[0] == '\0', "no failure to report after a good start");
-    check(s_dual_source == dual, "dual-source blending as expected");
-    check(s_es_linear == linear, "noperspective as expected");
     const uint64_t picture = mixed();
-    printf("%s: dual-source %d, noperspective %d, picture %016llx\n", what, s_dual_source,
-           s_es_linear, (unsigned long long)picture);
+    printf("%s: picture %016llx\n", what, (unsigned long long)picture);
     gl_renderer_shutdown();
     return picture;
 }
@@ -127,30 +118,17 @@ int main(void) {
         fprintf(stderr, "SKIP no OpenGL ES 3.0: %s\n", gl_renderer_failure());
         return 77;
     }
-    const int has_dual = s_dual_source, has_linear = s_es_linear;
     gl_renderer_shutdown();
 
-    const uint64_t full = starts("the real driver", has_dual, has_linear);
+    const uint64_t full = starts("the real driver");
     check(full != 0, "there is a picture to compare");
-    if (has_dual) {   /* the scene is one that a wrong second colour spoils */
-        check(gl_renderer_init_context(win) == 1, "start");
-        driver.bad_factor = 1;
-        check(mixed() != full, "wrong blending shows");
-        driver.bad_factor = 0;
-        gl_renderer_shutdown();
-    }
-    driver.refuse[0] = DUAL_EXT;
-    check(starts("dual-source shaders refused", 0, has_linear) == full, "same picture");
-    driver.refuse[1] = LINEAR_EXT;
-    check(starts("both extensions refused", 0, 0) == full, "same picture");
-    driver.refuse[0] = driver.refuse[1] = NULL;
-    /* Refused only in the big program, after the test pixel passed. */
-    driver.refuse[0] = "u_semimode";
-    if (has_dual || has_linear) fails("a shader refused in every form", "refused by the test driver", 1);
-    driver.refuse[0] = NULL;
-    driver.bad_factor = 1;
-    check(starts("dual-source blending wrong", 0, has_linear) == full, "same picture");
-    driver.bad_factor = 0;
+    /* Phone drivers offer extensions and then refuse the shaders that use them. */
+    driver.refuse = "#extension";
+    check(starts("shaders with extensions refused") == full, "same picture");
+    check(!second_colour_used, "no blending with a second colour");
+    driver.refuse = "u_semimode";
+    fails("the textured shader refused", "refused by the test driver", 1);
+    driver.refuse = NULL;
     driver.missing = "glClearDepthf";
     fails("a call of the ES part missing", "glClearDepthf is missing", 0);
     driver.missing = "glBlitFramebuffer";
@@ -158,7 +136,7 @@ int main(void) {
     driver.missing = "glBlendColor";
     fails("a call of the renderer missing", "glBlendColor is missing", 1);
     driver.missing = NULL;
-    check(starts("the real driver again", has_dual, has_linear) == full, "same picture");
+    check(starts("the real driver again") == full, "same picture");
     check(!asked_for_3_1, "nothing beyond OpenGL ES 3.0 is asked for");
 
     SDL_DestroyWindow(win);

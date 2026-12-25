@@ -7,11 +7,13 @@
  *   - every entry point is loaded at run time (no GL library is linked);
  *   - BGRA uploads and readbacks, RGB and 16-bit integer readbacks, and
  *     copies out of a window without alpha, none of which ES guarantees;
- *   - "#version 330" shaders become "#version 300 es" ones (es_shader_prefix).
+ *   - "#version 330" shaders become "#version 300 es" ones (ES_SHADER_PREFIX).
  *
- * Two things a device may lack change what the renderer does:
- * es_has_dual_source() and es_has_float_target(). An extension whose shaders
- * the driver advertises and then refuses is dropped (es_drop_extension). */
+ * Dual-source blending and noperspective are in desktop GL 3.3, but in ES only
+ * as extensions. Many phones lack them, and Qualcomm's compiler offers
+ * noperspective and then refuses it in a "#version 300 es" shader. The renderer
+ * does without both on every device: tex_draw_mixed, PSX_LINEAR_GLSL. One thing
+ * a device may lack changes what it does: es_has_float_target(). */
 #ifndef PSX_GPU_GL_ES_H
 #define PSX_GPU_GL_ES_H
 
@@ -70,9 +72,8 @@
 ES_ENTRY_POINTS(ES_DECLARE)
 #undef ES_DECLARE
 
-static int s_es_dual_source, s_es_float_target, s_es_srgb_control, s_es_read_u16, s_es_linear;
+static int s_es_float_target, s_es_srgb_control, s_es_read_u16;
 
-static int es_has_dual_source(void) { return s_es_dual_source; }
 static int es_has_float_target(void) { return s_es_float_target; }
 
 /* Load everything for the context that is current. NULL, or why it is not a
@@ -89,25 +90,15 @@ static const char *es_load(void) {
     es_GetIntegerv(0x821B /* MAJOR_VERSION */, &major);
     es_GetIntegerv(0x821C /* MINOR_VERSION */, &minor);
     if (major < 3) return "OpenGL ES 3.0 is not available";
-    s_es_dual_source = SDL_GL_ExtensionSupported("GL_EXT_blend_func_extended") ? 1 : 0;
     s_es_float_target = major * 10 + minor >= 32 ||
                         SDL_GL_ExtensionSupported("GL_EXT_color_buffer_float") ? 1 : 0;
-    s_es_linear = SDL_GL_ExtensionSupported("GL_NV_shader_noperspective_interpolation") ? 1 : 0;
     s_es_srgb_control = SDL_GL_ExtensionSupported("GL_EXT_sRGB_write_control") ? 1 : 0;
     s_es_read_u16 = -1;
     {   /* Test the path of plainer devices on one that has these. */
         const char *e = getenv("PSX_GL_ES_PLAIN");
-        if (e && *e && *e != '0') s_es_dual_source = s_es_linear = s_es_float_target = s_es_read_u16 = 0;
+        if (e && *e && *e != '0') s_es_float_target = s_es_read_u16 = 0;
     }
     return NULL;
-}
-
-/* The driver refused a shader: leave out one optional extension and try
- * again. 0: none was in use. */
-static int es_drop_extension(void) {
-    if (s_es_dual_source) { s_es_dual_source = 0; return 1; }
-    if (s_es_linear) { s_es_linear = 0; return 1; }
-    return 0;
 }
 
 #define ES_FRAMEBUFFER_SRGB 0x8DB9
@@ -276,23 +267,11 @@ static void *APIENTRY es_map_buffer(GLenum target, GLenum access) {
 }
 
 /* What replaces a shader's "#version 330" line: ES has no default precision
- * for these types. PSX_LINEAR_BY_W and PSX_DUAL_SOURCE: see PSX_LINEAR_GLSL
- * and PSX_DUAL_OUT_GLSL in the renderer. Only a shader that uses an extension
- * asks for it. */
-static const char *es_shader_prefix(const char *src) {
-    static char text[640];
-    const int dual = s_es_dual_source && strstr(src, "PSX_DUAL_SOURCE");
-    const int linear = s_es_linear && strstr(src, "PSX_LINEAR_BY_W");
-    snprintf(text, sizeof text,
-             "#version 300 es\n%s%s"
-             "precision highp float; precision highp int;\n"
-             "precision highp sampler2D; precision highp usampler2D;\n",
-             dual ? "#extension GL_EXT_blend_func_extended : require\n"
-                                "#define PSX_DUAL_SOURCE 1\n" : "",
-             linear ? "#extension GL_NV_shader_noperspective_interpolation : require\n"
-                         : "#define PSX_LINEAR_BY_W 1\n");
-    return text;
-}
+ * for these types. */
+#define ES_SHADER_PREFIX \
+    "#version 300 es\n" \
+    "precision highp float; precision highp int;\n" \
+    "precision highp sampler2D; precision highp usampler2D;\n"
 
 /* From here on the renderer's desktop spellings mean the ES ones. */
 #define glBindTexture            es_BindTexture

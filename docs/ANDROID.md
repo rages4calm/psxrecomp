@@ -71,19 +71,20 @@ which SDL does not put away with the first.
 ## OpenGL ES
 
 `PSX_GL_ES` builds the OpenGL renderer for OpenGL ES 3.0. It is always on for
-Android and can be turned on for a desktop build. Some options need more than
-3.0 requires, and check for it:
+Android and can be turned on for a desktop build. The renderer needs nothing that
+3.0 does not promise, so every device draws the same way. Two things differ from
+the desktop build:
 
-| Missing | Effect |
-|---|---|
-| Dual-source blending | Semi-transparent textures are drawn in two passes. Same picture, a little slower. |
-| Colour buffers with fractions | Bloom uses 8 bits per colour, and post effects get no depth picture. |
-| Interpolation without perspective | It is undone in the shader. Colours can differ by a few 8-bit steps in the widescreen margins with smooth motion. |
+- Semi-transparent textures are drawn in two passes: ES has dual-source blending
+  only as an extension. Same picture.
+- Interpolation without perspective is made in the shader. ES has it only as an
+  extension, which Qualcomm drivers offer and then refuse in an ES 3.0 shader.
+  Colours can differ by a few 8-bit steps in the widescreen margins with smooth
+  motion.
 
-`PSX_GL_ES_PLAIN=1` in the environment pretends that all three are missing.
-
-The first and the last are also left out when a driver offers them and then refuses
-the shaders, or blends a test pixel wrongly at start.
+A device without colour buffers with fractions gets bloom in 8 bits per colour,
+and its post effects get no depth picture. `PSX_GL_ES_PLAIN=1` in the environment
+pretends to be such a device.
 
 If the renderer cannot start at all, the software renderer takes over and
 `gl_renderer_failure()` says why, with the driver's name. Show that in a problem
@@ -103,7 +104,8 @@ inside that thread's: Java refuses calls that come from a stack it does not know
   64-bit ARM Linux computer.
 - The renderer tests on OpenGL ES, on a desktop graphics card.
 - Its start with a driver that lacks or refuses things (`gl_es_start_test`), and
-  that it uses no call beyond OpenGL ES 3.0. No device with only 3.0 was tried.
+  that it uses no extension's shader and no call beyond OpenGL ES 3.0. No device
+  with only 3.0 was tried.
 - A lost graphics context (`gl_context_restart_test`; `gl_restart_context` on the
   debug server does the same to a running game).
 
