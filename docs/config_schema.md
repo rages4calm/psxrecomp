@@ -1141,7 +1141,7 @@ named primitive part of the way. `"60"` fills the VBlanks at which the game
 repeats a picture; `"display"` also uses a faster display's refreshes (needs
 `render_thread` and `present_thread`). Other games ignore it. Nothing the game
 can read changes. OpenGL only; the native pictures stay with replacement
-textures, the PGXP depth buffer, movies, fast-forward and netplay.
+textures, movies, fast-forward and netplay.
 `PSX_SMOOTH_MOTION=off|60|display` overrides it for one run.
 
 ### Whole-pixel scaling (`integer_scaling`)
