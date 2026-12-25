@@ -123,6 +123,9 @@ enum {
                                     for voices whose SPU RAM was replaced; layout
                                     in spu.c. Written only when there are some.
                                     A build without it plays from SPU RAM. */
+    BS_SEC_CARDS = 0x44524143, /* "CARD", 2 u64: content of both memory cards when
+                                  a player saved, as memcard_content_id. The
+                                  cards themselves are never part of a state. */
     BS_SEC_MOD_HOST = 0x16, /* enabled trusted-title host snapshot providers */
     BS_SEC_GAME_START = 0x12, /* u32 LE boolean: BIOS-to-game handoff completed */
     BS_SEC_MODMEM = 0x11,  /* allocated opt-in CPU/GPU enhancement arenas */
@@ -171,6 +174,14 @@ int  boot_state_resume_sections_enabled(void);
 /* Save a COMPLETE snapshot at game handoff. Returns 1 on success. */
 int  boot_state_save(const CPUState* cpu, uint32_t bios_checksum,
                      uint32_t entry_pc, const char* path);
+
+/* A player's own save: also records which memory cards were in (two numbers
+ * from memcard_content_id). */
+int  boot_state_save_with_cards(const CPUState* cpu, uint32_t bios_checksum,
+                                uint32_t entry_pc, const char* path,
+                                const uint64_t cards[2]);
+/* The cards the last loaded state was made with; 0 when it does not say. */
+int  boot_state_loaded_cards(uint64_t cards[2]);
 
 /* The shared persistence owner publishes a complete streamed snapshot. The
  * serializer writes through its bounded sink; failure keeps the previous file.

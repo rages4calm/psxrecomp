@@ -92,6 +92,10 @@ void memcard_flush_all(void);
 /* Check if card is present */
 int memcard_is_present(int card);
 
+/* Which content a card holds, for save states: the same number means the same
+ * standard image, whatever the test sector holds. 0 for an empty slot. */
+uint64_t memcard_content_id(int card);
+
 /* Debug accessors: file path used for slot, magic at offset 0..1, total bytes loaded.
  * Returns 0 on success, -1 if slot index is out of range. */
 int memcard_debug_info(int card, const char **path_out,

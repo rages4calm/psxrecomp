@@ -43,6 +43,7 @@ typedef struct {
     int extension_read_failed;
     int extension_codec_failed;
     int flush_result;
+    uint64_t content_id; /* 0 = to be computed; memcard_content_id */
 } MemCard;
 
 static MemCard cards[MAX_CARDS];
@@ -91,6 +92,7 @@ static int load_card_image(int card, FILE* f) {
     MemCard* c = &cards[card];
     int first;
     discard_extension(c);
+    c->content_id = 0;
     if (fread(c->data, 1, MEMCARD_SIZE, f) != MEMCARD_SIZE) return -1;
     first = fgetc(f);
     if (first != EOF) {
@@ -342,6 +344,7 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {
     if (sector < 0 || sector >= MEMCARD_SECTORS) return -1;
 
     memcpy(cards[card].data + sector * MEMCARD_SECTOR_SIZE, buf, MEMCARD_SECTOR_SIZE);
+    if (sector != MEMCARD_TEST_SECTOR) cards[card].content_id = 0;
     cards[card].dirty = 1;
     return 0;
 }
@@ -438,6 +441,7 @@ int memcard_store_block_file(int card, const uint8_t name[20], const uint8_t *da
     uint8_t *dir = c->data + block * MEMCARD_SECTOR_SIZE;
     uint8_t *file = c->data + block * MEMCARD_BLOCK_BYTES;
     uint8_t prior_dir[MEMCARD_SECTOR_SIZE], prior_file[MEMCARD_BLOCK_BYTES];
+    c->content_id = 0;
     memcpy(prior_dir, dir, sizeof prior_dir);
     memcpy(prior_file, file, sizeof prior_file);
     if (dir[0] != 0x51) {
@@ -471,6 +475,19 @@ void memcard_flush_all(void) {
 int memcard_is_present(int card) {
     if (card < 0 || card >= MAX_CARDS) return 0;
     return cards[card].present;
+}
+
+uint64_t memcard_content_id(int card) {
+    if (!memcard_is_present(card)) return 0;
+    MemCard* c = &cards[card];
+    if (!c->content_id) {
+        uint64_t id = 0xCBF29CE484222325ull; /* FNV-1a */
+        for (uint32_t i = 0; i < MEMCARD_SIZE; ++i)
+            if (i / MEMCARD_SECTOR_SIZE != MEMCARD_TEST_SECTOR)
+                id = (id ^ c->data[i]) * 0x100000001B3ull;
+        c->content_id = id ? id : 1u;
+    }
+    return c->content_id;
 }
 
 int memcard_debug_info(int card, const char **path_out,
@@ -508,6 +525,7 @@ int memcard_import_raw(int card, const uint8_t *src) {
     if (card < 0 || card >= MAX_CARDS || !src) return -1;
     if (cards[card].filepath[0] == '\0') return -1;
     memcpy(cards[card].data, src, MEMCARD_SIZE);
+    cards[card].content_id = 0;
     discard_extension(&cards[card]);
     notify_extension_load(card);
     cards[card].present = 1;

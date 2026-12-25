@@ -17,6 +17,7 @@
  *   - only a player's own load takes a state from another build, and the slot
  *     check gives the same answer;
  *   - a player's save or load waits while the game writes its memory card;
+ *   - after a player's load the game is told of a card with other content;
  *   - the BIOS folder is named after the booted image, and its old states
  *     move out of scph1001/ once (PS1B-291).
  *
@@ -57,8 +58,22 @@ static int  s_hd_live, s_hd_restores;
 static const char kExternalState[] = "external state";
 static int  s_saves;
 
+static uint64_t s_saved_cards[2];     /* the cards the state file names */
+static int  s_saved_cards_known;
 int boot_state_save(const CPUState* cpu, uint32_t bios, uint32_t entry, const char* path) {
-    (void)cpu; (void)bios; (void)entry; (void)path; s_saves++; return 1;
+    return boot_state_save_with_cards(cpu, bios, entry, path, NULL);
+}
+int boot_state_save_with_cards(const CPUState* cpu, uint32_t bios, uint32_t entry,
+                               const char* path, const uint64_t cards[2]) {
+    (void)cpu; (void)bios; (void)entry; (void)path;
+    s_saves++;
+    s_saved_cards_known = cards != NULL;
+    if (cards) memcpy(s_saved_cards, cards, sizeof(s_saved_cards));
+    return 1;
+}
+int boot_state_loaded_cards(uint64_t cards[2]) {
+    memcpy(cards, s_saved_cards, sizeof(s_saved_cards));
+    return s_saved_cards_known;
 }
 int boot_state_load_checked(const char* path, uint32_t bios, uint32_t entry,
                             CPUState* cpu, BootStateResumeAccept accept) {
@@ -183,6 +198,8 @@ void psx_frontend_on_savestate_refused(int load, int slot, const char* reason) {
 }
 static int s_card_writing, s_waiting_notes;
 int sio_card_write_running(void) { return s_card_writing; }
+static int s_card_changed[2];
+void sio_card_changed(int slot) { s_card_changed[slot]++; }
 void psx_frontend_on_savestate_waiting(int load, int slot, const char* reason) {
     (void)load; (void)slot;
     if (reason && reason[0]) s_waiting_notes++;
@@ -578,6 +595,51 @@ static void card_write_finishes_first(CPUState* cpu) {
     unplant(0, 9);
 }
 
+/* A load does not touch the cards, but the game forgets what it wrote since. */
+static void changed_card_is_announced(CPUState* cpu) {
+    static uint8_t cards[2 * MEMCARD_SIZE];
+    uint8_t sector[MEMCARD_SECTOR_SIZE] = {1};
+#define ANNOUNCED(first, second) \
+    (s_card_changed[0] == (first) && s_card_changed[1] == (second))
+#define LOAD_AGAIN() (s_card_changed[0] = s_card_changed[1] = 0, load(cpu, 9))
+    launch(1, 1);
+    plant(0, 9, T_NEW);
+    CHECK(memcard_replay_begin(cards, 3) == 0);
+    CHECK(savestate_request_save(9));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saved_cards_known);
+    CHECK(LOAD_AGAIN() && ANNOUNCED(0, 0));
+
+    CHECK(memcard_write_sector(1, 64, sector) == 0);
+    CHECK(LOAD_AGAIN() && ANNOUNCED(0, 1));
+    /* A state that does not name its cards may be from any card. */
+    s_saved_cards_known = 0;
+    CHECK(LOAD_AGAIN() && ANNOUNCED(1, 1));
+
+    /* Not for a refused load, a load in memory, netplay or a recording. */
+    s_load_result = 0;
+    CHECK(!LOAD_AGAIN() && ANNOUNCED(0, 0));
+    s_load_result = 1;
+    CHECK(savestate_request_load_blob_quiet(kExternalState, sizeof(kExternalState) - 1));
+    savestate_poll(cpu, cpu->pc);
+    g_input_replay_on = 1;
+    CHECK(LOAD_AGAIN() && ANNOUNCED(0, 0));
+    g_input_replay_on = 0;
+    s_netplay = 1;
+    CHECK(savestate_request_load_protocol(9));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(ANNOUNCED(0, 0));
+    s_saved_cards_known = 1;
+    CHECK(savestate_request_save_protocol(9));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(!s_saved_cards_known);
+    s_netplay = 0;
+    memcard_replay_end();
+    unplant(0, 9);
+#undef LOAD_AGAIN
+#undef ANNOUNCED
+}
+
 /* PS1B-291: the BIOS folder is named after the booted image, and that image's
  * older build snapshots stay untouched in the old folder. */
 static void plant_header(const char* path, uint32_t cksum) {
@@ -672,6 +734,7 @@ int main(int argc, char** argv) {
     file_load_preserves_slot(&cpu);
     state_from_another_build(&cpu);
     card_write_finishes_first(&cpu);
+    changed_card_is_announced(&cpu);
     bios_folder_named_after_image();
 
     if (s_fails) {

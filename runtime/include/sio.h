@@ -317,6 +317,11 @@ int sio_card_protocol_active(void);
 /* Card backing was replaced. In-flight transactions cannot use the new cards. */
 void sio_cards_replaced(void);
 
+/* The card in a slot (0/1) holds other content than the title last saw there,
+ * as after pulling it out and putting another in: the card's FLAG byte says so
+ * until the title's next write, and a transaction in flight fails. */
+void sio_card_changed(int slot);
+
 /* 1 while the title writes its memory card, the pauses between the sectors of
  * one save included. A state made or loaded then would leave a torn save.
  * A title that writes for more than a minute without a break no longer counts,

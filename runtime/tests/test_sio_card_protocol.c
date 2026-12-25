@@ -635,6 +635,73 @@ static void test_card_write_running(void) {
     EXPECT_EQ("running.earlier_state", 0, sio_card_write_running());
 }
 
+uint32_t sio_snapshot_bytes(void);
+void sio_snapshot_write(uint8_t *out);
+int sio_snapshot_read(const uint8_t *in, uint32_t len);
+
+/* The FLAG byte a title sees at its next access to the card. */
+static int card_flag(int slot) {
+    int flag;
+    card_xchg(0x81, slot);
+    flag = card_xchg(0x52, slot);
+    card_deselect(slot);
+    return flag;
+}
+
+static void change_card_mid_write(void) { sio_card_changed(0); }
+
+/* A loaded state brings back what the title knew of another card content. */
+static void test_card_changed(void) {
+    static uint8_t state[1 << 20], other[MEMCARD_SIZE];
+    uint8_t data[128], rx[140];
+    memset(data, 0x33, sizeof data);
+    sio_init();
+    memcard_set_extension_codec(NULL, NULL);
+    memcard_init("test_dir");
+    run_card_write(0, MEMCARD_TEST_SECTOR, data, rx); /* the title has seen the card */
+    const uint64_t made_with = memcard_content_id(0);
+    EXPECT_EQ("changed.has_id", 1, made_with != 0);
+    EXPECT_EQ("changed.fits", 1, sio_snapshot_bytes() <= sizeof state);
+    sio_snapshot_write(state);
+
+    /* Nothing written since, or only the test sector: the same card. */
+    data[0] ^= 1;
+    run_card_write(0, MEMCARD_TEST_SECTOR, data, rx);
+    EXPECT_EQ("changed.test_sector", 1, memcard_content_id(0) == made_with);
+    EXPECT_EQ("changed.same_card", 0x00, card_flag(0));
+
+    run_card_write(0, 70, data, rx);
+    const uint64_t written = memcard_content_id(0);
+    EXPECT_EQ("changed.other_content", 1, written != made_with);
+    EXPECT_EQ("changed.restore", 1, sio_snapshot_read(state, sio_snapshot_bytes()));
+    EXPECT_EQ("changed.unannounced", 0x00, card_flag(0));
+    sio_card_changed(0);
+    EXPECT_EQ("changed.announced", 0x08, card_flag(0));
+    EXPECT_EQ("changed.stays_for_reads", 0x08, card_flag(0));
+    run_card_write(0, MEMCARD_TEST_SECTOR, data, rx);
+    EXPECT_EQ("changed.acknowledged", 0x00, card_flag(0));
+
+    /* A write under way in the state was meant for the other card. */
+    write_midpoint = change_card_mid_write;
+    memset(data, 0x44, sizeof data);
+    run_card_write(0, 70, data, rx);
+    write_midpoint = NULL;
+    EXPECT_EQ("changed.write_refused", 0x4E, rx[137]);
+    EXPECT_EQ("changed.card_untouched", 1, memcard_content_id(0) == written);
+    EXPECT_EQ("changed.still_announced", 0x08, card_flag(0));
+
+    /* Every way to other content counts, and the content itself decides. */
+    EXPECT_EQ("changed.export", 0, memcard_export_raw(0, other));
+    other[70 * 128] ^= 1;
+    EXPECT_EQ("changed.import", 0, memcard_import_raw(0, other));
+    EXPECT_EQ("changed.imported", 1, memcard_content_id(0) != written);
+    other[70 * 128] ^= 1;
+    EXPECT_EQ("changed.import_back", 0, memcard_import_raw(0, other));
+    EXPECT_EQ("changed.same_content", 1, memcard_content_id(0) == written);
+    memcard_rebind_path(0, NULL);
+    EXPECT_EQ("changed.no_card", 1, memcard_content_id(0) == 0);
+}
+
 int main(int argc, char **argv) {
     fprintf(stderr, "=== sio card protocol tests ===\n");
     test_local_pad_report_delivery();
@@ -698,6 +765,7 @@ int main(int argc, char **argv) {
 
     test_replay_card_write_isolation();
     test_card_write_running();
+    test_card_changed();
     fprintf(stderr, "=== TOTAL: %d checks, %d failures ===\n",
             g_checks, g_failures);
     return g_failures > 0 ? 1 : 0;

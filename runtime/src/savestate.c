@@ -1198,6 +1198,17 @@ static int player_request_pending(void) {
     return savestate_pending();
 }
 
+void savestate_cards_now(uint64_t cards[2]) {
+    for (int slot = 0; slot < 2; ++slot) cards[slot] = memcard_content_id(slot);
+}
+
+void savestate_announce_changed_cards(const uint64_t cards[2]) {
+    uint64_t now[2];
+    savestate_cards_now(now);
+    for (int slot = 0; slot < 2; ++slot)
+        if (!cards || now[slot] != cards[slot]) sio_card_changed(slot);
+}
+
 void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
     if (s_save_pending < 0 && s_load_pending < 0 && !s_checkpoint_fn)
         return;   /* hot path: nothing staged */
@@ -1338,7 +1349,11 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                  * the block leader the interrupt path would resume at). */
                 CPUState snap = *cpu;
                 snap.pc = pc;
-                int ok = boot_state_save(&snap, s_bios_checksum, s_entry_pc, path);
+                uint64_t cards[2];
+                savestate_cards_now(cards);
+                const int players = !psx_netplay_active() && !g_input_replay_on;
+                int ok = boot_state_save_with_cards(&snap, s_bios_checksum, s_entry_pc,
+                                                    path, players ? cards : NULL);
                 if (ok) {
                     s_last_save_pc = pc;
                     s_save_failed = 0;
@@ -1529,6 +1544,10 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
              * immediately (avoids disabled-display blank latch + stale smooth). */
             psx_frontend_on_savestate_loaded();
             if (path[0]) savestate_read_hd_residency(slot);
+            if (path[0] && load_any_build()) {
+                uint64_t cards[2];
+                savestate_announce_changed_cards(boot_state_loaded_cards(cards) ? cards : NULL);
+            }
             t_after_frontend = savestate_mono_ms();
             fprintf(stderr,
                     "savestate: LOADED slot %d -> resuming pc=0x%08X "

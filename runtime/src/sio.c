@@ -614,6 +614,17 @@ void sio_cards_replaced(void) {
             mc_slots[slot].cmd |= MC_CARD_REPLACED;
 }
 
+void sio_card_changed(int slot) {
+    if (slot < 0 || slot > 1) return;
+    mc_slots[slot].flag |= 0x08;
+    if (mc_slots[slot].state != MC_IDLE)
+        mc_slots[slot].cmd |= MC_CARD_REPLACED;
+    if (mc_slot == slot) {
+        mc_flag |= 0x08;
+        if (mc_state != MC_IDLE) mc_cmd |= MC_CARD_REPLACED;
+    }
+}
+
 /* A save is many sectors with pauses between them: up to 1.4 s measured
  * between a directory entry and the file. Writing all 15 blocks takes under
  * 40 s. In guest cycles; a load that changes the clock ends the run. */
@@ -2405,7 +2416,8 @@ static void mc_process_byte(uint8_t tx_byte) {
     case MC_WRITE_END:
         mc_state = MC_IDLE;
         sio_rx_data = mc_checksum;
-        mc_flag = 0x00; /* Clear "new data" flag after first write */
+        /* Clear "new data" flag after first write to this card */
+        if (!(mc_cmd & MC_CARD_REPLACED)) mc_flag = 0x00;
         break;
 
     default:

@@ -12,6 +12,7 @@ static int snapshot_ready = 1;
 static int context_safe = 1;
 int psx_mod_snapshot_ready(void) { return snapshot_ready; }
 int sio_card_write_running(void) { return 0; }
+void sio_card_changed(int slot) { (void)slot; assert(0); }
 void psx_frontend_on_savestate_waiting(int load, int slot, const char* reason) {
     (void)load; (void)slot; (void)reason; assert(0);
 }
@@ -68,6 +69,12 @@ uint32_t gpu_display_pixel_argb(const GpuDisplayInfo* out, uint32_t x, uint32_t 
 int boot_state_save(const CPUState* cpu, uint32_t bios, uint32_t entry, const char* path) {
     (void)cpu; (void)bios; (void)entry; (void)path; assert(0); return 0;
 }
+int boot_state_save_with_cards(const CPUState* cpu, uint32_t bios, uint32_t entry,
+                               const char* path, const uint64_t cards[2]) {
+    (void)cards;
+    return boot_state_save(cpu, bios, entry, path);
+}
+int boot_state_loaded_cards(uint64_t cards[2]) { (void)cards; assert(0); return 0; }
 int boot_state_load_checked(const char* path, uint32_t bios, uint32_t entry,
                            CPUState* cpu, BootStateResumeAccept accept) {
     (void)path; (void)bios; (void)entry; (void)cpu; (void)accept; assert(0); return 0;

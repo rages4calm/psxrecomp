@@ -216,6 +216,13 @@ void psx_frontend_on_savestate_refused(int is_load, int slot, const char *reason
  * for the end of a memory card write. The notify follows when it is done. */
 void psx_frontend_on_savestate_waiting(int is_load, int slot, const char *reason);
 
+/* Memory cards stay as they are when a state is loaded, but the title goes back
+ * to what it knew of them. Compare the cards in the slots with the ones the
+ * state was made with (NULL = unknown) and announce every other one as newly
+ * inserted, so the title reads its directory again before it writes. */
+void savestate_cards_now(uint64_t cards[2]);
+void savestate_announce_changed_cards(const uint64_t cards[2]);
+
 /* Called every block from psx_check_interrupts (in_exception == 0). If a save is
  * pending, serialize with cpu->pc = resume_pc; if a load is pending, restore and
  * longjmp to the scheduler (never returns in that case). Near-free when idle. */

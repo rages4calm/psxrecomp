@@ -25,6 +25,9 @@ int g_input_replay_on;
 int psx_mod_function_entry_active(void) { return function_entry_active; }
 int psx_mod_snapshot_ready(void) { return provider_ready; }
 int sio_card_write_running(void) { return card_writing; }
+static uint64_t card_content, announced;
+void savestate_cards_now(uint64_t cards[2]) { cards[0]=card_content; cards[1]=0; }
+void savestate_announce_changed_cards(const uint64_t cards[2]) { announced=cards[0]; }
 int psx_netplay_active(void) { return 0; }
 int psx_hle_scheduler_enabled(void) { return 1; }
 int psx_is_dispatchable(uint32_t pc) { return pc == 0x80025070u || pc == 0x80025074u; }
@@ -90,7 +93,7 @@ int boot_state_load_unfinished(void) { return unfinished; }
 
 static void capture(uint32_t tick,uint32_t value) {
     machine.pc=0x80025070u; machine.gpr[4]=value;
-    s_frame=tick; s_capture_due=1;
+    s_frame=tick; s_capture_due=1; card_content=value;
     psx_rewind_poll(&machine,machine.pc);
     assert(!s_capture_due && s_last_capture_frame==tick && rbe_snap_ring_has(s_ring,tick));
 }
@@ -135,6 +138,7 @@ int main(void) {
     assert(pads_kept==1 && speed_kept==1);
     assert(s_frame==10 && s_count==1 && !rbe_snap_ring_has(s_ring,20));
     assert(hd_live==101 && s_hd_bytes==8); /* restore after frontend invalidation */
+    assert(announced==101); /* the cards of the chosen step, not the latest */
 
     /* Checked load changes the machine before it discovers a bad resume PC.
      * Rewind must quietly restore its rollback and retain the selected history. */

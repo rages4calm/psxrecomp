@@ -67,6 +67,42 @@ static void save(CPUState *cpu)
     assert(work);
 }
 
+/* A player's own file names the memory cards it was made with. */
+static void cards_of_the_state(const CPUState *made, const char *path)
+{
+    static const uint64_t cards[2] = {0x1122334455667788ull, 0u};
+    uint64_t seen[2];
+    CPUState cpu = {0};
+    FILE *f;
+    size_t offset, framed;
+
+    assert(boot_state_save_with_cards(made, TEST_BIOS, TEST_ENTRY, path, cards));
+    assert(boot_state_load_any_build(path, TEST_BIOS, TEST_ENTRY, &cpu, NULL));
+    assert(boot_state_loaded_cards(seen) && seen[0] == cards[0] && seen[1] == cards[1]);
+
+    free(work);
+    f = fopen(path, "rb");
+    assert(f);
+    work = malloc(image_len = 32u << 20);
+    assert(work);
+    image_len = fread(work, 1, image_len, f);
+    fclose(f);
+    remove(path);
+    assert(test_find_section(work, image_len, BS_SEC_CARDS, &offset, &framed));
+    /* A build that does not know the part loads the state as before. */
+    u32(work + offset, 0x7f000001u);
+    assert(boot_state_load_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, &cpu));
+    assert(!boot_state_loaded_cards(seen));
+    /* A part of the wrong size is a damaged file. */
+    u32(work + offset, BS_SEC_CARDS);
+    u32(work + offset + 8, 15u);
+    assert(!boot_state_load_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, &cpu));
+
+    /* Every other save stays without it. */
+    save((CPUState *)made);
+    assert(!test_find_section(image, image_len, BS_SEC_CARDS, &offset, &framed));
+}
+
 int main(void)
 {
     CPUState cpu = {0};
@@ -150,6 +186,9 @@ int main(void)
     }
     assert(boot_state_resume_pc_portable(0x80010000u) && boot_state_resume_pc_portable(0x001ffffcu));
     assert(!boot_state_resume_pc_portable(0x80200000u) && !boot_state_resume_pc_portable(0x80010002u));
+
+    cpu.pc = 0x80050044u;
+    cards_of_the_state(&cpu, "portable_cards.pst");
 
     free(image);
     free(work);

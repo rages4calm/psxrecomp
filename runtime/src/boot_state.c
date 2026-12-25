@@ -169,6 +169,7 @@ int g_boot_state_cpu_timing_restored;
 #define BS_RESUME_SECTIONS  3u
 #define BS_BUILD_VERSION    1u
 #define BS_BUILD_WORDS      8u
+#define BS_CARDS_BYTES      16u
 
 int boot_state_resume_sections_enabled(void) {
 #ifdef PSX_NO_DEBUG_TOOLS
@@ -367,6 +368,7 @@ typedef struct BsOut {
     size_t   len;
     size_t   cap;
     int      no_zlib; /* 1 => always raw sections (netplay snap ring) */
+    const uint64_t* cards; /* a player's save: written as BS_SEC_CARDS */
 } BsOut;
 
 #if PSX_NATIVE_CAPTURE_JOBS
@@ -727,6 +729,18 @@ static void boot_state_build_words(uint32_t out[BS_BUILD_WORDS]) {
     out[6] = PSX_EXECUTION_COOKIE;
     out[7] = 0u;
 }
+/* From the last loaded state; boot_state_loaded_cards(). */
+static uint64_t s_loaded_cards[2];
+static int s_loaded_cards_known;
+
+static int write_cards_section(BsOut* o) {
+    uint8_t b[BS_CARDS_BYTES];
+    PstW w;
+    pst_w_init(&w, b, sizeof b);
+    return pst_w_u64(&w, o->cards[0]) && pst_w_u64(&w, o->cards[1]) &&
+           write_section(o, BS_SEC_CARDS, b, sizeof b);
+}
+
 static int write_build_section(BsOut* o) {
     uint32_t words[BS_BUILD_WORDS];
     uint8_t b[BS_BUILD_WORDS * 4u];
@@ -781,6 +795,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
                       (psx_guest_cycle_scale_config() != 1u ? 1u : 0u) +
                       (resume ? BS_RESUME_SECTIONS : 0u);
     if (!o->no_zlib) ++h.section_count; /* files, not ring snapshots */
+    if (o->cards) ++h.section_count;
 
     /* Measure/write/validate the complete host payload before emitting any
      * section. Failed providers cannot leave a usable partial snapshot. */
@@ -948,6 +963,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
     }
     if (ok) ok = write_resume_sections(o, resume);
     if (ok && !o->no_zlib) ok = write_build_section(o);
+    if (ok && o->cards) ok = write_cards_section(o);
     if (ok && host_bytes) ok = write_section(o, BS_SEC_MOD_HOST, host_state, host_bytes);
     free(host_state);
     return ok;
@@ -957,6 +973,7 @@ typedef struct {
     const CPUState* cpu;
     uint32_t        bios_checksum;
     uint32_t        entry_pc;
+    const uint64_t* cards;
 } BsFileSave;
 
 static int boot_state_file_writer(RecompAtomicFile* f, void* ctx) {
@@ -964,6 +981,7 @@ static int boot_state_file_writer(RecompAtomicFile* f, void* ctx) {
     BsOut o;
     memset(&o, 0, sizeof o);
     o.f = f;
+    o.cards = s->cards;
     return boot_state_save_to(&o, s->cpu, s->bios_checksum, s->entry_pc);
 }
 
@@ -972,11 +990,18 @@ static int boot_state_file_writer(RecompAtomicFile* f, void* ctx) {
  * truncating it. */
 int boot_state_save(const CPUState* cpu, uint32_t bios_checksum,
                     uint32_t entry_pc, const char* path) {
+    return boot_state_save_with_cards(cpu, bios_checksum, entry_pc, path, NULL);
+}
+
+int boot_state_save_with_cards(const CPUState* cpu, uint32_t bios_checksum,
+                               uint32_t entry_pc, const char* path,
+                               const uint64_t cards[2]) {
     BsFileSave s;
     if (!psx_mod_snapshot_ready()) return 0;
     s.cpu = cpu;
     s.bios_checksum = bios_checksum;
     s.entry_pc = entry_pc;
+    s.cards = cards;
     return boot_state_write_file_atomic(path, boot_state_file_writer, &s);
 }
 
@@ -1027,6 +1052,11 @@ int boot_state_save_buffer_raw(const CPUState* cpu, uint32_t bios_checksum,
 }
 
 /* ============================ LOAD ============================ */
+
+int boot_state_loaded_cards(uint64_t cards[2]) {
+    memcpy(cards, s_loaded_cards, sizeof s_loaded_cards);
+    return s_loaded_cards_known;
+}
 
 int boot_state_capture_raw(const CPUState* cpu, uint32_t bios_checksum,
                             uint32_t entry_pc, uint8_t** data,
@@ -1223,6 +1253,13 @@ static int apply_section(uint32_t tag, const uint8_t* p, uint32_t len,
     }
     case BS_SEC_SPUKEPT:
         return spu_kept_snapshot_read(p, len);
+    case BS_SEC_CARDS: {
+        PstR r;
+        pst_r_init(&r, p, len);
+        s_loaded_cards_known = pst_r_u64(&r, &s_loaded_cards[0]) &&
+                               pst_r_u64(&r, &s_loaded_cards[1]);
+        return s_loaded_cards_known;
+    }
     case BS_SEC_CPUTIM: {
         PstR r;
         uint32_t gte_rem, md_rem;
@@ -1341,6 +1378,7 @@ static int validate_section(uint32_t tag, const uint8_t* p, uint32_t len) {
     case BS_SEC_CPUTIM: return len == BS_CPUTIM_BYTES;
     case BS_SEC_SPUCD:  return len >= 4u && (len - 4u) % 4u == 0u;
     case BS_SEC_SPUKEPT: return spu_kept_snapshot_validate(p, len);
+    case BS_SEC_CARDS:  return len == BS_CARDS_BYTES;
     case BS_SEC_CPU_EXEC: {
         DirtyRamLoadDelay d;
         return resume_cpu_exec_parse(p, len, &d);
@@ -1843,6 +1881,7 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
      * does not fail on well-framed input; the check below stays as the
      * backstop. test_boot_state_load_atomic pins both passes. */
     if (ok) s_load_unfinished = 1;
+    s_loaded_cards_known = 0;
     for (uint32_t i = 0; ok && i < n_sections; i++) {
         const double t_sec = boot_state_mono_ms();
         if (sections[i].tag == BS_SEC_MOD_HOST) continue;

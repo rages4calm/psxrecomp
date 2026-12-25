@@ -169,6 +169,7 @@ typedef struct RwThumb {
     uint32_t px[RW_THUMB_W * RW_THUMB_H];
     uint8_t *hd_residency;
     size_t hd_size;
+    uint64_t cards[2]; /* memory cards in the slots, savestate_cards_now */
 } RwThumb;
 
 static int s_enabled = -1;
@@ -458,6 +459,7 @@ static void list_push(uint32_t tick, const uint32_t *thumb, uint8_t *hd, size_t 
             s_thumbs[i].tick = tick;
             s_thumbs[i].hd_residency = hd;
             s_thumbs[i].hd_size = hd_size;
+            savestate_cards_now(s_thumbs[i].cards);
             s_hd_bytes += hd_size;
             while (s_hd_bytes > RW_HD_BUDGET) list_drop_oldest();
             s_panel_dirty = 1;
@@ -472,6 +474,7 @@ static void list_push(uint32_t tick, const uint32_t *thumb, uint8_t *hd, size_t 
     memcpy(s_thumbs[s_count].px, thumb, sizeof(s_thumbs[0].px));
     s_thumbs[s_count].hd_residency = hd;
     s_thumbs[s_count].hd_size = hd_size;
+    savestate_cards_now(s_thumbs[s_count].cards);
     s_hd_bytes += hd_size;
     s_count++;
     while (s_hd_bytes > RW_HD_BUDGET) list_drop_oldest();
@@ -665,11 +668,12 @@ static int do_load(CPUState *cpu, uint32_t tick)
     /* The frontend's VRAM restage clears draw tracking. Restore only after
      * it finishes; the existing API validates both pack and restored VRAM. */
     for (uint32_t i = 0; i < s_count; ++i) {
-        if (s_ticks[i] == tick && s_thumbs[i].hd_residency) {
+        if (s_ticks[i] != tick) continue;
+        if (s_thumbs[i].hd_residency)
             (void)gpu_hd_textures_residency_load(s_thumbs[i].hd_residency,
                                                s_thumbs[i].hd_size);
-            break;
-        }
+        savestate_announce_changed_cards(s_thumbs[i].cards);
+        break;
     }
     host_osd_push("Rewind loaded", 1200);
     psx_scheduler_resume_at(cpu->pc);
