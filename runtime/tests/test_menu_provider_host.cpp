@@ -33,9 +33,11 @@ static int g_video_scale = 1, g_logical_w = 640;
 static int g_main_argc;
 static char **g_main_argv;
 static bool g_video_integer_scaling;
-static int s_sw_hold_valid;
-static SDL_Rect s_sw_hold_src, s_sw_hold_dst;
-static bool s_sw_hold_px;
+/* No picture of the game is held here. */
+struct SwPicture { SDL_Rect src; };
+static bool s_sw_hold_valid;
+static SwPicture s_sw_hold;
+static void sw_show_picture(const SwPicture &) {}
 static int g_audio_cycle_resync, g_netplay_from_lobby, g_ovl_launch_to_start, g_ovl_frontend_from_local;
 
 static std::mutex g_ovl_mu;
@@ -69,6 +71,8 @@ static void mh_refresh_snapshot() {}
 static void ovl_session_service() {}
 static void ovl_look_save() {}
 static void ovl_relaunch_into_game() {}
+static void ovl_relaunch_env(int) {}
+static void psx_program_set_lock_release() {}
 static int disc_cycle_now(int) { return PSX_DISC_TRAY_OK; }
 static int psx_mod_feature_enable(const char *, const char *, bool) { return 1; }
 static int psx_mod_feature_set_option(const char *, const char *, const char *, const char *) { return 1; }
@@ -106,7 +110,15 @@ static void load_bezel_artwork() {}
 static void gl_renderer_restage_vram_after_savestate() {}
 static void gl_renderer_invalidate_present() {}
 static void gl_renderer_restore_picture() {}
-static int ensure_sw_sdl_present() { return 1; }
+static int ensure_sw_sdl_present() {
+    if (!sdl_renderer) {
+        sdl_renderer = SDL_CreateRenderer(sdl_window, -1, SDL_RENDERER_SOFTWARE);
+        SDL_RenderSetLogicalSize(sdl_renderer, g_logical_w, 480);
+    }
+    return sdl_renderer ? 0 : 1;
+}
+static int capturing;
+static int psx_capture_active() { return capturing; }
 static int ensure_sdl_present_texture(int, int) { return 1; }
 /* A GL context that can be replaced, without OpenGL: only its number. */
 static char contexts[8];
@@ -166,7 +178,6 @@ static void software_present_capture(SDL_Renderer *renderer, bool) {
 // main.cpp: static void sw_logical_size(bool on)
 // main.cpp: static void software_present_with_telemetry(SDL_Renderer *renderer)
 // main.cpp: static bool recomp_overlay_draw_sdl(SDL_Renderer* renderer)
-// main.cpp: static void sw_copy_hold(void)
 // main.cpp: static void rewind_pause_present(void)
 // main.cpp: static bool host_pause_event(const SDL_Event& ev)
 // main.cpp: static void recomp_overlay_detach(void)
@@ -337,6 +348,17 @@ static void software_menu() {
     CHECK(menu.pictures == 1 && psx_host_pause_depth() == 0);
     CHECK(at(1279, 719) == kSolid && at(1256, 708) == kSolid && at(1255, 708) == 0xFF000000u &&
           at(1256, 707) == 0xFF000000u);
+
+    /* An unattended capture shows the game's own picture. */
+    capturing = 1;
+    guest_frame();
+    CHECK(menu.pictures == 1 && at(1279, 719) == 0xFF000000u);
+    capturing = 0;
+
+    /* A new SDL renderer: the menu's picture is made again for it. */
+    CHECK(psx_frontend_rebuild_graphics() == 1);
+    guest_frame();
+    CHECK(at(1279, 719) == kSolid);
 
     /* Escape: open and paused, over the whole window, until Escape again. */
     int held = 0;

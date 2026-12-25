@@ -5074,6 +5074,8 @@ static void teardown_game_session_keep_lobby(void) {
     /* The in-game menu's GL objects belong to this context: the provider frees
      * them before the renderer shuts down. The next session attaches again. */
     recomp_overlay_detach();
+    psx_host_pause_request(0);   /* whatever ended the session (host_overlay.h) */
+    psx_host_pause_request_service();
     if (g_vk_active) {
         vk_renderer_shutdown();
         g_vk_active = false;
@@ -20576,7 +20578,8 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
 /* The software picture's turn of ovl_draw, over the messages and at the
  * window's own size. True when the menu showed something. */
 static bool recomp_overlay_draw_sdl(SDL_Renderer* renderer) {
-    if (!g_ovl_on || !g_ovl->picture) return false;
+    /* An unattended capture shows the game's own picture. */
+    if (!g_ovl_on || !g_ovl->picture || psx_capture_active()) return false;
     int w = 0, h = 0;
     PsxMenuPicture pic{};
 #if defined(PSX_SDL3)
@@ -20827,7 +20830,7 @@ static void host_pause_service(void) {
              * and drop its pause, or the match would start paused. */
             g_ovl_pause_wanted = 0;
             if (g_ovl_pause_held) { psx_host_pause_pop(); g_ovl_pause_held = false; }
-            psx_host_pause_request(0);   /* nor does the title's own pause */
+            psx_host_pause_request(0);   /* nor does the title's own pause; ends the pause loop */
             psx_host_pause_request_service();
             if (g_ovl->set_open) g_ovl->set_open(g_ovl->ctx, 0);
             /* A lobby match start (the runtime's pending-launch exit, or the
