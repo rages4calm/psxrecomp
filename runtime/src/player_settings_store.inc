@@ -25,6 +25,7 @@ const PlayerSpec kMenuPlayerSettings[] = {
     {"video","fullscreen","Fullscreen (0 window, 1 borderless, 2 exclusive)","Display",PlayerKind::Integer,0,2,""},
     {"video","window_width","Window width","Display",PlayerKind::Integer,320,7680,""},
     {"audio","volume","Volume (0-100)","General",PlayerKind::Integer,0,100,""},
+    {"controller","p1_deadzone","Stick dead zone (0-32767)","General",PlayerKind::Integer,0,32767,""},
     {"hotkeys","fast_forward_speed","Fast-forward speed (1-5)","General",PlayerKind::Number,1,5,""},
     {"hotkeys","fast_forward_mode","Fast-forward key","General",PlayerKind::Choice,0,0,"hold,toggle"},
 };
@@ -90,6 +91,15 @@ const char* player_renderer_text(int renderer) {
     return renderer==2?"vulkan":renderer==1?"opengl":"software";
 }
 
+/* settings.toml gives a player without a dead zone of their own player 1's
+ * (deadzone=), and loading fills those players in. Take them out again before
+ * player 1's changes, or saving would pin each one to the old value. */
+void player_deadzone_unshare(PlayerPreferences& prefs) {
+    if (!prefs.has_p_deadzone[0]) return;
+    for (int i=1; i<PlayerPreferences::kMaxControllerPlayers; ++i)
+        if (prefs.p_deadzone[i]==prefs.p_deadzone[0]) prefs.has_p_deadzone[i]=false;
+}
+
 bool player_setting_typed_get(const PlayerPreferences& prefs,const std::string& id,std::string& value) {
 #define PLAYER_BOOL(key,field) if (id==key && prefs.has_##field) { value=player_setting_flag(prefs.field); return true; }
 #define PLAYER_NUMBER(key,field) if (id==key && prefs.has_##field) { value=player_setting_text(prefs.field); return true; }
@@ -106,6 +116,7 @@ bool player_setting_typed_get(const PlayerPreferences& prefs,const std::string& 
     if (id=="video.fullscreen" && prefs.has_fullscreen) { value=player_setting_text(prefs.fullscreen); return true; }
     if (id=="video.window_width" && prefs.has_window_width) { value=player_setting_text(prefs.window_width); return true; }
     if (id=="audio.volume" && prefs.has_volume) { value=player_setting_text(prefs.volume); return true; }
+    if (id=="controller.p1_deadzone" && prefs.has_p_deadzone[0]) { value=player_setting_text(prefs.p_deadzone[0]); return true; }
     if (id=="hotkeys.fast_forward_speed" && prefs.has_fast_forward_speed) { value=player_fast_forward_text(prefs.fast_forward_speed); return true; }
     if (id=="hotkeys.fast_forward_mode" && prefs.has_fast_forward_mode) { value=player_fast_forward_mode_text(prefs.fast_forward_toggle_mode); return true; }
     if (id=="memcard.dir" && prefs.has_memcard_dir) { value=psx_path::utf8(prefs.memcard_dir); return true; }
@@ -131,6 +142,7 @@ void player_setting_typed_set(PlayerPreferences& prefs,const std::string& id,con
     if (id=="video.fullscreen") { prefs.fullscreen=number; prefs.has_fullscreen=true; return; }
     if (id=="video.window_width") { prefs.window_width=number; prefs.has_window_width=true; return; }
     if (id=="audio.volume") { prefs.volume=number; prefs.has_volume=true; return; }
+    if (id=="controller.p1_deadzone") { player_deadzone_unshare(prefs); prefs.p_deadzone[0]=number; prefs.has_p_deadzone[0]=true; return; }
     if (id=="hotkeys.fast_forward_speed") { prefs.fast_forward_speed=psx_fast_forward_preference(std::strtod(value.c_str(),nullptr)); prefs.has_fast_forward_speed=true; return; }
     if (id=="hotkeys.fast_forward_mode") { prefs.fast_forward_toggle_mode=value=="toggle"; prefs.has_fast_forward_mode=true; return; }
     if (id=="memcard.dir") { prefs.memcard_dir=std::filesystem::u8path(value); prefs.has_memcard_dir=true; return; }
@@ -154,6 +166,7 @@ void player_setting_typed_erase(PlayerPreferences& prefs,const std::string& id) 
     PLAYER_FIELD("hotkeys.fast_forward_mode",fast_forward_mode)
     PLAYER_FIELD("memcard.dir",memcard_dir)
 #undef PLAYER_FIELD
+    if (id=="controller.p1_deadzone") { player_deadzone_unshare(prefs); prefs.has_p_deadzone[0]=prefs.has_deadzone=false; return; }
     prefs.extra_player_settings.erase(id);
 }
 void player_settings_configure(const std::filesystem::path& path,
