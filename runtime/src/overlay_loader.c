@@ -2197,13 +2197,15 @@ static int abi_sweep_marker_path(const char *dir, char *out, size_t cap) {
         return 1;
     }
     /* The marker is not in the folder it speaks for, so it does not go when an
-     * update replaces that folder. Its name carries the folder's path and its
-     * own modification time, which changes with the files in it. */
+     * update replaces that folder. Its name carries the folder's place in the
+     * cache and its own modification time, which changes with the files in it.
+     * The path before that is left out: an AppImage has a new one every time. */
+    const char *place = dir + strlen(s_cache_dir);
     struct stat info;
     if (stat(dir, &info) != 0) return 0;
     snprintf(out, cap, "%s/overlays_%08x_%08x_%llx.ok", s_write_dir,
              (unsigned)PSX_OVERLAY_ABI_TAG,
-             (unsigned)crc32_compute((const uint8_t *)dir, strlen(dir)),
+             (unsigned)crc32_compute((const uint8_t *)place, strlen(place)),
              (unsigned long long)info.st_mtime);
     return 1;
 }
