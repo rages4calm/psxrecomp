@@ -23696,6 +23696,8 @@ int main(int argc, char** argv) {
                          "psxrecomp: cannot reset enhancement resources at session start\n");
             return false;
         }
+        if (PSX_MOD_SESSION_RESOURCES)
+            psx_mod_set_memory_data_version(0); /* the memory is empty again */
         /* Netplay own-view mods: the widescreen margin follows them into the
          * sandboxed own view only; the shared game keeps the stock cull. */
         gpu_ws_set_local_view_only(
