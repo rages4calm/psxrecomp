@@ -16,10 +16,13 @@ enum {
  * the depth buffer tests it as the native renderer would, with the player's
  * seam setting. Such triangles are drawn in runs that see the depth of earlier
  * runs, not of each other; DEPTH_RUN starts a new one, DEPTH_CLEAR also clears
- * the buffer over the material's clip first. */
+ * the buffer over the material's clip first. GAME_LIST, on every triangle: the
+ * picture is the game's own list, so one without DEPTH is 2D. Post effects then
+ * read this picture's mask and depth, else those of the last native picture. */
 enum {
     PSX_PRESENTATION_DEPTH = 16, PSX_PRESENTATION_DEPTH_TEST = 32,
-    PSX_PRESENTATION_DEPTH_RUN = 64, PSX_PRESENTATION_DEPTH_CLEAR = 128
+    PSX_PRESENTATION_DEPTH_RUN = 64, PSX_PRESENTATION_DEPTH_CLEAR = 128,
+    PSX_PRESENTATION_GAME_LIST = 256
 };
 typedef struct PsxPresentationMaterial {
     uint64_t texture_version; /* retained immutable native-word texture */

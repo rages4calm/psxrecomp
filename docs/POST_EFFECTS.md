@@ -117,8 +117,9 @@ surfaces. At a real frame's present it is resolved in the presented surface's
 own pixels (an R8 target sharing that surface's depth-stencil renderbuffer,
 so no depth-stencil blit, which costs the CPU milliseconds on macOS) and mapped
 to a window-sized R8 texture. Native-wide takes the centre's marks from the
-hr surface directly. Generated frames reuse the newer real frame's mask. A chain that
-does not read `mask` costs none of this.
+hr surface directly. An in-between picture of `smooth_motion` is drawn with marks
+and, for `depth`, a depth buffer of its own; generated frames reuse the newer real
+frame's mask. A chain that does not read `mask` costs none of this.
 
 Bloom uses the mask at both ends: only lit pixels feed its bright pass, and
 only lit pixels take the glow back. HUD pixels are therefore never changed,

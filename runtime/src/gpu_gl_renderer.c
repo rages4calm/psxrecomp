@@ -605,8 +605,9 @@ static int presentation_gpu_source(int x,int y,int w,int h,int repeated,int crop
     GLuint *fbo,GLuint *texture,int *scale);
 static int presentation_gpu_wide_source(int x,int y,int w,int h,int repeated);
 static int presentation_wide_replace(void);
-static GLuint s_pgpu_color, s_pgpu_fbo;   /* its private target */
+static GLuint s_pgpu_color, s_pgpu_fbo, s_pgpu_stencil;   /* its private target */
 static int s_pgpu_scale;
+static int s_pgpu_marked;                 /* with a mask and depth for post effects */
 static void presentation_gpu_capture_record(const void *payload);
 static uint64_t presentation_display_tick(void *user, uint64_t now);
 static void presentation_display_cancel(void);

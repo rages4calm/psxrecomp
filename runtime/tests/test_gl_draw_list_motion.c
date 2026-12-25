@@ -6,6 +6,7 @@
  *     where the newer list has it, also in the pictures the window shows
  *   - guest VRAM is the same words with smooth motion on and off
  *   - with the PGXP depth buffer, perspective colours and widened seams too
+ *   - what may glow and how deep it is, for post effects, as in the native one
  * Original source-owned scene; no retail payload. */
 #define main rt_fixture_main
 #include "test_gl_render_thread.c"
@@ -20,6 +21,7 @@ int psx_mod_gpu_dma_memory_contains(uint32_t address, uint32_t bytes) { (void)ad
 enum { W = 320, H = 240, WIDE = 426, OFF = 53, OT_BASE = 0x80010000 };
 static int s_on, s_res, s_buf, s_wide_on, s_packet;
 static int s_deep;                      /* a scene for the depth buffer */
+static int s_post;                      /* a post effect reads mask and depth */
 static int s_below;                     /* buffers one above the other, else side by side */
 #define BX(b) (s_below ? 0 : (b) * W)
 #define BY(b) (s_below ? (b) * 256 : 0)
@@ -191,6 +193,47 @@ static void compare(const char *label, GLuint native, int nx, int px, int w) {
     check(bad <= (s_deep && w != W ? 3 : 0), label);
     free(a); free(b);
 }
+/* A displayed picture as the post effects see it: 255 where it may glow, or
+ * its depth. rb: the depth and stencil of its w x h surface. */
+static uint8_t *post_input(GLuint fbo, GLuint rb, int w, int h, int x, int depth) {
+    const int r[4] = { x * s_res, BY(s_buf) * s_res, (x + W) * s_res, (BY(s_buf) + H) * s_res };
+    uint8_t *p = (uint8_t *)calloc((size_t)W * H * s_res * s_res, 4);
+    if (depth) {
+        s_sdepth[0].rb = 0;
+        pfx_surf_depth(0, fbo, rb, w * s_res, h * s_res);
+        s_mask_src_valid = 0;
+        (void)pfx_depth_build(1, W * s_res, H * s_res);
+        pfx_depth_map(0, r, 0, W * s_res, H * s_res);
+        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_depth_fbo);
+        glReadPixels(0, 0, W * s_res, H * s_res, 0x1903 /* RED */, GL_FLOAT, p);
+    } else {
+        if (!s_mask_prog) (void)pfx_mask_build(0, W, H);
+        s_smask[0].rb = 0;
+        pfx_surf_mask(0, rb, w * s_res, h * s_res, r);
+        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_smask[0].fbo);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(r[0], r[1], W * s_res, H * s_res, 0x1903 /* RED */, GL_UNSIGNED_BYTE, p);
+    }
+    s_smask[0].rb = s_sdepth[0].rb = 0;
+    return p;
+}
+static void compare_post_inputs(void) {
+    check(pfx_surface_rb(s_pgpu_fbo) == s_pgpu_stencil, "post effects read the picture's own mask and depth");
+    for (int depth = 0; depth < 2; ++depth) {
+        uint8_t *a = post_input(s_hr_fbo, s_hr_rb, VRAM_W, VRAM_H, BX(s_buf), depth);
+        uint8_t *b = post_input(s_pgpu_fbo, s_pgpu_stencil, VRAM_W, VRAM_H, BX(s_buf), depth);
+        int bad = 0, set = 0;
+        for (int i = 0; i < W * H * s_res * s_res; ++i) {
+            /* Nothing 3D: no depth, also when the surface still has an older one. */
+            const float va = !depth ? a[i] : s_deep ? ((float *)a)[i] : 0, vb = depth ? ((float *)b)[i] : b[i];
+            set += va != 0;
+            bad += fabsf(va - vb) > va * 0.0001f;
+        }
+        printf("%s scale %d: %d pixels, %d differ\n", depth ? "depth" : "mask", s_res, set, bad);
+        check(bad == 0 && (set || (depth && !s_deep)), depth ? "depth equals native" : "mask equals native");
+        free(a); free(b);
+    }
+}
 /* Left edge, in native pixels, of the first strongly red / green run in a row
  * of an image (bottom-up or not: the row is given in image rows). */
 static double edge(const uint8_t *p, int stride, int row, int green) {
@@ -259,6 +302,7 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
             check(fbo != 0, "wide surface");
             compare("wide replay equals native", fbo, 0, 0, WIDE);
         } else compare("replay equals native", s_hr_fbo, BX(s_buf), BX(s_buf), W);
+        if (s_post && !wide) compare_post_inputs();
         check(psx_draw_list_write_png("motion.png", 0.5), "picture at t = 0.5");
         const int x = wide ? 0 : BX(s_buf), w = wide ? WIDE : W;
         uint8_t *p = grab(s_pgpu_fbo, x, w);
@@ -337,6 +381,15 @@ int main(void) {
         gl_renderer_pgxp_render_stats(&tested, NULL, &seams);
         check(tested && seams, "the scene uses the depth buffer and widened seams");
     }
+    /* The same with a glow on, whose chain reads the mask, and one for depth. */
+    s_post = 1;
+    gl_renderer_set_bloom(1.0f);
+    for (s_deep = 2; s_deep >= 0; --s_deep)
+        for (int accurate = 0; accurate < 2; ++accurate) {
+            gl_renderer_set_accurate_blending(accurate);
+            s_pfx_depth_on = 1;
+            both(0, s_deep ? 4 : 4 - 3 * accurate, 0);
+        }
     check(glGetError() == GL_NO_ERROR, "GL errors");
     printf("checks=%d failures=%d\n", checks, failures);
     gl_renderer_shutdown(); SDL_DestroyWindow(win); SDL_Quit();

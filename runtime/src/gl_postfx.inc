@@ -88,12 +88,12 @@ static GLint  s_mmap_uUv = -1, s_mmap_uS = -1, s_mmap_uSrc = -1, s_mmap_uDst = -
  * attached with that surface's own depth-stencil renderbuffer, so no
  * depth-stencil blit is needed (one costs the CPU milliseconds on macOS). */
 typedef struct { GLuint rb, tex, fbo; int w, h; } PfxSurfMask;
-static PfxSurfMask s_smask[2];
+static PfxSurfMask s_smask[3];              /* presented surface, wide centre, private target */
 /* `depth`: each surface's depth-stencil renderbuffer is blitted into a depth
  * texture of its size (dtex/dfbo), then mapped to the window as view depth sz
  * (GTE screen z; PGXP writes zn = 1 - 512/(sz + 256)) in an R32F texture. */
 typedef struct { GLuint rb, dtex, dfbo; int w, h; } PfxSurfDepth;
-static PfxSurfDepth s_sdepth[2];
+static PfxSurfDepth s_sdepth[3];
 static GLuint s_depth_tex = 0, s_depth_fbo = 0, s_depth_map_prog = 0;
 static GLint  s_dmap_uUv = -1, s_dmap_uS = -1, s_dmap_uSrc = -1, s_dmap_uDst = -1;
 static int    s_depth_w = 0, s_depth_h = 0, s_depth_ok = 0;
@@ -243,6 +243,7 @@ static GLuint pfx_build_pass(const PfxPass *ps) {
 /* The depth-stencil renderbuffer of a presentable surface (0: unknown). */
 static GLuint pfx_surface_rb(GLuint fbo) {
     if (fbo == s_hr_fbo) return s_hr_rb;
+    if (fbo == s_pgpu_fbo) return s_pgpu_marked ? s_pgpu_stencil : 0;
     for (int i = 0; i < s_hiw_n; i++) if (s_hiw_t[i].fbo == fbo) return s_hiw_t[i].rb;
     const int wi = wide_index(fbo);
     return wi >= 0 ? s_wide_rb[wi] : 0;
@@ -380,10 +381,11 @@ static int pfx_mask_build(int fresh, int lw, int lh) {
         s_mask_w = lw; s_mask_h = lh; s_mask_ok = 0;
     }
     if (fresh && s_mask_src_valid) {
-        pfx_surf_mask(0, s_mask_src_rb, s_mask_src_tw, s_mask_src_th, s_mask_src);
+        const int src = s_mask_src_rb == s_pgpu_stencil ? 2 : 0;
+        pfx_surf_mask(src, s_mask_src_rb, s_mask_src_tw, s_mask_src_th, s_mask_src);
         if (s_mask_ctr_valid)
             pfx_surf_mask(1, s_mask_ctr_rb, s_mask_ctr_tw, s_mask_ctr_th, s_mask_ctr);
-        pfx_mask_map(0, s_mask_src, 0, lw, lh);
+        pfx_mask_map(src, s_mask_src, 0, lw, lh);
         if (s_mask_ctr_valid) {
             const int c0 = (int)lrintf(s_mask_ctr_x0 * (float)lw), c1 = (int)lrintf(s_mask_ctr_x1 * (float)lw);
             if (c1 > c0) pfx_mask_map(1, s_mask_ctr, c0, c1, lh);
@@ -458,10 +460,11 @@ static int pfx_depth_build(int fresh, int lw, int lh) {
         s_depth_w = lw; s_depth_h = lh; s_depth_ok = 0;
     }
     if (fresh && s_mask_src_valid) {
-        pfx_surf_depth(0, s_mask_src_fbo, s_mask_src_rb, s_mask_src_tw, s_mask_src_th);
+        const int src = s_mask_src_rb == s_pgpu_stencil ? 2 : 0;
+        pfx_surf_depth(src, s_mask_src_fbo, s_mask_src_rb, s_mask_src_tw, s_mask_src_th);
         if (s_mask_ctr_valid)
             pfx_surf_depth(1, s_mask_ctr_fbo, s_mask_ctr_rb, s_mask_ctr_tw, s_mask_ctr_th);
-        pfx_depth_map(0, s_mask_src, 0, lw, lh);
+        pfx_depth_map(src, s_mask_src, 0, lw, lh);
         if (s_mask_ctr_valid) {
             const int c0 = (int)lrintf(s_mask_ctr_x0 * (float)lw), c1 = (int)lrintf(s_mask_ctr_x1 * (float)lw);
             if (c1 > c0) pfx_depth_map(1, s_mask_ctr, c0, c1, lh);

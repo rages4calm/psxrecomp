@@ -1147,7 +1147,7 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
     PsxPresentationTriangle *t = &G.triangles[out->triangles];
     memset(t, 0, 2 * sizeof *t);
     t->resource = out->materials - 1u;
-    t->flags = d->perspective ? 0 : PSX_PRESENTATION_AFFINE_UV;
+    t->flags = PSX_PRESENTATION_GAME_LIST | (d->perspective ? 0 : PSX_PRESENTATION_AFFINE_UV);
     if (d->depth) t->flags |= PSX_PRESENTATION_DEPTH;
     if (d->depth_test) {
         t->flags |= PSX_PRESENTATION_DEPTH_TEST;

@@ -1045,8 +1045,8 @@ game image like `antialiasing_mode` (before it, sharing its copy texture and
 full-screen pass): a quarter-resolution bright pass, three Gaussian iterations
 and a screen blend.
 It follows 4:3, native-wide, supersample, dynamic resolution, the render
-thread and Smooth motion (generated frames carry the marks of the frame they
-are drawn from). Without PGXP geometry only additive primitives glow.
+thread and Smooth motion (an in-between picture of `smooth_motion` is marked like
+any other; generated frames carry the marks of the frame they are drawn from). Without PGXP geometry only additive primitives glow.
 Bloom is the built-in `bloom` chain of the post-effect pipeline
 (`docs/POST_EFFECTS.md`), which also loads your own chains through
 `post_shader = "<file>.pfx"` (relative to the game root; `PSX_POST_SHADER`).
