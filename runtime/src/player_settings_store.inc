@@ -95,12 +95,16 @@ const char* player_renderer_text(int renderer) {
 }
 
 /* settings.toml gives a player without a dead zone of their own player 1's
- * (deadzone=), and loading fills those players in. Take them out again before
- * player 1's changes, or saving would pin each one to the old value. */
+ * (deadzone=), and loading fills those players in. */
+bool player_deadzone_shared(const PlayerPreferences& prefs,int player) {
+    return !prefs.has_p_deadzone[player] ||
+           (prefs.has_p_deadzone[0] && prefs.p_deadzone[player]==prefs.p_deadzone[0]);
+}
+/* Take them out again before player 1's changes, or saving would pin each one
+ * to the old value. */
 void player_deadzone_unshare(PlayerPreferences& prefs) {
-    if (!prefs.has_p_deadzone[0]) return;
     for (int i=1; i<PlayerPreferences::kMaxControllerPlayers; ++i)
-        if (prefs.p_deadzone[i]==prefs.p_deadzone[0]) prefs.has_p_deadzone[i]=false;
+        if (player_deadzone_shared(prefs,i)) prefs.has_p_deadzone[i]=false;
 }
 
 bool player_setting_typed_get(const PlayerPreferences& prefs,const std::string& id,std::string& value) {

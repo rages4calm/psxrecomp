@@ -80,9 +80,13 @@ void menu_setting_apply(const std::string& id, const std::string& value) {
     } else if (id == "video.low_latency_input") {
         g_low_latency_input = on;
     } else if (id == "controller.p1_deadzone") {
-        /* Players with player 1's dead zone follow it, as in settings.toml. */
-        const int before = g_players[0].deadzone;
-        for (PlayerInput& p : g_players) if (p.deadzone == before) p.deadzone = number;
+        /* Who follows player 1 is what settings.toml says before this change is
+         * saved: a player's own number can be the same as player 1's. */
+        const PlayerPreferences saved = PSXRecompV4::load_user_settings(g_overlay_settings_path);
+        const int n = saved.not_loaded() ? 1 : std::min(PSX_MAX_PLAYERS, PlayerPreferences::kMaxControllerPlayers);
+        g_players[0].deadzone = number;
+        for (int i = 1; i < n; ++i)
+            if (player_deadzone_shared(saved, i)) g_players[i].deadzone = number;
         controller_deadzone = number;
     } else if (id == "controller.anti_deadzone") {
         controller_anti_deadzone = number;

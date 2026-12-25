@@ -286,6 +286,16 @@ int main() {
     sticks = PSXRecompV4::load_user_settings(path);
     assert(!sticks.has_p_deadzone[0] && sticks.p_deadzone[1] == 9000 && !sticks.has_p_deadzone[2]);
     assert(!player_menu_setting_accepts(*player_menu_setting("controller.p1_deadzone"), "32768"));
+    /* A saved number of one's own is one, also when it is the title's and
+     * player 1 has nothing saved; both rules, live and saved, agree. */
+    sticks = {};
+    sticks.p_deadzone[1] = 7849; sticks.has_p_deadzone[1] = true;
+    assert(!player_deadzone_shared(sticks, 1) && player_deadzone_shared(sticks, 2));
+    player_setting_typed_set(sticks, "controller.p1_deadzone", "3277");
+    assert(PSXRecompV4::save_user_settings(path, sticks));
+    sticks = PSXRecompV4::load_user_settings(path);
+    assert(sticks.p_deadzone[1] == 7849 && !player_deadzone_shared(sticks, 1));
+    assert(sticks.p_deadzone[2] == 3277 && player_deadzone_shared(sticks, 2));
 
     /* Refused: unknown ids, values out of range, a renderer or a device the
      * title does not offer. */
