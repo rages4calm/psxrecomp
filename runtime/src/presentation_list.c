@@ -560,6 +560,7 @@ static void tap_triangle(const GrDrawState *s, const int x[3], const int y[3], c
         int mu[3] = { u[0], u[1], u[2] }, mv[3] = { v[0], v[1], v[2] }, limits[4];
         d.perspective = s->perspective && s->q[0] > 0 && s->q[1] > 0 && s->q[2] > 0;
         psx_uv_tri_center_sample(x, y, mu, mv, d.perspective, limits);
+        const int ends = psx_uv_tri_open_ends(x, y, u, v, d.perspective, limits);
         for (int i = 0; i < 3; ++i) {
             d.u[i] = (float)mu[i]; d.v[i] = (float)mv[i];
             d.q[i] = d.perspective ? s->q[i] : 0;
@@ -568,6 +569,7 @@ static void tap_triangle(const GrDrawState *s, const int x[3], const int y[3], c
             frame_drop(WHY_FEEDBACK);
             return;
         }
+        m.filter |= (uint8_t)(ends * PSX_PRESENTATION_FILTER_END_U);
     } else if (gouraud && s->dither) m.flags |= PSX_PRESENTATION_DITHER;
     draw_push(&d, &m);
 }

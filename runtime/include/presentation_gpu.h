@@ -11,8 +11,12 @@ enum {
     PSX_PRESENTATION_DITHER = 16,
     PSX_PRESENTATION_PLACED = 32 /* OpenGL: place_x, scale_x and center_x below */
 };
-/* Added to a material's filter, OpenGL: 3D, so [video] texture_lod applies. */
-enum { PSX_PRESENTATION_FILTER_LOD = 16 };
+/* Added to a material's filter, OpenGL. LOD: 3D, so [video] texture_lod applies.
+ * END_U, END_V: psx_uv_tri_open_ends() of a polygon. */
+enum {
+    PSX_PRESENTATION_FILTER_LOD = 16, PSX_PRESENTATION_FILTER_END_U = 32,
+    PSX_PRESENTATION_FILTER_END_V = 64
+};
 /* PGXP depth for a triangle from the game's own list, OpenGL. DEPTH: color[3]
  * of each vertex is its GTE SZ, not an alpha. DEPTH_TEST (opaque, with DEPTH):
  * the depth buffer tests it as the native renderer would, with the player's
