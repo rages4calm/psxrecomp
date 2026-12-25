@@ -8,6 +8,7 @@
 #define PSX_HOST_OVERLAY_H
 
 #include <stddef.h>
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -54,6 +55,13 @@ void psx_host_overlay_draw(int width, int height);  /* renderer side */
  * activation reset and GL shutdown clear it. Register again on activation. */
 void psx_host_set_hud_draw_cb(PsxHostOverlayDrawFn fn, void *ctx);
 void psx_host_hud_draw(int width, int height);  /* renderer side */
+
+/* Counts the OpenGL contexts of this process; 0 before the first. A session
+ * can get a new one (Android takes the old one while the app is off the
+ * screen). The game HUD callback stays registered then, but every GL object it
+ * made is gone: when this number changes, forget the names without deleting
+ * them and make them again. Any thread. */
+uint32_t psx_host_gl_context_number(void);
 
 /* ---- Post-effect live uniforms ------------------------------------------
  * Sets the value of a `uniform <name> ...` line of the loaded post-effect chain

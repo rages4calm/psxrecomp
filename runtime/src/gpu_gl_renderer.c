@@ -7046,13 +7046,21 @@ static int init_context(SDL_Window *win) {
     return 1;
 }
 
+static _Atomic uint32_t s_context_number;
+uint32_t psx_host_gl_context_number(void) {
+    return atomic_load_explicit(&s_context_number, memory_order_acquire);
+}
+
 int gl_renderer_init_context(SDL_Window *win) {
     s_failure[0] = '\0';
     s_starting = 1;
     const int ok = init_context(win);
     s_starting = 0;
-    if (ok) s_failure[0] = '\0';
-    return ok;
+    if (!ok) return 0;
+    s_failure[0] = '\0';
+    atomic_fetch_add_explicit(&s_context_number, 1u, memory_order_release);
+    pfx_mask_wanted_update();   /* postfx_release switched off what the effects read */
+    return 1;
 }
 
 /* Set the GL swap interval (vsync mode): 1=vsync, 0=immediate, -1=adaptive.
@@ -7105,11 +7113,16 @@ static void pass_resources_release(void);
 
 static void present_image_ring_gl_forget(void);
 static void fmv_hd_release(void);
+static void rthf_forget(void);
+static GLuint s_fb_prog;
+static int s_restarting = 0;   /* the same session goes on in a new context */
 void gl_renderer_shutdown(void) {
     gl_renderer_render_thread_stop();   /* drains; the context comes back to this thread */
+    rthf_forget();
+    s_fb_prog = 0;
     presentation_gpu_shutdown();
     fmv_hd_release();
-    psx_host_set_hud_draw_cb(NULL, NULL);
+    if (!s_restarting) psx_host_set_hud_draw_cb(NULL, NULL);
     /* After the worker has stopped (it presents, and captures, on its own
      * thread) and before the context dies: forget the ring's GL names. */
     present_image_ring_gl_forget();
@@ -7872,7 +7885,6 @@ static const char *FB_FS =
     "  if (u_raw == 0) rgb = clamp(rgb * u_mod / 255.0 * 2.0, 0.0, 1.0);\n"
     "  frag = vec4(rgb, 1.0);\n"
     "}\n";
-static GLuint s_fb_prog = 0;   /* forgotten with its context (gl_renderer_restart_context) */
 static GLint  s_fb_uRect, s_fb_uSize, s_fb_uSrc, s_fb_uDstScale, s_fb_uSrcDelta,
               s_fb_uMod, s_fb_uRaw, s_fb_uAccurate;
 
@@ -7888,8 +7900,9 @@ int gl_renderer_restart_context(void) {
     /* Guest state a new context starts without. */
     const int wide_w = g_wide_w, wide_off = g_wide_off;
     const int wide_base = g_wide_cur ? g_wide_cur_base : -1;
+    s_restarting = 1;
     gl_renderer_shutdown();
-    s_fb_prog = 0;
+    s_restarting = 0;
     const int ok = gl_renderer_init_context(win);
     if (given) SDL_GL_DeleteContext(given);
     if (!ok) return 0;
@@ -12082,6 +12095,14 @@ static int      s_rthf_open = 0, s_rthf_taint = 0, s_rthf_has_q = 0;
 static uint64_t s_rthf_t0 = 0, s_rthf_idle0 = 0, s_rthf_swap0 = 0;
 static _Atomic uint64_t s_rthf_frames, s_rthf_cost_ns, s_rthf_cpu_ns, s_rthf_gpu_ns,
                         s_rthf_gpu_frames, s_rthf_dropped;
+
+/* The queries went with their context. Render thread stopped. */
+static void rthf_forget(void) {
+    s_rthf_qok = -1;
+    memset(s_rthf_q, 0, sizeof s_rthf_q);
+    s_rthf_head = s_rthf_tail = 0;
+    s_rthf_open = s_rthf_has_q = 0;
+}
 
 static uint64_t host_now_ns_rthf(void) {
     return (uint64_t)((double)SDL_GetPerformanceCounter() * 1.0e9 /

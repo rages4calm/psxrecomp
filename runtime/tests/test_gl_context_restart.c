@@ -3,7 +3,8 @@
  * the same right after, the same scene gives the same pixels as before, at
  * 1x / 4x / native-wide, a dynamic-resolution level and the picture a paused
  * game holds stay, with the render thread off and on, whether the old context
- * is healthy or gone. Original source-owned scene; no retail payload. */
+ * is healthy or gone. A title's HUD layer and the values its post effects read
+ * go on too. Original source-owned scene; no retail payload. */
 #define PSX_TEST_SCENE_ONLY
 #include "test_gl_dithering.c"
 
@@ -17,6 +18,9 @@ static uint64_t held(int *lit) {
         *lit += s_hold_kept.px[i * 4] || s_hold_kept.px[i * 4 + 1] || s_hold_kept.px[i * 4 + 2];
     return fnv(s_hold_kept.px, n * 4, 0xcbf29ce484222325ull);
 }
+
+static int hud_draws;
+static void hud(int w, int h, void *ctx) { (void)w; (void)h; ++*(int *)ctx; }
 
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
@@ -37,6 +41,9 @@ int main(void) {
     if (!gl_renderer_init_context(win)) { fprintf(stderr, "SKIP no GL context\n"); return 77; }
     textures();
     gr_wide_configure(426, 53);
+    gl_renderer_set_bloom(0.5f);
+    psx_host_set_hud_draw_cb(hud, &hud_draws);
+    check(psx_host_gl_context_number() == 1, "the first context");
     static uint16_t before[1024 * 512];
 
     for (int pass = 0; pass < 8; pass++) {
@@ -62,6 +69,8 @@ int main(void) {
             check(fresh && SDL_GL_MakeCurrent(win, fresh) == 0, "replacement context");
         }
         check(gl_renderer_restart_context() == 1, what);
+        check(psx_host_gl_context_number() == (uint32_t)pass + 2, "a HUD can tell it is a new context");
+        check(fixture_projection_on, "post effects still get the camera's values");
         gl_renderer_restage_vram_after_savestate();
         gl_renderer_invalidate_present();
         gl_renderer_restore_picture();
@@ -78,7 +87,10 @@ int main(void) {
         scene(1, 0);
         if (threaded) gl_renderer_render_thread_sync("restart");
         const Shot b = shot();
+        hud_draws = 0;
+        gl_renderer_present_vram(0, 0, DW, DH, 0, 0);
         if (threaded) gl_renderer_render_thread_stop();
+        check(hud_draws == 1, "the HUD layer is drawn again");
         printf("%s: vram words changed=%d, scene native %d hires %d wide %d, held picture lit %d -> %d\n",
                what, diff, a.native == b.native, a.hires == b.hires, a.wide == b.wide, lit_a, lit_b);
         check(same(a, b), "the scene draws the same");
