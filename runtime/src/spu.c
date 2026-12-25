@@ -2185,7 +2185,6 @@ static int spu_r_voice(PstR *r, int idx) {
         !pst_r_u32(r, &v->repeat_addr) || !pst_r_u32(r,&v->sample_bank) ||
         !pst_r_u32(r,&v->pending_bank))
         return 0;
-    if(v->sample_bank>=SPU_SAMPLE_BANKS || v->pending_bank>=SPU_SAMPLE_BANKS)return 0;
     v->active = (int)active;
     for (int i = 0; i < SPU_BLOCK_SAMPLES; i++)
         if (!pst_r_i16(r, &v->samples[i])) return 0;
@@ -2222,6 +2221,45 @@ int spu_snapshot_len_ok(uint32_t len) {
     return len == SPU_SNAPSHOT_BASE_BYTES || len == SPU_SNAPSHOT_BASE_BYTES + 4u ||
            len == SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES ||
            len == SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES + 4u;
+}
+
+/* Numbers the mixer indexes with or adds to must be ones it can have itself. */
+static int spu_voice_wire_ok(PstR *r) {
+    uint32_t bank, pending, phase;
+    int32_t sample_idx;
+    return pst_r_bytes(r, NULL, 12u) && pst_r_u32(r, &bank) && pst_r_u32(r, &pending) &&
+           pst_r_bytes(r, NULL, (SPU_BLOCK_SAMPLES + 3u) * 2u) &&
+           pst_r_i32(r, &sample_idx) && pst_r_u32(r, &phase) &&
+           pst_r_bytes(r, NULL, 24u) &&
+           bank < SPU_SAMPLE_BANKS && pending < SPU_SAMPLE_BANKS &&
+           sample_idx >= 0 && sample_idx < SPU_BLOCK_SAMPLES + 4 && phase <= 0xFFFu;
+}
+
+int spu_snapshot_validate(const uint8_t *p, uint32_t len) {
+    PstR r;
+    uint32_t transfer, capture;
+    if (!spu_snapshot_len_ok(len)) return 0;
+    pst_r_init(&r, p, len);
+    if (!pst_r_bytes(&r, NULL, SPU_REG_COUNT * 2u)) return 0;
+    for (int i = 0; i < SPU_VOICE_COUNT; i++)
+        if (!spu_voice_wire_ok(&r)) return 0;
+    if (!pst_r_u32(&r, &transfer) || !pst_r_bytes(&r, NULL, 44u) ||
+        !pst_r_u32(&r, &capture) || !pst_r_bytes(&r, NULL, 12u) ||
+        transfer >= SPU_RAM_SIZE || (capture & ~0x3FEu))
+        return 0;
+    if (len >= SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES)
+        for (int i = 0; i < SPU_PRIVATE_VOICES; i++) {
+            uint8_t mode;
+            if (!pst_r_bytes(&r, NULL, 16u) || !pst_r_u8(&r, &mode) || mode > 3u ||
+                !pst_r_bytes(&r, NULL, 8u) || !spu_voice_wire_ok(&r)) return 0;
+        }
+#if PSX_BOARD_EXTERNAL
+    uint32_t cycles;
+    if (r.p != r.end &&
+        (!pst_r_u32(&r, &cycles) || cycles >= (PSX_BOARD_CPU_HZ + 44099u) / 44100u))
+        return 0;
+#endif
+    return 1;
 }
 
 void spu_snapshot_write(uint8_t *p) {
@@ -2263,7 +2301,7 @@ void spu_snapshot_write(uint8_t *p) {
 
 int spu_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
-    if (!spu_snapshot_len_ok(len)) return 0;
+    if (!spu_snapshot_validate(p, len)) return 0;
     for (int i = 0; i < SPU_VOICE_COUNT; i++) kept_drop(i);
     private_enabled = len >= SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES;
     if(!private_enabled) {
@@ -2296,7 +2334,7 @@ int spu_snapshot_read(const uint8_t *p, uint32_t len) {
     if(private_enabled)for(unsigned slot=0;slot<SPU_PRIVATE_VOICES;++slot) {
         for(unsigned reg=0;reg<8;++reg)if(!pst_r_u16(&r,&private_regs[slot][reg]))return 0;
         uint32_t owner_lo,owner_hi;
-        if(!pst_r_u8(&r,&private_modes[slot]) || private_modes[slot]>3u ||
+        if(!pst_r_u8(&r,&private_modes[slot]) ||
            !pst_r_u32(&r,&owner_lo) || !pst_r_u32(&r,&owner_hi) ||
            !spu_r_voice(&r,SPU_VOICE_COUNT+(int)slot))return 0;
         private_owners[slot]=owner_lo|((uint64_t)owner_hi<<32);
@@ -2318,8 +2356,6 @@ int spu_snapshot_read(const uint8_t *p, uint32_t len) {
 #endif
         const uint64_t now = PSX_SPU_RESTORE_CYCLE_COUNT();
 #if PSX_BOARD_EXTERNAL
-        const uint32_t max_phase = (PSX_BOARD_CPU_HZ + 44099u) / 44100u;
-        if (phase >= max_phase) return 0;
         const uint32_t carry = phase;
 #else
         const uint32_t carry = phase % SPU_CYCLES_PER_SAMPLE;

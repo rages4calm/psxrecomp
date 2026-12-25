@@ -563,6 +563,56 @@ static void test_savestate_roundtrip(void) {
     free(snap);
 }
 
+/* A number the SPU never has itself is refused before anything is loaded; the
+ * largest ones it can have are not. */
+static void test_snapshot_ranges(void) {
+    spu_init();
+    private_enabled = 1;
+    voices[23].sample_idx = SPU_BLOCK_SAMPLES + 3;
+    voices[23].phase = 0xFFFu;
+    voices[SPU_VOICE_COUNT].sample_idx = SPU_BLOCK_SAMPLES + 3;
+    transfer_addr = SPU_RAM_SIZE - 2u;
+    capture_pos = 0x3FEu;
+    private_modes[SPU_PRIVATE_VOICES - 1u] = 3u;
+
+    const uint32_t n = spu_snapshot_bytes();
+    uint8_t *snap = (uint8_t *)malloc(n), *now = (uint8_t *)malloc(n);
+    CHECK(snap && now);
+    spu_snapshot_write(snap);
+    CHECK(spu_snapshot_read(snap, n) == 1);
+    CHECK(voices[23].sample_idx == SPU_BLOCK_SAMPLES + 3 && transfer_addr == SPU_RAM_SIZE - 2u);
+
+    const uint32_t voice23 = SPU_REG_COUNT * 2u + 23u * SPU_VOICE_WIRE_BYTES;
+    const uint32_t tail = voice23 + SPU_VOICE_WIRE_BYTES;
+    const uint32_t private0 = SPU_SNAPSHOT_BASE_BYTES;
+    const struct { uint32_t at, value; } wild[] = {
+        { voice23 + 12u, SPU_SAMPLE_BANKS },          /* sample_bank */
+        { voice23 + 16u, 0xFFFFFFFFu },               /* pending_bank */
+        { voice23 + 82u, SPU_BLOCK_SAMPLES + 4 },     /* sample_idx */
+        { voice23 + 82u, 0xFFFFFFFFu },
+        { voice23 + 86u, 0x1000u },                   /* phase */
+        { tail, SPU_RAM_SIZE },                       /* transfer_addr */
+        { tail, 0xFFFFFFFFu },
+        { tail + 48u, 0x400u },                       /* capture_pos */
+        { tail + 48u, 0x3FFu },
+        { private0 + 16u, 4u },                       /* private mode */
+        { private0 + 25u + 82u, 1000u },              /* private sample_idx */
+    };
+    for (size_t i = 0; i < sizeof wild / sizeof wild[0]; i++) {
+        uint8_t kept_bytes[4];
+        memcpy(kept_bytes, snap + wild[i].at, 4);
+        for (int b = 0; b < 4; b++) snap[wild[i].at + b] = (uint8_t)(wild[i].value >> (8 * b));
+        snap[0] ^= 1u;
+        CHECK(spu_snapshot_read(snap, n) == 0);
+        snap[0] ^= 1u;
+        memcpy(snap + wild[i].at, kept_bytes, 4);
+        spu_snapshot_write(now);
+        CHECK(memcmp(now, snap, n) == 0);
+    }
+    free(now);
+    free(snap);
+}
+
 /* ==== main ================================================================== */
 
 int main(void) {
@@ -578,6 +628,7 @@ int main(void) {
     test_sweep_rise_and_fall();
     test_capture_buffer_contents();
     test_savestate_roundtrip();
+    test_snapshot_ranges();
 
     printf("test_spu_fidelity: %d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

@@ -174,7 +174,7 @@ STUB_SECTION(cdrom, 64u)
 STUB_SECTION(sio, 48u)
 STUB_SECTION(mdec, 400u)
 STUB_SECTION(spu_cd, 4u)
-int spu_snapshot_len_ok(uint32_t len) { return len == 80u; }
+int spu_snapshot_validate(const uint8_t *p, uint32_t len) { return p && len == 80u; }
 /* This fixture's CD writer emits exactly 64 bytes of 0xA5. Validate that
  * wire without counting a restore or mutating any device. */
 int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {

@@ -231,6 +231,8 @@ int         spu_shadow_tap_count(void);
 
 uint32_t spu_snapshot_bytes(void);
 int      spu_snapshot_len_ok(uint32_t len);
+/* Whether spu_snapshot_read takes it: its length and its numbers. */
+int      spu_snapshot_validate(const uint8_t *p, uint32_t len);
 /* Optional host-owned implementation, not serialized. The caller owns any
  * mutable playback state and restores it with its guest snapshot. */
 void spu_set_pcm_overlay(void (*callback)(int16_t* stereo, uint32_t frames));

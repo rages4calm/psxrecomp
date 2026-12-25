@@ -76,7 +76,7 @@ int spu_kept_snapshot_read(const uint8_t* p,uint32_t n){memcpy(kept_samples,p,n)
 int sio_snapshot_validate(const uint8_t* p,uint32_t n){(void)p;return n==4;}
 int mdec_snapshot_validate(const uint8_t* p,uint32_t n){(void)p;return n==4;}
 int cdrom_snapshot_validate(const uint8_t* p,uint32_t n){(void)p;return n==4;}
-int spu_snapshot_len_ok(uint32_t n){return n==4;}
+int spu_snapshot_validate(const uint8_t* p,uint32_t n){return n==4 && !p[0];}
 void psx_devices_service_to_now(void) {if(pending_arena_bytes>=0){arena_bytes=(uint32_t)pending_arena_bytes;pending_arena_bytes=-1;}}
 void spu_catch_up(void) { if(pending_cd_frames) {cd_frames=pending_cd_frames;pending_cd_frames=0;} }
 uint32_t spu_cd_snapshot_bytes(void) {return 4+4*cd_frames;}
@@ -179,6 +179,11 @@ static void test_kept_samples(void) {
         assert(kept_bytes==sizeof kept_samples && kept_samples[0]==0x5a && kept_samples[47]==0x5a);
         samples[0]=0; ram[0x100]=0x55; device_restores=0;
         assert(!boot_state_load_buffer(with,len,123,0x801b0000,&cpu));
+        assert(ram[0x100]==0x55 && !device_restores);
+        /* Nor is a state whose SPU section is damaged loaded halfway. */
+        samples=test_find_section(plain,plain_len,BS_SEC_SPU,&at,&framed); assert(samples);
+        samples[0]=1;
+        assert(!boot_state_load_buffer(plain,plain_len,123,0x801b0000,&cpu));
         assert(ram[0x100]==0x55 && !device_restores);
         free(plain); free(with);
     }
