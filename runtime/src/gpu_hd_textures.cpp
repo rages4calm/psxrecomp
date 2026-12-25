@@ -53,7 +53,7 @@ struct Session {
     uint64_t composition_clock = 0;
     std::string dump_error;
     std::deque<std::string> diagnostics;
-    /* Rectangles of uploads whose CRC keys a Beetle replacement, kept so a
+    /* Rectangles of uploads that had a replacement, last seen last, kept so a
      * restage can re-verify them against the restored VRAM (bounded). */
     std::vector<std::array<uint16_t, 4>> learned;
     GpuHdTextureDiag diag{};
@@ -346,11 +346,11 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
                 const int restored = hd_texture_pack_tracking_state_load(next->beetle, saved, saved_size);
                 std::free(saved);
                 if (!restored) { fail(error, capacity, "Could not restore Beetle texture-upload tracking during reload."); return 0; }
-                /* Restage after rewind/load rehashes these bounded upload
-                 * rectangles against restored VRAM. A same-pack reload must
-                 * preserve that knowledge as well as current residency. */
-                next->learned = session->learned;
             }
+            /* Restage after rewind/load rehashes these bounded upload
+             * rectangles against restored VRAM. A same-pack reload must
+             * preserve that knowledge as well as current residency. */
+            next->learned = session->learned;
         }
         /* This also flushes all queued users before old replacement textures
          * and pixel leases may be destroyed. */
@@ -485,13 +485,50 @@ namespace {
 constexpr uint32_t kResidencyMagic = 0x52444850u; /* "PHDR" */
 constexpr uint32_t kResidencyVersion = 2u;   /* 2: + the pack's identity */
 constexpr size_t kResidencyHeader = 16u;
+constexpr uint32_t kHashedResidencyMagic = 0x55444850u; /* "PHDU" */
+constexpr uint32_t kHashedResidencyVersion = 1u;
+constexpr size_t kHashedResidencyHeader = 12u; /* magic, version, count */
 void put32(uint8_t* at, uint32_t v) { for (int i = 0; i < 4; ++i) at[i] = uint8_t(v >> (8 * i)); }
 uint32_t get32(const uint8_t* at) { uint32_t v = 0; for (int i = 0; i < 4; ++i) v |= uint32_t(at[i]) << (8 * i); return v; }
+int hashed_residency_save(uint8_t** data, size_t* size) {
+    const size_t uploads = hashed_texture_pack_upload_count(session->hashed);
+    uint8_t* out = static_cast<uint8_t*>(std::malloc(kHashedResidencyHeader + uploads * 8));
+    if (!out) return 0;
+    uint32_t kept = 0;
+    for (size_t i = 0; i < uploads; ++i) {
+        uint16_t rect[4];
+        if (!hashed_texture_pack_replaced_upload(session->hashed, i, rect)) continue;
+        uint8_t* at = out + kHashedResidencyHeader + kept++ * 8;
+        put32(at, rect[0] | uint32_t(rect[1]) << 16); put32(at + 4, rect[2] | uint32_t(rect[3]) << 16);
+    }
+    if (!kept) { std::free(out); return 0; }
+    put32(out, kHashedResidencyMagic); put32(out + 4, kHashedResidencyVersion); put32(out + 8, kept);
+    *data = out; *size = kHashedResidencyHeader + size_t(kept) * 8;
+    return 1;
+}
+int hashed_residency_load(const uint8_t* data, size_t size) {
+    if (size < kHashedResidencyHeader || get32(data) != kHashedResidencyMagic ||
+        get32(data + 4) != kHashedResidencyVersion ||
+        size != kHashedResidencyHeader + size_t(get32(data + 8)) * 8) return 0;
+    int restored = 0;
+    size_t area = 0;
+    for (const uint8_t* at = data + kHashedResidencyHeader; at != data + size; at += 8) {
+        const uint32_t xy = get32(at), wh = get32(at + 4);
+        const uint16_t w = uint16_t(wh), h = uint16_t(wh >> 16);
+        /* Resident uploads never overlap. */
+        area += size_t(w) * h;
+        if (area > kVramWords) break;
+        restored |= hashed_texture_pack_readmit_upload(session->hashed, uint16_t(xy), uint16_t(xy >> 16),
+                                                       w, h, native_vram, kVramWords);
+    }
+    return restored;
+}
 }
 extern "C" int gpu_hd_textures_residency_save(uint8_t** data, size_t* size) {
     if (data) *data = nullptr;
     if (size) *size = 0;
-    if (!data || !size || !session || !session->beetle || !native_vram) return 0;
+    if (!data || !size || !session || !native_vram) return 0;
+    if (!session->beetle) return hashed_residency_save(data, size);
     uint8_t* tracking = nullptr; size_t tracking_size = 0;
     if (!hd_texture_pack_tracking_state_save(session->beetle, &tracking, &tracking_size)) return 0;
     uint8_t* out = static_cast<uint8_t*>(std::malloc(kResidencyHeader + tracking_size));
@@ -505,7 +542,11 @@ extern "C" int gpu_hd_textures_residency_save(uint8_t** data, size_t* size) {
     return 1;
 }
 extern "C" int gpu_hd_textures_residency_load(const uint8_t* data, size_t size) {
-    if (!data || size < kResidencyHeader || !session || !session->beetle || !native_vram) return 0;
+    if (!data || !session || !native_vram) return 0;
+    /* The restored VRAM may still be on its way through the render thread. */
+    gl_renderer_render_thread_sync("hd_residency");
+    if (!session->beetle) return hashed_residency_load(data, size);
+    if (size < kResidencyHeader) return 0;
     if (get32(data) != kResidencyMagic || get32(data + 4) != kResidencyVersion) return 0;
     /* Saved with another pack: its residency names other uploads. */
     if (get32(data + 12) != hd_texture_pack_identity(session->beetle)) return 0;
@@ -537,15 +578,20 @@ extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height
     uint32_t hash = 0;
     hd_texture_pack_track_upload(session->beetle, x & 1023, y & 511, width, height,
                                  applied.get(), count, &hash);
-    hashed_texture_pack_track_upload(session->hashed, x & 1023, y & 511, width, height,
-                                   native_vram, kVramWords);
-    if (session->beetle && hd_texture_pack_has_texture(session->beetle, hash)) {
-        const std::array<uint16_t, 4> rect{uint16_t(x & 1023), uint16_t(y & 511),
-                                           uint16_t(width), uint16_t(height)};
-        if (std::find(session->learned.begin(), session->learned.end(), rect) == session->learned.end()) {
+    const int tracked = hashed_texture_pack_track_upload(session->hashed, x & 1023, y & 511, width, height,
+                                                         native_vram, kVramWords);
+    std::array<uint16_t, 4> rect{uint16_t(x & 1023), uint16_t(y & 511), uint16_t(width), uint16_t(height)};
+    /* A hashed-name upload may have grown by coalescing: ask for its rectangle. */
+    if (session->beetle ? hd_texture_pack_has_texture(session->beetle, hash)
+                        : tracked && hashed_texture_pack_replaced_upload(session->hashed,
+                              hashed_texture_pack_upload_count(session->hashed) - 1, rect.data())) {
+        const auto seen = std::find(session->learned.begin(), session->learned.end(), rect);
+        if (seen != session->learned.end()) {
+            std::rotate(seen, seen + 1, session->learned.end());
+        } else {
             /* Bounded by count and by area: a restage re-hashes at most one
              * VRAM's worth of words (~1 MiB of CRC), however large or many
-             * the learned uploads (oldest dropped first). */
+             * the learned uploads (longest unseen dropped first). */
             session->learned.push_back(rect);
             size_t area = 0;
             for (const auto& r : session->learned) area += size_t(r[2]) * r[3];
@@ -560,10 +606,15 @@ extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height
 }
 extern "C" void gpu_hd_textures_restage(void) {
     gpu_hd_textures_reset_tracking();
-    if (!session || !session->beetle || !native_vram) return;
+    if (!session || !native_vram) return;
     /* Only a rectangle whose restored words still hash to a replacement key
      * becomes resident again: the same words at the same place as an upload
      * this session saw, so no identity is invented. */
+    if (!session->beetle) {
+        for (const auto& r : session->learned)
+            hashed_texture_pack_readmit_upload(session->hashed, r[0], r[1], r[2], r[3], native_vram, kVramWords);
+        return;
+    }
     std::vector<uint16_t> words;
     for (const auto& r : session->learned) {
         const size_t count = size_t(r[2]) * r[3];

@@ -128,8 +128,9 @@ their destination; `ConvertCopiesToWrites` can refresh an existing destination
 source's original extent when its active region contains the copy. It does not
 clone the source identity. A same-session pack reload
 can copy intact upload identities into the newly indexed pack. Loading a
-savestate clears them; page matching remains available, while upload matching
-needs subsequent guest uploads. The module's rectangle and query caches must
+savestate clears them; an upload the pack replaces is tracked again when the
+restored VRAM still holds its words (see [HD texture packs](HD_TEXTURE_PACKS.md)),
+every other upload needs a subsequent guest upload. The module's rectangle and query caches must
 be invalidated on every native VRAM write.
 
 The following cases use native rendering or report an unsupported-file/option

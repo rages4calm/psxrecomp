@@ -1530,6 +1530,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_link_libraries(hashed_texture_pack_cpp20_test PRIVATE
         Threads::Threads psx_texture_image_decode)
     add_test(NAME hashed_texture_pack_cpp20_test COMMAND hashed_texture_pack_cpp20_test)
+    # Upload replacements come back after a save state or a rewind step.
+    add_executable(hd_texture_restage_test
+        tests/test_hd_texture_restage.cpp
+        src/gpu_hd_textures.cpp src/hashed_texture_pack.cpp src/hd_texture_pack.cpp)
+    target_include_directories(hd_texture_restage_test PRIVATE include)
+    target_link_libraries(hd_texture_restage_test PRIVATE
+        Threads::Threads psx_texture_image_decode)
+    add_test(NAME hd_texture_restage_test COMMAND hd_texture_restage_test)
     add_executable(texture_image_decode_test tests/test_texture_image_decode.cpp)
     target_link_libraries(texture_image_decode_test PRIVATE psx_texture_image_decode)
     add_test(NAME texture_image_decode_test COMMAND texture_image_decode_test

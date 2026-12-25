@@ -120,6 +120,18 @@ int hashed_texture_pack_track_upload(HashedTexturePack* pack,
                                    uint16_t x, uint16_t y,
                                    uint16_t width_words, uint16_t height,
                                    const uint16_t* vram, size_t count);
+/* Tracked uploads, oldest first. replaced_upload returns 1 and the rectangle
+ * {x, y, width in words, height} when that upload is whole and the pack has a
+ * replacement for it. */
+size_t hashed_texture_pack_upload_count(const HashedTexturePack* pack);
+int hashed_texture_pack_replaced_upload(const HashedTexturePack* pack, size_t index,
+                                      uint16_t rect[4]);
+/* For a restored VRAM: tracks the rectangle again when its words are still
+ * those a replacement was made for. Later uploads never coalesce with it. */
+int hashed_texture_pack_readmit_upload(HashedTexturePack* pack,
+                                     uint16_t x, uint16_t y,
+                                     uint16_t width_words, uint16_t height,
+                                     const uint16_t* vram, size_t count);
 void hashed_texture_pack_invalidate(HashedTexturePack* pack,
                                   uint16_t x, uint16_t y,
                                   uint16_t width_words, uint16_t height);

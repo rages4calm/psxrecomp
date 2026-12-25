@@ -104,18 +104,21 @@ original artwork. Beetle-keyed RGBA replacements use their own alpha for
 coverage: zero alpha is transparent, and occupied artwork can fill holes in
 the original low-resolution silhouette. Native texels still supply the STP
 bit for PSX blending; replacement coverage never changes native VRAM.
-A savestate load or rewind restages VRAM; Beetle-keyed
+A savestate load or rewind restages VRAM; replaced
 upload rectangles already seen in the session are then re-admitted when their
-restored words still hash to the same key. That re-hash is bounded: at most
-256 rectangles covering at most one VRAM's worth of words (about 1 MiB of
-CRC per load or rewind step, oldest dropped first). Saving a state also writes the Beetle-format upload
-residency beside the slot (`*.hdres`, host metadata only, never in the `.pst`).
-Loading that slot restores it when the restored VRAM is exactly the VRAM it
-was saved with and the same pack is active (the sidecar carries a CRC of the
-whole native VRAM and the pack's identity, a hash of its replacement keys),
-so a HUD uploaded once per race keeps its replacement. Other loads (no
-sidecar, a different pack, `texupload` names, rewind or netplay
-states) need fresh texture uploads from the game before upload-based
+restored words still hash to a replacement's key. That re-hash is bounded: at most
+256 rectangles covering at most one VRAM's worth of words (about 1 MiB hashed
+per load or rewind step, longest unseen dropped first). Saving a state also writes the upload
+residency beside the slot (`*.hdres`, host metadata only, never in the `.pst`),
+so a HUD uploaded once per race keeps its replacement when the slot is loaded
+in a later session. For Beetle-format packs that needs exactly the VRAM the
+state was saved with and the same pack (the sidecar carries a CRC of the
+whole native VRAM and the pack's identity, a hash of its replacement keys).
+For `texupload` names the sidecar lists the rectangles of the replaced uploads,
+and each one returns when its restored words still hash to a replacement's key;
+an upload the game had partly overwritten does not. Other loads (a state from
+another session without a sidecar, netplay states) need fresh texture uploads
+from the game before upload-based
 replacements match again; page-based matching remains available. See the
 [hashed-name texture format notes](HASHED_TEXTURE_FORMAT.md)
 for the exact supported filenames, hashing, alpha behavior, and limitations.

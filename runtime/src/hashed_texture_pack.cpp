@@ -634,6 +634,17 @@ std::shared_ptr<Source> capture_source(HashedTexturePack& p, Rect rect, const ui
     p.snapshot_bytes += bytes; p.sources.push_back(source);
     return source;
 }
+bool has_upload_replacement(const HashedTexturePack& p, uint64_t hash, Rect rect) {
+    for (const auto& by_hash : p.uploads_by_hash) {
+        const auto found = by_hash.find(hash);
+        if (found == by_hash.end()) continue;
+        for (const size_t index : found->second) {
+            const auto& k = p.entries[index].key;
+            if (k.source_width_words == rect.w && k.source_height == rect.h) return true;
+        }
+    }
+    return false;
+}
 bool record_usage(HashedTexturePack& p, Source& source, Rect global, const HdTextureDrawQuery& q, bool semi) {
     source.used = true;
     Observation current{}; current.depth = q.depth; current.semi = semi;
@@ -967,6 +978,30 @@ int hashed_texture_pack_track_upload(HashedTexturePack* p, uint16_t x, uint16_t 
         auto captured = capture_source(*p,written,vram,HASHED_TEXTURE_UPLOAD);
         if (!captured) return 0;
         p->uploads.push_back({captured,written,0});
+        p->match_cache.clear(); return 1;
+    } catch (...) { return 0; }
+}
+size_t hashed_texture_pack_upload_count(const HashedTexturePack* p) { return p ? p->uploads.size() : 0; }
+int hashed_texture_pack_replaced_upload(const HashedTexturePack* p, size_t index, uint16_t rect[4]) {
+    if (!p || !rect || index >= p->uploads.size()) return 0;
+    const Upload& upload = p->uploads[index];
+    const Rect whole = upload.source->rect;
+    if (!contains(upload.active,whole) || !has_upload_replacement(*p,upload.source->hash,whole)) return 0;
+    rect[0] = uint16_t(whole.x); rect[1] = uint16_t(whole.y);
+    rect[2] = uint16_t(whole.w); rect[3] = uint16_t(whole.h);
+    return 1;
+}
+int hashed_texture_pack_readmit_upload(HashedTexturePack* p, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                    const uint16_t* vram, size_t count) {
+    const Rect rect{x,y,w,h};
+    if (!p || !vram || count < kWords || !valid_rect(rect)) return 0;
+    try {
+        if (!has_upload_replacement(*p,hashed_texture_hash_rect(vram,count,x,y,w,h),rect)) return 0;
+        hashed_texture_pack_invalidate(p,x,y,w,h);
+        auto source = capture_source(*p,rect,vram,HASHED_TEXTURE_UPLOAD);
+        if (!source) return 0;
+        source->used = true;
+        p->uploads.push_back({source,rect,0});
         p->match_cache.clear(); return 1;
     } catch (...) { return 0; }
 }
