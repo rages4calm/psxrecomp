@@ -57,7 +57,22 @@ static void test_a_card_with_a_save_survives(void) {
     refused_opens = 0;
     CHECK(!memcard_is_present(0) && memcard_slot_problem(0) == MEMCARD_PROBLEM_UNREADABLE);
     memcard_flush_all();
+    static uint8_t other[MEMCARD_SIZE];
+    CHECK(memcard_import_raw(0, other) == -1);
     CHECK(read_file(CARD1, image) == MEMCARD_SIZE && !memcmp(image, before, MEMCARD_SIZE));
+
+    /* A match binds a file of its own to the slot; afterwards the player's is
+     * still not to be written while it does not open. */
+    CHECK(memcard_rebind_path(0, "cards/match.mcd") == 0 && memcard_import_raw(0, other) == 0);
+    CHECK(memcard_rebind_path(0, CARD1) == 0);
+    refused_opens = 1000000;
+    memcard_reload_bound();
+    refused_opens = 0;
+    CHECK(!memcard_is_present(0) && memcard_slot_problem(0) == MEMCARD_PROBLEM_UNREADABLE);
+    CHECK(memcard_import_raw(0, other) == -1);
+    CHECK(read_file(CARD1, image) == MEMCARD_SIZE && !memcmp(image, before, MEMCARD_SIZE));
+    memcard_reload_bound();
+    CHECK(memcard_is_present(0) && memcard_slot_problem(0) == MEMCARD_PROBLEM_NONE);
 }
 
 static void test_a_short_file_is_named_and_kept(void) {

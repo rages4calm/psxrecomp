@@ -226,6 +226,7 @@ static void memcard_ensure_dir(const char* dir) {
 /* The slot's file: `path`, or the usual name in `dir`. A name that does not fit
  * leaves the slot without a file, since a cut one would name another. */
 static int bind_file(MemCard* c, const char* path, const char* dir) {
+    c->problem = MEMCARD_PROBLEM_NONE;
     const int n = path && path[0]
         ? snprintf(c->filepath, sizeof(c->filepath), "%s", path)
         : snprintf(c->filepath, sizeof(c->filepath), "%s/card%d.mcd", dir, (int)(c - cards) + 1);
@@ -550,6 +551,8 @@ int memcard_export_raw(int card, uint8_t *dst) {
 int memcard_import_raw(int card, const uint8_t *src) {
     if (card < 0 || card >= MAX_CARDS || !src) return -1;
     if (cards[card].filepath[0] == '\0') return -1;
+    /* The slot is empty because its file could not be used: leave the file. */
+    if (cards[card].problem != MEMCARD_PROBLEM_NONE) return -1;
     memcpy(cards[card].data, src, MEMCARD_SIZE);
     cards[card].content_id = 0;
     discard_extension(&cards[card]);
@@ -623,6 +626,7 @@ int memcard_reload_bound(void) {
             continue;
         }
         f = open_card(cards[i].filepath, &missing);
+        cards[i].problem = f || missing ? MEMCARD_PROBLEM_NONE : MEMCARD_PROBLEM_UNREADABLE;
         if (!f) {
             discard_extension(&cards[i]);
             cards[i].present = 0;
@@ -633,6 +637,7 @@ int memcard_reload_bound(void) {
             cards[i].present = 1;
             cards[i].dirty = 0;
         } else {
+            cards[i].problem = ferror(f) ? MEMCARD_PROBLEM_UNREADABLE : MEMCARD_PROBLEM_SIZE;
             cards[i].present = 0;
             cards[i].dirty = 0;
         }
