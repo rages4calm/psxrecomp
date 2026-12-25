@@ -1409,9 +1409,24 @@ static GLuint s_run_previous;
 static int s_run_w, s_run_h, s_run_pending;
 #endif
 static int    s_hold_tw = 0, s_hold_th = 0; /* texture size in texels */
-static int    s_hold_src_w = 0, s_hold_src_h = 0; /* HOLD_NATIVE: guest display size */
-static int    s_hold_force_4_3 = 0;
 static int    s_hold_linear = 0;
+/* How a picture was fitted into the window and where it lay. A paused game
+ * draws nothing new: a window or a fit changed since is met from the held
+ * image, always the first capture. */
+typedef struct PictureFit {
+    enum { FIT_NONE, FIT_PINNED, FIT_SHAPE, FIT_OWN } kind;
+    int num, den;        /* FIT_SHAPE; FIT_OWN (a movie's, never in whole steps) */
+    int src_w, src_h;    /* the guest display's size */
+    int band;            /* a short movie: its lines of a 240-line picture */
+    int cut_w;           /* a cropped source: only its first columns, else 0 */
+    int column, line, columns, lines;   /* psx_host_picture() */
+    int x, y, w, h;      /* in drawable pixels, from the bottom left */
+} PictureFit;
+static PictureFit s_hold_fit;
+static int s_stereo_mode;
+static PictureFit guest_fit(int pinned, int src_w, int src_h);
+static void picture_fit(PictureFit *f, int ww, int wh);
+static void picture_shown(const PictureFit *f, int ww, int wh);
 /* Read-only completed image. Private s_hold_tex/FBO remain capture storage:
  * upgrading a shared native hold to a composed drawable must never write into
  * the temporal history texture it just sampled. All access is on the GL owner. */
@@ -1476,14 +1491,19 @@ static void hold_ensure_tex(int w, int h) {
 }
 
 /* Snapshot the just-drawn default backbuffer (letterbox + content) before Swap.
- * Hold-last can then redraw this exact image without touching guest VRAM. */
-static void hold_capture_drawable(void) {
+ * Hold-last can then redraw this exact image without touching guest VRAM.
+ * fit: how the game's picture lies in it, NULL when it is not one picture. */
+static void hold_capture_drawable(const PictureFit *fit) {
     int ww = 0, wh = 0;
     if (!s_ctx || !s_win)
         return;
     SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     if (ww < 1 || wh < 1)
         return;
+    s_hold_fit = (PictureFit){ FIT_NONE };
+    if (fit && s_stereo_mode != 2)   /* 2: the picture is there twice */
+        s_hold_fit = *fit;
+    picture_shown(&s_hold_fit, ww, wh);
     hold_ensure_tex(ww, wh);
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
     glBindTexture(GL_TEXTURE_2D, s_hold_tex);
@@ -1493,7 +1513,6 @@ static void hold_capture_drawable(void) {
     s_hold_image.tex = s_hold_tex;
     s_hold_image.w = s_hold_tw;
     s_hold_image.h = s_hold_th;
-    s_hold_force_4_3 = 0;
     s_hold_linear = 0;
 }
 
@@ -1550,9 +1569,7 @@ static void hold_capture_native_fbo(GLuint src_fbo, int dx, int dy, int dw, int 
     s_hold_image.tex = s_hold_tex;
     s_hold_image.w = s_hold_tw;
     s_hold_image.h = s_hold_th;
-    s_hold_src_w = dw;
-    s_hold_src_h = dh;
-    s_hold_force_4_3 = force_4_3 ? 1 : 0;
+    s_hold_fit = guest_fit(force_4_3, dw, dh);
     s_hold_linear = linear ? 1 : 0;
 }
 
@@ -1566,7 +1583,8 @@ static void hold_invalidate(void) {
  * paused game draws nothing new that could replace it. */
 static struct {
     uint8_t *px;   /* RGBA8, rows as the texture holds them */
-    int kind, w, h, src_w, src_h, force_4_3, linear;
+    int kind, w, h, linear;
+    PictureFit fit;
 } s_hold_kept;
 
 static void hold_kept_drop(void) {
@@ -1595,9 +1613,7 @@ void gl_renderer_keep_picture(void) {
     s_hold_kept.kind = s_hold_kind;
     s_hold_kept.w = w;
     s_hold_kept.h = h;
-    s_hold_kept.src_w = s_hold_src_w;
-    s_hold_kept.src_h = s_hold_src_h;
-    s_hold_kept.force_4_3 = s_hold_force_4_3;
+    s_hold_kept.fit = s_hold_fit;
     s_hold_kept.linear = s_hold_linear;
 }
 
@@ -1613,9 +1629,7 @@ void gl_renderer_restore_picture(void) {
         s_hold_image.tex = s_hold_tex;
         s_hold_image.w = s_hold_tw;
         s_hold_image.h = s_hold_th;
-        s_hold_src_w = s_hold_kept.src_w;
-        s_hold_src_h = s_hold_kept.src_h;
-        s_hold_force_4_3 = s_hold_kept.force_4_3;
+        s_hold_fit = s_hold_kept.fit;
         s_hold_linear = s_hold_kept.linear;
     }
     hold_kept_drop();
@@ -6240,7 +6254,6 @@ void gl_renderer_set_base_aspect(int num, int den) {
     s_base_den = den;
     s_last_present_path = -1;
     s_force_present_remaining = 2;
-    hold_invalidate();
 }
 
 void gl_renderer_set_display_aspect(int num, int den) {
@@ -6283,7 +6296,6 @@ void gl_renderer_set_post_gamma(float gamma) {
     for (int i = 0; i < PRES_ROWS; i++) s_present_dirty[i] = ~0ull;
     s_last_present_path = -1;
     s_force_present_remaining = 2;
-    hold_invalidate();
 }
 
 float gl_renderer_get_post_gamma(void) {
@@ -6309,7 +6321,6 @@ void gl_renderer_set_integer_scaling(int on) {
     /* An unchanged frame must still be redrawn into the new rect. */
     s_last_present_path = -1;
     s_force_present_remaining = 2;
-    hold_invalidate();
 }
 /* The rect of a guest display of src_w x src_h (0: a 240-line frame). */
 static void letterbox_rect_guest(int ww, int wh, int num, int den, int src_w, int src_h,
@@ -6335,7 +6346,6 @@ void gl_renderer_set_fixed_frame(int reveal_src, int total_src) {
     /* An unchanged frame must still be redrawn into the new rect. */
     s_last_present_path = -1;
     s_force_present_remaining = 2;
-    hold_invalidate();
 }
 static void letterbox_pin_43(int ww, int wh, int src_w, int src_h,
                              int *x, int *y, int *w, int *h) {
@@ -6348,6 +6358,73 @@ static void letterbox_pin_43(int ww, int wh, int src_w, int src_h,
         return;
     }
     letterbox_rect_guest(ww, wh, s_base_num, s_base_den, src_w, src_h, x, y, w, h);
+}
+
+/* The display's column and line its picture starts at (psx_host_picture). */
+static int s_picture_column, s_picture_line;
+void gl_renderer_set_picture_origin(int column, int line) {
+    if (s_picture_column == column && s_picture_line == line) return;
+    GL_RT_SYNC("set_picture_origin");
+    s_picture_column = column;
+    s_picture_line = line;
+}
+
+/* A guest display of src_w x src_h, pinned to its own 4:3 shape or in the
+ * output's. An output that is no wider than the picture's shape is that shape,
+ * so it follows a changed one too; a wide picture keeps the shape it was
+ * drawn for. */
+static PictureFit guest_fit(int pinned, int src_w, int src_h) {
+    PictureFit f = { FIT_PINNED };
+    if (!pinned && (int64_t)s_aspect_num * s_base_den != (int64_t)s_aspect_den * s_base_num) {
+        f.kind = FIT_SHAPE;
+        f.num = s_aspect_num;
+        f.den = s_aspect_den;
+    }
+    f.src_w = f.columns = src_w;
+    f.src_h = f.lines = src_h;
+    f.column = s_picture_column;
+    f.line = s_picture_line;
+    return f;
+}
+
+/* Where f lies in a window of ww x wh pixels, by the settings of now. */
+static void picture_fit(PictureFit *f, int ww, int wh) {
+    switch (f->kind) {
+    case FIT_NONE:
+        f->x = f->y = 0; f->w = ww; f->h = wh;
+        return;
+    case FIT_PINNED:
+        letterbox_pin_43(ww, wh, f->src_w, f->src_h, &f->x, &f->y, &f->w, &f->h);
+        break;
+    case FIT_SHAPE:
+        letterbox_rect_guest(ww, wh, f->num, f->den, f->src_w, f->src_h,
+                             &f->x, &f->y, &f->w, &f->h);
+        break;
+    case FIT_OWN:
+        letterbox_rect_aspect(ww, wh, f->num, f->den, &f->x, &f->y, &f->w, &f->h);
+        break;
+    }
+    if (f->band) {
+        int h = (f->h * f->band) / 240;
+        if (h < 1) h = 1;
+        f->y += (f->h - h) / 2;
+        f->h = h;
+    }
+    if (f->cut_w > 0) {
+        f->w = (f->w * f->cut_w) / f->src_w;
+        if (f->w < 1) f->w = 1;
+    }
+}
+
+/* Tells psx_host_picture(). */
+static void picture_shown(const PictureFit *f, int ww, int wh) {
+    int points_w = 0, points_h = 0;
+    if (f->kind != FIT_NONE) SDL_GetWindowSize(s_win, &points_w, &points_h);
+    if (points_w < 1 || points_h < 1) { psx_host_picture_shown(NULL); return; }
+    const float sx = (float)points_w / (float)ww, sy = (float)points_h / (float)wh;
+    psx_host_picture_shown(&(PsxHostPicture){
+        (float)f->x * sx, (float)(wh - f->y - f->h) * sy, (float)f->w * sx, (float)f->h * sy,
+        (float)f->column, (float)f->line, (float)f->columns, (float)f->lines });
 }
 
 static GLuint make_tex(GLenum internal, int w, int h, GLenum fmt, GLenum type) {
@@ -7199,16 +7276,22 @@ static void fmv_hd_release(void) {
     s_fmvhd_w = s_fmvhd_h = 0;
     s_fmvhd_serial = 0;
 }
-static void present_fmv_hd(const FmvHdImage *hd) {
+static void present_fmv_hd(const FmvHdImage *hd, int src_w, int src_h) {
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, ww, wh);
     glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
-    int lx, ly, lw, lh;
-    if (hd->w * 3 == hd->h * 4)   /* a 4:3 movie is a pinned 4:3 present */
-        letterbox_pin_43(ww, wh, 0, 0, &lx, &ly, &lw, &lh);
-    else
-        letterbox_rect_aspect(ww, wh, hd->w, hd->h, &lx, &ly, &lw, &lh);
+    PictureFit fit = guest_fit(1, 0, 0);   /* a 4:3 movie is a pinned 4:3 present */
+    if (hd->w * 3 != hd->h * 4) {
+        fit.kind = FIT_OWN;
+        fit.num = hd->w;
+        fit.den = hd->h;
+    }
+    fit.columns = src_w;
+    fit.lines = src_h;
+    picture_fit(&fit, ww, wh);
+    const int lx = fit.x, ly = fit.y, lw = fit.w, lh = fit.h;
+    present_bezel(ww, wh, lx, ly, lw, lh);
     glViewport(lx, ly, lw, lh);
     p_glActiveTexture(PSXGL_TEXTURE0);
     if (!s_fmvhd_tex) glGenTextures(1, &s_fmvhd_tex);
@@ -7232,7 +7315,7 @@ static void present_fmv_hd(const FmvHdImage *hd) {
     p_glBindVertexArray(s_present_vao); glDrawArrays(GL_TRIANGLES, 0, 3);
     p_glBindVertexArray(0); p_glUseProgram(0);
     pres_record(GL_PRES_CPU, 0, 0, hd->w, hd->h, lx, ly, lw, lh);
-    hold_capture_drawable();
+    hold_capture_drawable(&fit);
     latency_ring_mark(LAT_SWAP_BEGIN);
     gl_swap_with_osd();
     latency_ring_mark(LAT_SWAP_END);
@@ -7281,23 +7364,29 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     const int cpu_shutter_reveal = s_cpu_wide_shutter_reveal;
     const int cpu_shutter_total = s_cpu_wide_shutter_total;
     s_cpu_wide_shutter = 65536u;
+    s_cpu_wide_shutter_reveal = s_cpu_wide_shutter_total = 0;
     if (!s_ctx) return;
     if (s_present_d24) {
         FmvHdImage hd;
         const FmvHdTimeline timeline = { guest_cycle, guest_frame, guest_epoch,
                                          stream_generation, stream_lba, delivered_lba,
                                          decode_serial };
-        if (gpu_fmv_hd_lookup(pixels, src_w, src_h, content_w, timeline, &hd)) { present_fmv_hd(&hd); return; }
+        if (gpu_fmv_hd_lookup(pixels, src_w, src_h, content_w, timeline, &hd)) {
+            present_fmv_hd(&hd, src_w, src_h);
+            return;
+        }
     } else gpu_fmv_hd_reset_tracking();
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, ww, wh);
     glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
-    int lx, ly, lw, lh;
-    if (force_4_3)
-        letterbox_pin_43(ww, wh, src_w, src_h, &lx, &ly, &lw, &lh);
-    else
-        letterbox_rect(ww, wh, src_w, src_h, &lx, &ly, &lw, &lh);
+    PictureFit fit = guest_fit(force_4_3, src_w, src_h);
+    if (cpu_shutter_total > 0) {   /* a wide view, at the renderer's scale */
+        const int scale = src_w > cpu_shutter_total ? src_w / cpu_shutter_total : 1;
+        fit.column -= cpu_shutter_reveal;
+        fit.columns = src_w / scale;
+        fit.lines = src_h / scale;
+    }
     /* Short GP1(07h) bands (MotK FMV is 128 lines) only fill a fraction of
      * NTSC active height on hardware. Stretching them to the full letterbox
      * doubles vertical scale vs horizontal and makes the frame look too wide
@@ -7307,21 +7396,17 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     /* Genuinely windowed video bands only (<80% of the 240-line field, e.g.
      * MotK's 128-line FMV). A game's native short display mode (216/224)
      * fills the rect as on hardware. */
-    if (src_h > 0 && src_h < 192) {
-        int content_h = (lh * src_h) / 240;
-        if (content_h < 1) content_h = 1;
-        ly += (lh - content_h) / 2;
-        lh = content_h;
-    }
+    if (src_h > 0 && src_h < 192) fit.band = src_h;
     /* Optional trailing-column crop (depth24 margin): shrink the draw width
      * left-aligned so cleared black remains on the right — never stretch. */
     float uv_x1 = 1.f;
     int crop = (content_w > 0 && content_w < src_w && src_w > 0);
     if (crop) {
         uv_x1 = (float)content_w / (float)src_w;
-        lw = (lw * content_w) / src_w;
-        if (lw < 1) lw = 1;
+        fit.cut_w = fit.columns = content_w;
     }
+    picture_fit(&fit, ww, wh);
+    const int lx = fit.x, ly = fit.y, lw = fit.w, lh = fit.h;
     /* This is the low-res source path (24-bit FMV, and the forced-CPU present
      * diagnostic): a 320x192-class image blown up to fill the window, so how it
      * is reconstructed is very visible. `linear` (the video AA setting) allows
@@ -7341,6 +7426,7 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
      * costs 10% of it, which reads as blur. Still a taste call, hence the knob. */
     int filt_mode = linear ? fmv_filter_mode()
                            : -1;          /* AA off: nearest, no shader work */
+    present_bezel(ww, wh, lx, ly, lw, lh);
     glViewport(lx, ly, lw, lh);
     p_glActiveTexture(PSXGL_TEXTURE0);
     upload_present_tex(pixels, src_w, src_h, filt_mode >= 0 ? 1 : 0);
@@ -7381,7 +7467,7 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     pres_record(GL_PRES_CPU, 0, 0, src_w, src_h, lx, ly, lw, lh);
     if (cpu_shutter < 65536u && !force_4_3 && !crop)
         present_shutter_bars(cpu_shutter, lx, ly, lw, lh, cpu_shutter_reveal, cpu_shutter_total);
-    hold_capture_drawable();
+    hold_capture_drawable(&fit);
     latency_ring_mark(LAT_SWAP_BEGIN);
     gl_swap_with_osd();
     latency_ring_mark(LAT_SWAP_END);
@@ -7397,7 +7483,7 @@ void gl_renderer_present_blank(void) {
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, ww, wh); glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
     pres_record(GL_PRES_BLANK, 0, 0, 0, 0, 0, 0, ww, wh);
-    hold_capture_drawable();
+    hold_capture_drawable(NULL);
     latency_ring_mark(LAT_SWAP_BEGIN);
     gl_swap_with_osd();
     latency_ring_mark(LAT_SWAP_END);
@@ -9484,7 +9570,7 @@ static int stereo_present(int w, int h) {
         }
     }
     pres_record(GL_PRES_STEREO, p->x, p->y, w, h, lx, ly, lw, lh);
-    hold_capture_drawable();
+    hold_capture_drawable(NULL);
     latency_ring_mark(LAT_SWAP_BEGIN);
     gl_swap_with_osd();
     latency_ring_mark(LAT_SWAP_END);
@@ -10668,6 +10754,7 @@ static void present_bezel(int ww, int wh, int lx, int ly, int lw, int lh) {
     p_glUseProgram(s_present_prog);
     p_glUniform1i(s_present_uTex, 0);
     present_set_gamma(s_present_uGamma, 0);
+    present_set_sharp(0, 0, 0, 0, 0);   /* nor filtered as the picture is */
     p_glUniform4f(s_present_uUvRect, 0.0f, 0.0f, 1.0f, 1.0f);
     PRESENT_SCANLINE(0, 0, 0);          /* bezel art is not scanlined */
     p_glBindVertexArray(s_present_vao);
@@ -10758,7 +10845,20 @@ static int present_held(const PSXModWideTransition *fx, int lines) {
     glViewport(0, 0, ww, wh);
     glClearColor(0.f, 0.f, 0.f, 1.f);
     glClear(GL_COLOR_BUFFER_BIT);
-    if (s_hold_kind == HOLD_DRAWABLE) {
+    PictureFit fit = s_hold_fit;
+    picture_fit(&fit, ww, wh);
+    if (s_hold_kind == HOLD_DRAWABLE && fit.kind != FIT_NONE && !fx &&
+        (ww != s_hold_image.w || wh != s_hold_image.h || fit.x != s_hold_fit.x ||
+         fit.y != s_hold_fit.y || fit.w != s_hold_fit.w || fit.h != s_hold_fit.h)) {
+        /* Another window or another fit: only the picture, into its new place.
+         * v_flip=0: the capture is already screen-oriented. */
+        const PictureFit *const at = &s_hold_fit;
+        present_bezel(ww, wh, fit.x, fit.y, fit.w, fit.h);
+        present_target_quad(s_hold_image.tex, s_hold_image.w, s_hold_image.h,
+                            at->x, at->y, at->w, at->h, fit.w != at->w || fit.h != at->h,
+                            fit.x, fit.y, fit.w, fit.h, 0, 0, 1);
+        picture_shown(&fit, ww, wh);
+    } else if (s_hold_kind == HOLD_DRAWABLE) {
         /* Captured image already includes letterbox bars. Stretch 1:1, or
          * letterbox to preserve aspect if the drawable resized mid-resim. */
         lx = 0;
@@ -10786,12 +10886,10 @@ static int present_held(const PSXModWideTransition *fx, int lines) {
             /* v_flip=0: drawable capture is already screen-oriented. */
             present_target_quad(s_hold_image.tex, s_hold_image.w, s_hold_image.h,
                                 0, 0, s_hold_image.w, s_hold_image.h, 0, lx, ly, lw, lh, 0, 0, 1);
+            picture_shown(&fit, ww, wh);
         }
     } else {
-        if (s_hold_force_4_3)
-            letterbox_pin_43(ww, wh, s_hold_src_w, s_hold_src_h, &lx, &ly, &lw, &lh);
-        else
-            letterbox_rect(ww, wh, s_hold_src_w, s_hold_src_h, &lx, &ly, &lw, &lh);
+        lx = fit.x; ly = fit.y; lw = fit.w; lh = fit.h;
         present_target_quad(s_hold_image.tex, s_hold_image.w, s_hold_image.h,
                             0, 0, s_hold_image.w, s_hold_image.h, s_hold_linear,
                             lx, ly, lw, lh, 1, 1, 1);
@@ -10799,7 +10897,7 @@ static int present_held(const PSXModWideTransition *fx, int lines) {
         /* Upgrade to drawable after letterboxing once. Live+interp leaves
          * HOLD_NATIVE (no Swap on main); drawable path is the soak-proven
          * full-window image (GL without interp). */
-        hold_capture_drawable();
+        hold_capture_drawable(&fit);
     }
     gpu_timeline_note(GTL_PRESENT, GTL_PATH_HOLD, 0);
     latency_ring_mark(LAT_SWAP_BEGIN);
@@ -10901,11 +10999,9 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     }
     gl_perf_present_enter();   /* per-frame backdrop-phase reset + dbg snapshot live in here */
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
-    int lx, ly, lw, lh;
-    if (force_4_3)
-        letterbox_pin_43(ww, wh, w, h, &lx, &ly, &lw, &lh);
-    else
-        letterbox_rect(ww, wh, w, h, &lx, &ly, &lw, &lh);
+    PictureFit fit = guest_fit(force_4_3, w, h);
+    picture_fit(&fit, ww, wh);
+    const int lx = fit.x, ly = fit.y, lw = fit.w, lh = fit.h;
     /* No short-band adjustment on the 15-bit FBO path: a game's native short
      * display mode (e.g. 216/224-line menus) must fill the rect as before.
      * The FMV band fix lives in the depth24/CPU present paths only. */
@@ -10956,7 +11052,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     pres_record(geometry?GL_PRES_GEOMETRY:GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
     gpu_timeline_note(GTL_PRESENT, geometry?GTL_PATH_GEOMETRY:GTL_PATH_VRAM_FBO,
                       (uint32_t)disp_x | ((uint32_t)disp_y << 16));
-    hold_capture_drawable();
+    hold_capture_drawable(&fit);
 #ifdef PSX_SPEEDRUN
     speedrun_present(!native_repeated && s_last_present_path == GL_PRES_VRAM &&
                       s_last_dw == w && s_last_dh == h, ww, wh);
@@ -11137,8 +11233,10 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
     }
     gl_perf_present_enter();
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
-    int lx, ly, lw, lh;
-    letterbox_rect(ww, wh, g_wide_w, disp_h, &lx, &ly, &lw, &lh);
+    PictureFit fit = guest_fit(0, g_wide_w, disp_h);
+    fit.column -= g_wide_off;
+    picture_fit(&fit, ww, wh);
+    const int lx = fit.x, ly = fit.y, lw = fit.w, lh = fit.h;
     wide_blit_center(fbo, disp_x, disp_y, disp_h);   /* fast-path: authoritative centre */
 
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
@@ -11147,6 +11245,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
     if (lx != 0 || ly != 0 || lw != ww || lh != wh) {
         glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
     }
+    present_bezel(ww, wh, lx, ly, lw, lh);
     /* The surface is allocated at its own scale (s_wide_as), the level. */
     const float wext = (wide_as > s_out_scale && s_out_scale >= 1)
                            ? (float)wide_as / (float)s_out_scale : 1.0f;
@@ -11172,7 +11271,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
         present_shutter_bars(shutter, lx, ly, lw, lh, g_wide_off, g_wide_w);
     gpu_timeline_note(GTL_PRESENT, GTL_PATH_WIDE_FBO,
                       (uint32_t)disp_x | ((uint32_t)disp_y << 16));
-    hold_capture_drawable();
+    hold_capture_drawable(&fit);
     latency_ring_mark(LAT_SWAP_BEGIN);
     gl_swap_with_osd();
     latency_ring_mark(LAT_SWAP_END);

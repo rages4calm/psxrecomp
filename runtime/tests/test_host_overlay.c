@@ -293,7 +293,47 @@ static void test_cmdline_quote(void) {
     free(line);
 }
 
+/* Any thread reads a whole picture, never half of one and half of the next. */
+static atomic_int s_picture_stop, s_picture_torn, s_picture_reads;
+static PsxHostPicture picture_no(int n) {
+    const float f = (float)n;
+    return (PsxHostPicture){ f, f + 1, f + 2, f + 3, -f, f + 4, f + 5, f + 6 };
+}
+static void* picture_reader(void* arg) {
+    (void)arg;
+    while (!atomic_load(&s_picture_stop)) {
+        PsxHostPicture p;
+        if (!psx_host_picture(&p)) continue;
+        const PsxHostPicture whole = picture_no((int)p.x);
+        if (memcmp(&p, &whole, sizeof p)) atomic_store(&s_picture_torn, 1);
+        atomic_fetch_add(&s_picture_reads, 1);
+    }
+    return NULL;
+}
+static void test_picture(void) {
+    PsxHostPicture p = picture_no(7);
+    CHECK(psx_host_picture(&p) == 0 && p.x == 7.f);          /* before the first one */
+    const PsxHostPicture first = { 80, 0, 480, 360, -53, 8, 426, 224 };
+    psx_host_picture_shown(&first);
+    CHECK(psx_host_picture(&p) == 1 && !memcmp(&p, &first, sizeof p));
+    psx_host_picture_shown(NULL);
+    CHECK(psx_host_picture(&p) == 0 && !memcmp(&p, &first, sizeof p));
+
+    pthread_t readers[2];
+    for (int i = 0; i < 2; ++i) pthread_create(&readers[i], NULL, picture_reader, NULL);
+    for (int n = 1; n < 2000000 && atomic_load(&s_picture_reads) < 200000; ++n) {
+        const PsxHostPicture q = picture_no(n);
+        psx_host_picture_shown(&q);
+    }
+    atomic_store(&s_picture_stop, 1);
+    for (int i = 0; i < 2; ++i) pthread_join(readers[i], NULL);
+    CHECK(!atomic_load(&s_picture_torn));
+    CHECK(atomic_load(&s_picture_reads) > 0);
+    psx_host_picture_shown(NULL);
+}
+
 int main(void) {
+    test_picture();
     test_hud_lifetime();
     test_hud_reentrant();
     test_draw_lifetime();

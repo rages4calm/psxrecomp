@@ -635,19 +635,21 @@ static void mod_call_frame_hooks() {
 static bool     s_disabled_frame_presented = false;
 static bool     s_force_present_after_load = false;
 static void     dynres_note_savestate_loaded(void);   /* dynamic resolution hold */
-/* §33 SW hold-last: sdl_texture is 640x512; Live only uploads the active
- * display rect. Resim must reuse that src/dst — RenderCopy(NULL,NULL) sticks
- * the image in the upper-left corner (user-confirmed). */
-static int s_sw_hold_valid = 0;
-static SDL_Rect s_sw_hold_src;
-static SDL_Rect s_sw_hold_dst;
-static bool s_sw_hold_px;   /* s_sw_hold_dst is in output pixels (integer_scaling) */
+/* The picture in sdl_texture. §33: a resim or a paused game shows the last one
+ * again, fitted to the window and the settings of then. */
+struct SwPicture {
+    SDL_Rect src;                  /* the part of sdl_texture that is the picture */
+    int scale;                     /* its pixels per guest pixel */
+    bool pinned;                   /* 4:3 content */
+    int band;                      /* its lines of a 240-line picture; 0: fills it */
+    int fixed_reveal, fixed_total; /* the fixed frame's wide picture; 0: off */
+    uint32_t shutter;              /* side shutters of a wide view, */
+    int reveal, total;             /* its columns on each side and in all */
+    int column, line;              /* psx_host_picture() */
+};
+static bool s_sw_hold_valid = false;
+static SwPicture s_sw_hold;
 static void sw_logical_size(bool on);
-static void sw_copy_hold(void) {
-    if (s_sw_hold_px) sw_logical_size(false);
-    SDL_RenderCopy(sdl_renderer, sdl_texture, &s_sw_hold_src, &s_sw_hold_dst);
-    if (s_sw_hold_px) sw_logical_size(true);
-}
 
 /* After LOADED: optional freeze probe (PSX_POST_LOAD_PROBE=1). Off by default. */
 static int      s_post_load_probe_enabled = -1; /* -1 = unread env */
@@ -734,7 +736,7 @@ static int sdl_audio_fadein_left = 0;
 static void present_session_reset(void) {
     s_disabled_frame_presented = false;
     s_force_present_after_load = false;
-    s_sw_hold_valid = 0;
+    s_sw_hold_valid = false;
     s_fps_last_time = 0;
     s_fps_last_frame = 0;
     s_fps_base_title.clear();
@@ -2827,6 +2829,79 @@ static void sw_logical_size(bool on) {
 #else
         SDL_RenderSetLogicalSize(sdl_renderer, 0, 0);
 #endif
+}
+
+/* Where the software picture goes, the same rectangles as OpenGL's: in SDL's
+ * logical size, or (true) in output pixels when it is sized in whole steps. */
+static bool sw_picture_rect(const SwPicture& p, SDL_Rect& dst) {
+    const bool fixed = p.pinned && p.fixed_reveal > 0 && wider(g_output, g_picture);
+    const auto closed = [&](const WsRect& wide) {
+        /* The rect a closed shutter leaves on the wide rect. */
+        const WsRect r = ws_shutter_closed_rect(wide, p.fixed_reveal, p.fixed_total);
+        return SDL_Rect{ r.x, r.y, r.w, r.h };
+    };
+    const auto band = [&](int limit) {
+        if (p.band <= 0 || p.band >= limit) return;
+        const int h = std::max(1, dst.h * p.band / 240);
+        dst.y += (dst.h - h) / 2;
+        dst.h = h;
+    };
+    if (g_video_integer_scaling) {
+        int ow = 0, oh = 0;
+        WsRect r = { 0, 0, 0, 0 };
+        SDL_GL_GetDrawableSize(sdl_window, &ow, &oh);
+        const auto& shape = p.pinned && !fixed ? g_picture : g_output;
+        if (psx_integer_fit(ow, oh, shape.num, shape.den, fixed ? p.fixed_total : p.src.w / p.scale,
+                            p.src.h / p.scale, &r.x, &r.y, &r.w, &r.h)) {
+            dst = fixed ? closed(r) : SDL_Rect{ r.x, r.y, r.w, r.h };
+            band(192);
+            return true;
+        }
+    }
+    const int tex_scale = netplay_cpu_auth_gpu() ? 1 : g_video_scale;
+    const int w = p.pinned ? 480 * g_picture.num * tex_scale / g_picture.den : g_logical_w;
+    dst = fixed ? closed(WsRect{ 0, 0, g_logical_w, 480 * tex_scale })
+                : SDL_Rect{ (g_logical_w - w) / 2, 0, w, 480 * tex_scale };
+    band(240);
+    return false;
+}
+
+static void sw_show_picture(const SwPicture& p) {
+    SDL_Rect dst;
+    const bool pixels = sw_picture_rect(p, dst);
+    if (pixels) sw_logical_size(false);
+    SDL_RenderCopy(sdl_renderer, sdl_texture, &p.src, &dst);
+    if (p.shutter < WS_SHUTTER_OPEN_FULL) {
+        /* Side shutters: black over the outer part of each reveal band of the
+         * wide image just copied; position and scale of the picture unchanged. */
+        const WsShutterBars bars = ws_shutter_bars(p.shutter, dst.w, p.reveal, p.total);
+        if (bars.bar_l > 0) {
+            SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
+            const SDL_Rect left = { dst.x, dst.y, bars.bar_l, dst.h };
+            const SDL_Rect right = { dst.x + dst.w - bars.bar_r, dst.y, bars.bar_r, dst.h };
+            SDL_RenderFillRect(sdl_renderer, &left);
+            SDL_RenderFillRect(sdl_renderer, &right);
+        }
+    }
+    if (pixels) sw_logical_size(true);
+
+    int ww = 0, wh = 0, ow = 0, oh = 0;
+    SDL_GetWindowSize(sdl_window, &ww, &wh);
+    double x = 0, y = 0, sx = 1, sy = 1;   /* dst to window points */
+    if (pixels) {
+        SDL_GL_GetDrawableSize(sdl_window, &ow, &oh);
+        sx = (double)ww / ow;
+        sy = (double)wh / oh;
+    } else {   /* SDL centres the logical size in the window */
+        const int lh = 480 * (netplay_cpu_auth_gpu() ? 1 : g_video_scale);
+        sx = sy = std::min((double)ww / g_logical_w, (double)wh / lh);
+        x = (ww - g_logical_w * sx) / 2;
+        y = (wh - lh * sy) / 2;
+    }
+    const PsxHostPicture at = {
+        (float)(x + dst.x * sx), (float)(y + dst.y * sy), (float)(dst.w * sx), (float)(dst.h * sy),
+        (float)p.column, (float)p.line, (float)(p.src.w / p.scale), (float)(p.src.h / p.scale) };
+    psx_host_picture_shown(&at);
 }
 
 /* Dual-raster present quality: GL FBO at settings SSAA, SW@1× for snaps. */
@@ -9365,7 +9440,7 @@ static void netplay_hold_last_present_tick(void) {
     } else if (!g_vk_active && sdl_renderer && sdl_texture && s_sw_hold_valid) {
         SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
         SDL_RenderClear(sdl_renderer);
-        sw_copy_hold();
+        sw_show_picture(s_sw_hold);
         host_osd_draw_sdl(sdl_renderer);
         software_present_with_telemetry(sdl_renderer);
         did = 1;
@@ -10069,7 +10144,7 @@ static void rewind_pause_present(void) {
         SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
         SDL_RenderClear(sdl_renderer);
         if (sdl_texture && s_sw_hold_valid)
-            sw_copy_hold();
+            sw_show_picture(s_sw_hold);
         host_osd_draw_sdl(sdl_renderer);
         software_present_with_telemetry(sdl_renderer);
     }
@@ -10204,8 +10279,9 @@ static void guncon_cursor_sync(bool on) {
 }
 
 /* Aim every GunCon seat at the host pointer. The pointer's place over the
- * letterboxed game image becomes X/Y through the game's GP1(06h)/(07h)
- * display range (guncon_map.h). Outside the image, with the side button held
+ * game image (psx_host_picture) becomes X/Y through the game's GP1(06h)/(07h)
+ * display range (guncon_map.h); the bands a wide view adds read as the
+ * display's nearest edge. Outside the image, with the side button held
  * (off-screen reload), without focus, in a host menu or while a PS1 Mouse
  * holds the pointer captured, the gun sees no light and its buttons read
  * released. Left button = trigger, right = A, middle = B. */
@@ -10231,31 +10307,18 @@ static void sample_guncon_ports(void) {
         btn = guncon_host_buttons(held(PSX_GC_TRIGGER), held(PSX_GC_A), held(PSX_GC_B),
                                   held(PSX_GC_NO_LIGHT), held(PSX_GC_OFFSCREEN_SHOT),
                                   &no_light);
-        int ww = 0, wh = 0;
-        SDL_GetWindowSize(sdl_window, &ww, &wh);
-        int rx = 0, ry = 0, rw = 0, rh = 0;
-        guncon_letterbox(ww, wh, g_output.num, g_output.den,
-                         &rx, &ry, &rw, &rh);
-        /* Whole steps are counted in pixels; the pointer is in window points. */
-        double ox = rx, oy = ry, sx = rw, sy = rh;
-        int pw = 0, ph = 0, ix, iy, iw, ih;
-        if (g_video_integer_scaling && ww > 0 && wh > 0) {
-            GpuDisplayInfo di;
-            gpu_get_display_info(&di);
-            SDL_GL_GetDrawableSize(sdl_window, &pw, &ph);
-            if (psx_integer_fit(pw, ph, g_output.num, g_output.den,
-                                (int)di.width, (int)di.height, &ix, &iy, &iw, &ih)) {
-                const double px = (double)ww / pw, py = (double)wh / ph;
-                ox = ix * px; oy = iy * py; sx = iw * px; sy = ih * py;
-            }
-        }
-        if (rw > 0 && rh > 0 && !no_light) {
+        PsxHostPicture at;
+        GpuDisplayInfo di;
+        gpu_get_display_info(&di);
+        if (!no_light && di.width && di.height && psx_host_picture(&at)) {
+            const double px = ((double)mx - at.x) / at.w, py = ((double)my - at.y) / at.h;
             uint32_t x1 = 0, x2 = 0, y1 = 0, y2 = 0, hr1 = 0, hr2 = 0;
             gpu_get_crtc_debug(&x1, &x2, &y1, &y2, &hr1, &hr2);
-            guncon_map_pointer(((double)mx - ox) / sx,
-                               ((double)my - oy) / sy,
-                               x1, x2, y1, y2, psx_video_timing_is_pal(),
-                               &gx, &gy);
+            if (px >= 0.0 && px <= 1.0 && py >= 0.0 && py <= 1.0)
+                guncon_map_pointer(
+                    std::clamp((at.column + px * at.columns) / (double)di.width, 0.0, 1.0),
+                    std::clamp((at.line + py * at.lines) / (double)di.height, 0.0, 1.0),
+                    x1, x2, y1, y2, psx_video_timing_is_pal(), &gx, &gy);
         }
     }
     for (int s = 0; s < PSX_MAX_PLAYERS; s++) {
@@ -12281,6 +12344,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * per present so every path below shows the same value. Only a plain wide
      * present uses it; 4:3/pillarboxed, netplay split and Vulkan are untouched. */
     uint32_t shutter_open = WS_SHUTTER_OPEN_FULL;
+    int wide_reveal = 0;                /* columns a wide present adds on each side */
+    int picture_column = 0, picture_line = 0;   /* of the display, shown first */
     int fixed_frame_reveal = 0, fixed_frame_total = 0;  /* 0 = fixed frame off */
     if (s_force_present_after_load && g_gl_active)
         gl_renderer_flush_cpu_uploads();
@@ -12311,6 +12376,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                         SDL_RenderClear(sdl_renderer);
                         host_osd_draw_sdl(sdl_renderer);
                         software_present_with_telemetry(sdl_renderer);
+                        psx_host_picture_shown(nullptr);
                     }
                 }
             }
@@ -12391,8 +12457,19 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             gpu_ws_note_wide_present(ws_nw_extra() / 2, (int)present_w);
         if (!gpu_ws_fixed_frame_geometry(&fixed_frame_reveal, &fixed_frame_total))
             fixed_frame_reveal = fixed_frame_total = 0;
-        if (g_gl_active)
+        if (trimmed_picture) picture_line = g_vertical_trim;
+        if (game_view) {
+            picture_column = (int)gv_x;
+            picture_line += (int)gv_y;
+        } else if (local_viewport_slot == 1) {
+            picture_column = (int)w - (int)w / 2;
+        }
+        if (g_gl_active) {
             gl_renderer_set_fixed_frame(fixed_frame_reveal, fixed_frame_total);
+            gl_renderer_set_picture_origin(picture_column, picture_line);
+        } else if (g_vk_active) {
+            vk_renderer_set_picture_origin(picture_column, picture_line);
+        }
 
         /* The software wide readback can exceed the canonical 640px staging
          * width, especially on high-resolution and resized adaptive frames. */
@@ -12607,6 +12684,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                 pres_entry->present_w     = (uint16_t)present_w;
             }
         }
+        if (wide_present && !local_viewport_wide) wide_reveal = ws_nw_extra() / 2;
         /* depth24 (MotK crawl is 128 lines): pin short bands for letterbox even
          * when fmv_frame is false on a plain 4:3 window (ws layer not engaged). */
         pin_43 = fmv_frame || di.depth24 || (nw_pin && !wide_present);
@@ -12681,8 +12759,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * Set video AA off to get nearest back. */
         gl_renderer_set_fmv_filter(g_video_fmv_filter);
         gl_renderer_note_present_depth24(depth24_frame ? 1 : 0);
-        if (shutter_open < WS_SHUTTER_OPEN_FULL && !pin_43 && !game_view_applied)
-            gl_renderer_set_cpu_wide_shutter(shutter_open, ws_nw_extra() / 2, (int)present_w);
+        if (wide_reveal > 0 && !pin_43 && !game_view_applied)
+            gl_renderer_set_cpu_wide_shutter(shutter_open, wide_reveal, (int)present_w);
         gl_renderer_present(sdl_pixel_buf, src_w, src_h,
                             g_video_aa ? 1 : 0,
                             pin_43 ? 1 : 0, 0 /* full width */,
@@ -12716,8 +12794,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * edge blends with uninitialized texels below (X11 SDL backends often
      * show that as a thin white strip; Wayland may not). Pad one black row
      * so any residual linear fringe is black, matching the letterbox. */
-    const int tex_scale = netplay_cpu_auth_gpu() ? 1 : g_video_scale;
-    const int tex_h = (int)PSX_DISPLAY_PRESENT_MAX_HEIGHT * tex_scale;
+    const int tex_h = (int)PSX_DISPLAY_PRESENT_MAX_HEIGHT *
+                      (netplay_cpu_auth_gpu() ? 1 : g_video_scale);
     if (src_w > 0 && src_h > 0 && src_h < tex_h) {
         static std::vector<uint32_t> black_pad;
         black_pad.assign((size_t)src_w, 0xFF000000u);
@@ -12730,43 +12808,19 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * the widescreen stretch — pillarbox them at native 4:3 instead. Same for
      * native-wide game frames that could not present wide (pin_43): canonical
      * content is never stretched across the wide window. */
-    int dst_w = pin_43 ? 480 * g_picture.num * tex_scale / g_picture.den : g_logical_w;
-    int dst_h = 480 * tex_scale;
-    SDL_Rect dst = { (g_logical_w - dst_w) / 2, 0, dst_w, dst_h };
-    if (pin_43 && fixed_frame_reveal > 0 && wider(g_output, g_picture)) {
-        /* Fixed frame: the rect a closed shutter leaves on the wide rect. */
-        const WsRect r = ws_shutter_closed_rect(WsRect{0, 0, g_logical_w, dst_h},
-                                                fixed_frame_reveal, fixed_frame_total);
-        dst = { r.x, r.y, r.w, r.h };
-    }
+    SwPicture picture{};
+    picture.src = src;
+    picture.scale = active_scale;
+    picture.pinned = pin_43;
     /* Match GL: short display bands letterbox inside the 4:3 rect. */
-    if (!trimmed_picture && pin_43 && present_h > 0 && present_h < 240) {
-        int content_h = (dst_h * (int)present_h) / 240;
-        if (content_h < 1) content_h = 1;
-        dst.y = (dst_h - content_h) / 2;
-        dst.h = content_h;
-    }
-    bool dst_px = false;
-    if (g_video_integer_scaling) {
-        /* Whole steps of the guest frame in output pixels, same rects as GL. */
-        int ow = 0, oh = 0;
-        WsRect r = { 0, 0, 0, 0 };
-        SDL_GL_GetDrawableSize(sdl_window, &ow, &oh);
-        const bool fixed = pin_43 && fixed_frame_reveal > 0 && wider(g_output, g_picture);
-        const auto& shape = pin_43 && !fixed ? g_picture : g_output;
-        dst_px = psx_integer_fit(ow, oh, shape.num, shape.den,
-                                 fixed ? fixed_frame_total : src_w / active_scale,
-                                 src_h / active_scale, &r.x, &r.y, &r.w, &r.h) != 0;
-        if (dst_px) {
-            if (fixed) r = ws_shutter_closed_rect(r, fixed_frame_reveal, fixed_frame_total);
-            if (!trimmed_picture && pin_43 && present_h > 0 && present_h < 192) {
-                const int content_h = std::max(1, r.h * (int)present_h / 240);
-                r.y += (r.h - content_h) / 2;
-                r.h = content_h;
-            }
-            dst = { r.x, r.y, r.w, r.h };
-        }
-    }
+    picture.band = pin_43 && !trimmed_picture ? (int)present_h : 0;
+    picture.fixed_reveal = fixed_frame_reveal;
+    picture.fixed_total = fixed_frame_total;
+    picture.shutter = !pin_43 && !game_view_applied ? shutter_open : WS_SHUTTER_OPEN_FULL;
+    picture.reveal = wide_reveal;
+    picture.total = (int)present_w;
+    picture.column = picture_column - wide_reveal;
+    picture.line = picture_line;
     /* Match GL depth24 nearest present — linear AA fringes short FMV bands
      * into the pad/unwritten row. Restore AA scale mode for 15-bit frames. */
     {
@@ -12784,28 +12838,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * bands flashed as a bright strip on some X11 SDL drivers. */
     SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
     SDL_RenderClear(sdl_renderer);
-    if (dst_px) sw_logical_size(false);
-    SDL_RenderCopy(sdl_renderer, sdl_texture, &src, &dst);
-    if (shutter_open < WS_SHUTTER_OPEN_FULL && !pin_43 && !game_view_applied) {
-        /* Side shutters: black over the outer part of each reveal band of the
-         * wide image just copied; position and scale of the picture unchanged. */
-        const WsShutterBars bars =
-            ws_shutter_bars(shutter_open, dst.w, ws_nw_extra() / 2, (int)present_w);
-        if (bars.bar_l > 0) {
-            SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
-            const SDL_Rect left = { dst.x, dst.y, bars.bar_l, dst.h };
-            const SDL_Rect right = { dst.x + dst.w - bars.bar_r, dst.y, bars.bar_r, dst.h };
-            SDL_RenderFillRect(sdl_renderer, &left);
-            SDL_RenderFillRect(sdl_renderer, &right);
-        }
-    }
-    if (dst_px) sw_logical_size(true);
+    sw_show_picture(picture);
     host_osd_draw_sdl(sdl_renderer);
-    /* §33: remember active rect for resim hold-last (not full 640x512). */
-    s_sw_hold_src = src;
-    s_sw_hold_dst = dst;
-    s_sw_hold_px = dst_px;
-    s_sw_hold_valid = 1;
+    s_sw_hold = picture;
+    s_sw_hold_valid = true;
 
     /* Vsync self-heal. PRESENTVSYNC is only armed when driver vsync owns
      * cadence; the wall-clock pacer otherwise holds 59.94 Hz. Under some
@@ -12897,11 +12933,11 @@ extern "C" int psx_frontend_rebuild_graphics(void) {
     if (ensure_sw_sdl_present() != 0) return 0;
     /* A paused game keeps showing its last picture. */
     if (s_sw_hold_valid) {
-        if (ensure_sdl_present_texture(s_sw_hold_src.w, s_sw_hold_src.h) == 0)
-            SDL_UpdateTexture(sdl_texture, &s_sw_hold_src, sdl_pixel_buf,
-                              (int)(s_sw_hold_src.w * sizeof(uint32_t)));
+        const SDL_Rect src = s_sw_hold.src;
+        if (ensure_sdl_present_texture(src.w, src.h) == 0)
+            SDL_UpdateTexture(sdl_texture, &src, sdl_pixel_buf, (int)(src.w * sizeof(uint32_t)));
         else
-            s_sw_hold_valid = 0;
+            s_sw_hold_valid = false;
     }
     return 1;
 }

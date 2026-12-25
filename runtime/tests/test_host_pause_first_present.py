@@ -11,7 +11,7 @@ PRELUDE = r"""
 #include <stdio.h>
 int g_gl_active, g_vk_active, s_sw_hold_valid;
 void *sdl_renderer, *sdl_texture;
-int s_sw_hold_src, s_sw_hold_dst;
+int s_sw_hold;
 static int held, holds, blanks, vk_blanks, ticks, suspended;
 uint32_t SDL_GetTicks() { return 7; }
 void psx_rewind_present_tick(uint32_t t) { ticks += t == 7; }
@@ -22,7 +22,7 @@ void vk_renderer_present_blank() { ++vk_blanks; }
 void SDL_SetRenderDrawColor(void*,int,int,int,int) {}
 void SDL_RenderClear(void*) {}
 void SDL_RenderCopy(void*,void*,void*,void*) {}
-void sw_copy_hold() {}
+void sw_show_picture(int) {}
 void host_osd_draw_sdl(void*) {}
 void SDL_RenderPresent(void*) {}
 void software_present_with_telemetry(void* renderer) { SDL_RenderPresent(renderer); }

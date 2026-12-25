@@ -33,6 +33,7 @@
 #include "crash_trace.h"
 #include "gpu_vk_upload.h"
 #include "native_wide_split.h"
+#include "host_overlay.h"
 #include "integer_fit.h"
 #include "host_report_path.h"
 
@@ -56,6 +57,7 @@ void vk_renderer_set_present_mode(int m){(void)m;}
 void vk_renderer_set_base_aspect(int n,int d){(void)n;(void)d;}
 void vk_renderer_set_display_aspect(int n,int d){(void)n;(void)d;}
 void vk_renderer_set_integer_scaling(int on){(void)on;}
+void vk_renderer_set_picture_origin(int c,int l){(void)c;(void)l;}
 void vk_renderer_set_refresh_hz(double hz){(void)hz;}
 int  vk_renderer_last_present_generated(void){return 0;}
 int  vk_renderer_present_geometry_extra(uint64_t v){(void)v;return 0;}
@@ -112,6 +114,13 @@ void vk_renderer_set_display_aspect(int num, int den) {
 /* [video] integer_scaling. Atomic: the PSX_X_VK_UNLOCKED_THREAD sampler reads it. */
 static _Atomic int s_integer_scaling;
 void vk_renderer_set_integer_scaling(int on) { s_integer_scaling = on ? 1 : 0; }
+
+/* The display's column and line its picture starts at (psx_host_picture). */
+static int s_picture_column, s_picture_line;
+void vk_renderer_set_picture_origin(int column, int line) {
+    s_picture_column = column;
+    s_picture_line = line;
+}
 
 /* ---- dynamic loader ---------------------------------------------------- */
 /* vkGetInstanceProcAddr comes from SDL; everything else is loaded through it
@@ -2739,6 +2748,22 @@ static int letterbox(int sw, int sh, int aw, int ah, int src_w, int src_h,
     return 0;
 }
 
+/* Tells psx_host_picture() of a picture letterbox() placed. */
+static void picture_shown(const VkOffset3D at[2], int column, int columns, int lines) {
+    int points_w = 0, points_h = 0;
+    SDL_GetWindowSize(s_win, &points_w, &points_h);
+    if (points_w < 1 || points_h < 1 || !s_sc_extent.width || !s_sc_extent.height) {
+        psx_host_picture_shown(NULL);
+        return;
+    }
+    const float sx = (float)points_w / (float)s_sc_extent.width;
+    const float sy = (float)points_h / (float)s_sc_extent.height;
+    psx_host_picture_shown(&(PsxHostPicture){
+        (float)at[0].x * sx, (float)at[0].y * sy,
+        (float)(at[1].x - at[0].x) * sx, (float)(at[1].y - at[0].y) * sy,
+        (float)column, (float)s_picture_line, (float)columns, (float)lines });
+}
+
 /* ---- opaque swapchain present pass --------------------------------------- */
 /* The plain present path blitted the VRAM image into the swapchain with
  * vkCmdBlitImage, which copies alpha too. VRAM alpha is the PSX mask/STP bit
@@ -3148,6 +3173,12 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     }
     flush_cpu_upload();   /* displayed VRAM may include pending CPU writes */
     flush_tex_batch(); flush_geometry(); fp_present_sync();   /* drain (OFF) or fence (ON); VRAM in TRANSFER_SRC */
+    VkOffset3D dst[2];
+    s_perf_cur.aspect_num = force_4_3 ? s_base_num : s_aspect_num;
+    s_perf_cur.aspect_den = force_4_3 ? s_base_den : s_aspect_den;
+    letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
+              s_perf_cur.aspect_num, s_perf_cur.aspect_den, w, h, dst);
+    picture_shown(dst, s_picture_column, w, h);
     /* PSX_X_VK_UNLOCKED_THREAD: the sampler thread presents this deadline. */
     if (s_ut_ok && ut_e_cover(disp_x, disp_y, w, h, linear, force_4_3)) {
         dp_account_skip(generated ? 1 : 0);
@@ -3157,10 +3188,7 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1; /* frame skipped/recreated */
 
     int S = s_scale;
-    VkOffset3D dst[2];
-    s_perf_cur.aspect_num = force_4_3 ? s_base_num : s_aspect_num;
-    s_perf_cur.aspect_den = force_4_3 ? s_base_den : s_aspect_den;
-    letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
+    letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,   /* it may be a new one */
               s_perf_cur.aspect_num, s_perf_cur.aspect_den, w, h, dst);
 
     /* Opaque shader present first (see pp_draw); blit only as the fallback. */
@@ -3208,6 +3236,7 @@ void vk_renderer_present_blank(void) {
     s_last_generated = 0;
     if (!s_ctx_ok) return;
     ut_e_veto_at(s_dp_target_next);   /* PSX_X_VK_UNLOCKED_THREAD: this deadline is the emulation thread's */
+    psx_host_picture_shown(NULL);
     vk_geometry_invalidate();
     flush_tex_batch(); flush_geometry(); gpu_sync();
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
@@ -3306,6 +3335,7 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
         dst[0].y = y0;
         dst[1].y = y0 + content_h;
     }
+    picture_shown(dst, s_picture_column, src_w, src_h);
     VkImageBlit blit = {0};
     blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; blit.srcSubresource.layerCount = 1;
     blit.srcOffsets[1].x = src_w; blit.srcOffsets[1].y = src_h; blit.srcOffsets[1].z = 1;
@@ -3344,6 +3374,7 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
     VkOffset3D dst[2];
     letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
               s_aspect_num, s_aspect_den, s_wide_w, disp_h, dst);
+    picture_shown(dst, s_picture_column - s_wide_offset, s_wide_w, disp_h);
 
     /* Opaque shader present first (see pp_draw); blit only as the fallback. */
     img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

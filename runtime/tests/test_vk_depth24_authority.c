@@ -16,6 +16,10 @@ void vk_pipeline_file_write(const char*a,const char*b,const void*c,size_t d){(vo
 uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t n,uint32_t a){(void)n;(void)a;return 0;}
 /* mod_texture_banks.c refuses inside a netplay host-output hook (mod_runtime.cpp); none here. */
 int psx_mod_host_output_scope(void){return 0;}
+void psx_host_picture_shown(const PsxHostPicture *p){(void)p;}
+uint64_t psx_presentation_vk_prepare(double alpha){(void)alpha;return 0;}
+int psx_presentation_vk_available(void){return 0;}
+int g_ws_bd_stretch_on, g_ws_bd_stretch_pct;
 uint32_t psx_mod_read_word(uint32_t a){(void)a;return 0;}
 int g_psx_vram_dirty_tracking=0;
 int g_psx_render_pass_active=0; /* standalone fixture has no title render pass */

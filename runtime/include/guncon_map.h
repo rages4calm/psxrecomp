@@ -58,19 +58,6 @@ static inline int guncon_map_pointer(double fx, double fy,
     return 1;
 }
 
-/* The largest num:den rectangle centred in a w x h window (the runtime's
- * letterbox). Outputs its origin and size in the same units as w, h. */
-static inline void guncon_letterbox(int w, int h, int num, int den,
-                                    int *rx, int *ry, int *rw, int *rh) {
-    if (num <= 0 || den <= 0) { num = 4; den = 3; }
-    int dw = w, dh = (int)(((long long)w * den) / num);
-    if (dh > h) { dh = h; dw = (int)(((long long)h * num) / den); }
-    *rx = (w - dw) / 2;
-    *ry = (h - dh) / 2;
-    *rw = dw;
-    *rh = dh;
-}
-
 /* Active-low buttons from configured host bindings. An offscreen shot also
  * suppresses light; this is independent of coordinate and PAL mapping. */
 static inline uint16_t guncon_host_buttons(int trigger, int a, int b,

@@ -17,16 +17,6 @@ static void expect_xy(double fx, double fy, uint32_t x1, uint32_t x2, uint32_t y
     ++fails;
 }
 
-static void expect_box(int w, int h, int num, int den, int x, int y, int bw, int bh,
-                       const char *what) {
-    int rx, ry, rw, rh;
-    guncon_letterbox(w, h, num, den, &rx, &ry, &rw, &rh);
-    if (rx == x && ry == y && rw == bw && rh == bh) { printf("ok: %s\n", what); return; }
-    fprintf(stderr, "FAIL: %s: got %d,%d %dx%d, want %d,%d %dx%d\n",
-            what, rx, ry, rw, rh, x, y, bw, bh);
-    ++fails;
-}
-
 int main(void) {
     /* Spec host-mapping vectors: NTSC, X1=600 X2=3160, Y1=16 Y2=256. */
     expect_xy(0.0, 0.0, 600, 3160, 16, 256, 0, 1, 0x004E, 0x0010, "NTSC left edge, top");
@@ -60,12 +50,6 @@ int main(void) {
      * row count is the clamped span (display_scanout.h). */
     expect_xy(0.0, 0.0, 600, 3160, 8, 256, 0, 1, 0x004E, 0x0008, "Y1 above the active region");
     expect_xy(1.0, 1.0, 600, 3160, 8, 256, 0, 1, 0x01CC, 0x00F7, "its last row is Y1 + span - 1");
-
-    /* The letterbox matches the renderer's: largest num:den box, centred. */
-    expect_box(1280, 720, 4, 3, 160, 0, 960, 720, "4:3 in 1280x720 is pillarboxed");
-    expect_box(800, 900, 4, 3, 0, 150, 800, 600, "4:3 in 800x900 is letterboxed");
-    expect_box(1920, 1080, 16, 9, 0, 0, 1920, 1080, "16:9 fills 1920x1080");
-    expect_box(640, 480, 0, 0, 0, 0, 640, 480, "a zero aspect falls back to 4:3");
 
     /* Button bindings are active-low and independent of coordinate mapping. */
     for (int mask = 0; mask < 32; ++mask) {

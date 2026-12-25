@@ -63,6 +63,24 @@ void psx_host_hud_draw(int width, int height);  /* renderer side */
  * them and make them again. Any thread. */
 uint32_t psx_host_gl_context_number(void);
 
+/* ---- Where the picture is ------------------------------------------------
+ * The game's picture as shown last, with every renderer: between side bars, in
+ * whole steps, in a fixed frame, a paused picture fitted to a new window. In
+ * window points from the window's top left, the unit of SDL's mouse and touch
+ * positions. A point (px, py) of the window lies over
+ *     column + (px - x) / w * columns,  line + (py - y) / h * lines
+ * of the game's own display, counted in its pixels. A wide view starts at a
+ * negative column and goes on past the display's last one; a trimmed picture
+ * starts below line 0. Any thread. Returns 0 and leaves *out alone while there
+ * is no single picture: before the first one, on a blank screen, and for a
+ * stereo pair. */
+typedef struct PsxHostPicture {
+    float x, y, w, h;
+    float column, line, columns, lines;
+} PsxHostPicture;
+int  psx_host_picture(PsxHostPicture *out);
+void psx_host_picture_shown(const PsxHostPicture *picture);  /* renderer side; NULL: none */
+
 /* ---- Post-effect live uniforms ------------------------------------------
  * Sets the value of a `uniform <name> ...` line of the loaded post-effect chain
  * ([video] post_shader, postfx_chain.h) from game state, e.g. a light source

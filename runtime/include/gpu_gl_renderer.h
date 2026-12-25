@@ -339,12 +339,13 @@ int gl_renderer_wide_fade(int y, int height, int gain, int apply);
 struct PSXModWideTransition;
 int gl_renderer_present_wide_transition(int x, int y, int h, int linear,
                                         uint32_t shutter, const struct PSXModWideTransition *effect);
-/* Shutter for the next gl_renderer_present() wide frame (CPU-readout fallback);
- * reveal_src/total_src are source columns. Consumed by that present. */
 /* Fixed frame (ws_shutter.h): reveal/total source columns of the wide present,
  * or 0, 0 for off. Pinned 4:3 presents then use the closed-shutter rect. Call
  * from the emulation thread; synchronises with the render thread on a change. */
 void gl_renderer_set_fixed_frame(int reveal_src, int total_src);
+/* Marks the next gl_renderer_present() as a wide frame (CPU-readout fallback):
+ * total_src guest columns, reveal_src of them on each side of the display, and
+ * its side shutters. Consumed by that present. */
 void gl_renderer_set_cpu_wide_shutter(uint32_t open_q16, int reveal_src, int total_src);
 
 /* Original picture (also used for pinned menus and movies) and full
@@ -353,6 +354,10 @@ void gl_renderer_set_base_aspect(int num, int den);
 void gl_renderer_set_display_aspect(int num, int den);
 /* [video] integer_scaling: size the picture in whole steps (integer_fit.h). */
 void gl_renderer_set_integer_scaling(int on);
+/* The column and line of the guest's display that the presented picture starts
+ * at (a trimmed picture, one player's view); a wide view's own columns are
+ * counted by the renderer. For psx_host_picture (host_overlay.h). */
+void gl_renderer_set_picture_origin(int column, int line);
 
 /* Scanline post-process (host display setting). on toggles the effect; strength
  * (0..1) is the depth of the dark gap between PS1 scanlines. Applied at the

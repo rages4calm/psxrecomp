@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -100,6 +101,41 @@ void psx_host_overlay_draw(int width, int height) {
         s_in_draw = 0;
     }
     atomic_fetch_sub(&s_draw_inflight, 1);
+}
+
+/* ---- Where the picture is -------------------------------------------------- */
+/* Written by the one thread that presents, read by any: an odd count means the
+ * eight values are being changed, a changed count that they were. */
+#define PICTURE_WORDS (sizeof(PsxHostPicture) / sizeof(uint32_t))
+static _Atomic uint32_t s_picture_count;
+static _Atomic uint32_t s_picture[PICTURE_WORDS];
+
+void psx_host_picture_shown(const PsxHostPicture *picture) {
+    uint32_t word[PICTURE_WORDS] = {0};
+    if (picture) memcpy(word, picture, sizeof word);
+    const uint32_t count = atomic_load_explicit(&s_picture_count, memory_order_relaxed);
+    atomic_store_explicit(&s_picture_count, count + 1, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    for (size_t i = 0; i < PICTURE_WORDS; i++)
+        atomic_store_explicit(&s_picture[i], word[i], memory_order_relaxed);
+    atomic_store_explicit(&s_picture_count, count + 2, memory_order_release);
+}
+
+int psx_host_picture(PsxHostPicture *out) {
+    uint32_t word[PICTURE_WORDS], count;
+    for (;; draw_yield()) {
+        count = atomic_load_explicit(&s_picture_count, memory_order_acquire);
+        if (count & 1u) continue;
+        for (size_t i = 0; i < PICTURE_WORDS; i++)
+            word[i] = atomic_load_explicit(&s_picture[i], memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load_explicit(&s_picture_count, memory_order_relaxed) == count) break;
+    }
+    PsxHostPicture p;
+    memcpy(&p, word, sizeof p);
+    if (!(p.w > 0.f && p.h > 0.f)) return 0;
+    *out = p;
+    return 1;
 }
 
 /* ---- Game HUD layer ------------------------------------------------------- */
