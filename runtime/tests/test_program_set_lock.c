@@ -158,6 +158,22 @@ int main(int argc, char **argv)
     CHECK(run_child(argv[0], free_dir) == 11);
     CHECK(run_child(argv[0], free_dir) == 11);
 
+#ifdef _WIN32
+    /* Another program that reads the file, and lets nobody write meanwhile, is
+     * not a running game; and the file of a running game can be read. */
+    {
+        HANDLE reader = CreateFileA("program-set-lock-test-free/" PSX_PROGRAM_SET_LOCK_NAME,
+                                    GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        CHECK(reader != INVALID_HANDLE_VALUE);
+        CHECK(run_child(argv[0], free_dir) == 11);
+        CloseHandle(reader);
+        reader = CreateFileA("program-set-lock-test-held/" PSX_PROGRAM_SET_LOCK_NAME,
+                             GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                             OPEN_EXISTING, 0, NULL);
+        CHECK(reader != INVALID_HANDLE_VALUE);
+        CloseHandle(reader);
+    }
+#endif
 #ifndef _WIN32
     CHECK(run_mode(argv[0],free_dir,"reexec") == 11);
 #endif

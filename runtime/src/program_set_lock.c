@@ -32,14 +32,21 @@ int psx_program_set_lock_acquire(const char *saves_dir)
 
 #if defined(_WIN32)
     if (s_lock != INVALID_HANDLE_VALUE) return 1;
-    /* No sharing for writing: a second open fails with a sharing violation
-     * while this handle lives. A backup of the folder can still read the file.
-     * It is not deleted on close: a file about to go answers "access denied"
-     * to the next start. */
-    s_lock = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+    /* The lock is on a byte (past the end, so the file stays readable), not on
+     * the open: a backup reading the file is not taken for a running game. The
+     * file is not deleted on close: one about to go answers "access denied" to
+     * the next start. */
+    s_lock = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (s_lock != INVALID_HANDLE_VALUE) return 1;
-    return GetLastError() == ERROR_SHARING_VIOLATION ? 0 : -1;
+    if (s_lock == INVALID_HANDLE_VALUE)
+        return GetLastError() == ERROR_SHARING_VIOLATION ? 0 : -1;
+    if (LockFile(s_lock, 0, 1, 1, 0)) return 1;
+    {
+        const int held = GetLastError() == ERROR_LOCK_VIOLATION;
+        CloseHandle(s_lock);
+        s_lock = INVALID_HANDLE_VALUE;
+        return held ? 0 : -1;
+    }
 #else
     if (s_lock >= 0) return 1;
     int flags = O_CREAT | O_RDWR;
