@@ -20850,6 +20850,8 @@ static int game_main(int argc, char** argv) {
 int main(int argc, char** argv) {
 #endif
 #if defined(__ANDROID__)
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::strcmp(argv[i], "--log-file") == 0) psx_android_log_file(argv[i + 1]);
     psx_android_log_start();
     psx_android_lifecycle(android_to_background, android_to_foreground);
 #endif
@@ -21015,6 +21017,7 @@ int main(int argc, char** argv) {
      *   --memcard-dir <path> override card/save/options state (multi-instance)
      *   --data-dir <path>   keep every player file there instead of beside the
      *                       executable (docs/DATA_FOLDER.md)
+     *   --log-file <path>   Android: also write the messages here (docs/ANDROID.md)
      *   --renderer <name>   override the renderer: software|opengl|vulkan
      *   --launcher          force the GUI launcher (overrides skip_launcher)
      *   --no-launcher       skip the GUI launcher (boot straight in)
@@ -21066,6 +21069,10 @@ int main(int argc, char** argv) {
             cli_memcard_dir = consume_path_arg(i);
         } else if (std::strcmp(argv[i], "--data-dir") == 0) {
             ++i;   /* settle_player_dir() has read it */
+#if defined(__ANDROID__)
+        } else if (std::strcmp(argv[i], "--log-file") == 0) {
+            ++i;   /* read at the start */
+#endif
         } else if (std::strcmp(argv[i], "--renderer") == 0 && i + 1 < argc) {
             const char* r = argv[++i];
             if      (std::strcmp(r, "software") == 0) cli_renderer = 0;

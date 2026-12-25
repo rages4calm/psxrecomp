@@ -40,6 +40,9 @@ int psx_android_run(int (*game)(int argc, char **argv), int argc, char **argv);
 
 /* Send stdout and stderr to the system log (tag "psxrecomp"). */
 void psx_android_log_start(void);
+/* Before psx_android_log_start: write them to this file as well (--log-file).
+ * The file of the run before is kept as "<name>-previous.<ending>". */
+void psx_android_log_file(const char *path);
 
 /* Leaving the app and coming back. Both run on the thread that polls SDL's
  * events: `background` inside SDL, as the app leaves the screen; `foreground`

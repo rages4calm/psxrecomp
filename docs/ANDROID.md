@@ -51,7 +51,10 @@ library, as for a release ([COMPILING_OVERLAYS.md](COMPILING_OVERLAYS.md)).
   within five seconds, the game ends.
 - **Controls.** The game reads SDL gamepads. Touch buttons can be a virtual one
   (`SDL_AttachVirtualJoystick`, type gamepad), attached at any time.
-- **Messages** go to logcat with the tag `psxrecomp`.
+- **Messages** go to logcat with the tag `psxrecomp`. With `--log-file <file>`
+  they are also written there, for a problem report: at most 1 MB, the start and
+  the newest lines. The file of the run before is kept: `logs/game.log` becomes
+  `logs/game-previous.log`.
 - **Crashes.** The first line in the log is `psxrecomp: crash: signal .. pc
   program+0x..`, with the place inside `libmain.so`. The run report
   (`psx_last_run_report.json`) follows, and then Android's own crash record,
@@ -66,12 +69,20 @@ from the same moment.
 Android normally keeps the graphics context. If it does not, the renderer is
 made again and filled from the guest's video memory, which is complete in
 memory. The same happens when pictures no longer reach the screen and binding the
-context to the window again (tried once a second) does not help. Pictures that a title's own code uploaded (a native HUD, texture banks)
-are not: such a title must upload them again. If no renderer can be made, the
-game asks for a restart.
+context to the window again (tried once a second) does not help. Pictures that a
+title's own code uploaded (a native HUD, texture banks) are not made again: such
+a title must upload them. If no renderer can be made, the game asks for a
+restart.
 
 `present_thread` is off on Android: it would hold a second graphics context,
 which SDL does not put away with the first.
+
+## Quitting
+
+The game ends with `exit()`, which writes the run report and destroys the static
+C++ objects while Android's own thread still runs. What a title's native methods
+use when Java calls them must therefore be atomics or objects that are never
+destroyed: on Android, locking a destroyed `std::mutex` ends the app as a crash.
 
 ## OpenGL ES
 
@@ -111,8 +122,11 @@ inside that thread's: Java refuses calls that come from a stack it does not know
 - Its start with a driver that lacks or refuses things (`gl_es_start_test`), and
   that it uses no extension's shader and no call beyond OpenGL ES 3.0. No device
   with only 3.0 was tried.
-- A lost graphics context (`gl_context_restart_test`; `gl_restart_context` on the
-  debug server does the same to a running game).
+- The order of events when the app is left and comes back, and the log file
+  (`host_android_test`), on a computer.
+- A lost graphics context and a window that no picture reaches
+  (`gl_context_restart_test`; `gl_restart_context` on the debug server does the
+  first to a running game).
 
 Never checked so far: a real phone or its graphics driver, sound, touch, leaving
 the app and coming back, and speed.

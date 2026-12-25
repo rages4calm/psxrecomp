@@ -1,4 +1,4 @@
-/* host_android.c on a computer: leaving the app and coming back, with SDL's
+/* host_android.c on a computer: the log file, and leaving the app and coming back, with SDL's
  * real event watchers and scripted events. The renderer must never be made
  * again inside a watcher: SDL holds a lock there that Android's own thread
  * needs while it holds the one the renderer waits for. */
@@ -7,11 +7,14 @@
 #include "psx_fiber.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int failures;
@@ -56,10 +59,13 @@ int __android_log_write(int level, const char *tag, const char *text) {
     return 1;
 }
 #if defined(_WIN32)
-#include <fcntl.h>
+#include <windows.h>
 #include <io.h>
 #define pipe(fds) _pipe(fds, 65536, _O_BINARY)
+#define mkdir(path, mode) (CreateDirectoryA(path, NULL) ? 0 : -1)
+#define rename(from, to) (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) ? 0 : -1)
 #endif
+#define LOG_FILE_LIMIT 8192
 #define SDL_SendAndroidMessage(command, param) ((void)(command), (void)(param), false)
 #define __ANDROID__ 1
 #include "../src/host_android.c"
@@ -96,7 +102,56 @@ static void expect(int poll, const char *events, const char *wanted) {
     }
 }
 
+/* One run of the game: `lines` numbered lines through the log's own thread. */
+static char logged[2 * LOG_FILE_LIMIT];
+static const char *run(const char *name, int lines) {
+    int fds[2];
+    FILE *file;
+    pthread_t thread;
+    if (pipe(fds) != 0) { check(0, "pipe"); return ""; }
+    pthread_create(&thread, NULL, log_thread, (void *)(intptr_t)fds[0]);
+    for (int i = 0; i < lines; i++) {
+        char line[64];
+        const int n = snprintf(line, sizeof line, "%s line %06d\n", name, i);
+        if (write(fds[1], line, (unsigned)n) != n) check(0, "write");
+    }
+    close(fds[1]);
+    pthread_join(thread, NULL);
+    memset(logged, 0, sizeof logged);
+    file = fopen("host_android_logs/game.log", "rb");
+    if (file) { if (!fread(logged, 1, sizeof logged - 1, file)) logged[0] = 0; fclose(file); }
+    return logged;
+}
+static void log_file(void) {
+    static const char *const files[] = { "host_android_logs/game.log", "host_android_logs/game-previous.log" };
+    char old[64] = "";
+    const char *text, *cut;
+    FILE *file;
+    int whole = 1;
+    remove(files[0]); remove(files[1]); rmdir("host_android_logs");
+    check(!*run("unnamed", 3), "no file without a name");
+    psx_android_log_file(files[0]);
+    check(!strcmp(run("first", 2), "first line 000000\nfirst line 000001\n"), "every line, in a new folder");
+    text = run("second", 5000);
+    check(strlen(text) > LOG_FILE_LIMIT / 2 && strlen(text) <= LOG_FILE_LIMIT, "the file stays small");
+    check(!strncmp(text, "second line 000000\n", 19), "it has the start");
+    check(strlen(text) > 19 && !strcmp(text + strlen(text) - 19, "second line 004999\n"), "and the end");
+    cut = strstr(text, "\n[...]\n");
+    check(cut && !strstr(cut + 7, "[...]"), "one mark where lines are missing");
+    for (const char *line = text; *line; ) {
+        const char *end = strchr(line, '\n');
+        if (!end || (strncmp(line, "second line ", 12) && strncmp(line, "[...]\n", 6)) || end - line > 18) { whole = 0; break; }
+        line = end + 1;
+    }
+    check(whole, "whole lines only");
+    file = fopen(files[1], "rb");
+    if (file) { if (!fread(old, 1, sizeof old - 1, file)) old[0] = 0; fclose(file); }
+    check(!strcmp(old, "first line 000000\nfirst line 000001\n"), "the run before is kept");
+    remove(files[0]); remove(files[1]); rmdir("host_android_logs");
+}
+
 int main(void) {
+    log_file();
     check(SDL_Init(SDL_INIT_EVENTS) == 0, "SDL events");
     psx_android_lifecycle(left, back);
     for (int poll = 0; poll < 2; poll++) {
@@ -117,6 +172,6 @@ int main(void) {
     swap_ok = 0;
     expect(1, "p,lrd", "b");                /* closed: nothing is made again */
     SDL_Quit();
-    if (!failures) puts("PASS: leaving the app and coming back");
+    if (!failures) puts("PASS: the log file, leaving the app and coming back");
     return failures ? 1 : 0;
 }

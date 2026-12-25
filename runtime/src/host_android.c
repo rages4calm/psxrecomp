@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "gpu_gl_renderer.h"
@@ -52,17 +53,79 @@ int psx_android_run(int (*game)(int argc, char **argv), int argc, char **argv) {
     return call.result;
 }
 
+/* The same text in a file of the title's, for a player's problem report. Only
+ * the log's own thread touches it. When it is full the start and the newest
+ * half stay. */
+#ifndef LOG_FILE_LIMIT
+#define LOG_FILE_LIMIT (1 << 20)
+#endif
+static char s_log_path[1024];
+static FILE *s_log_file;
+
+void psx_android_log_file(const char *path) {
+    if (strlen(path) < sizeof s_log_path) strcpy(s_log_path, path);
+}
+
+static void log_file_open(void) {
+    char other[sizeof s_log_path + 16];
+    char *slash = strrchr(s_log_path, '/'), *dot;
+    if (!s_log_path[0]) return;
+    if (slash) {
+        *slash = '\0';
+        mkdir(s_log_path, 0777);
+        *slash = '/';
+    }
+    dot = strrchr(slash ? slash : s_log_path, '.');
+    if (!dot) dot = s_log_path + strlen(s_log_path);
+    snprintf(other, sizeof other, "%.*s-previous%s", (int)(dot - s_log_path), s_log_path, dot);
+    rename(s_log_path, other);
+    s_log_file = fopen(s_log_path, "w+b");
+    if (!s_log_file) __android_log_write(ANDROID_LOG_WARN, LOG_TAG, "the log file cannot be written");
+}
+
+/* The start of the next line, if one is near. */
+static long log_file_line(long at) {
+    fseek(s_log_file, at, SEEK_SET);
+    for (int n = 1; n <= 1024; ++n)
+        if (getc(s_log_file) == '\n') return at + n;
+    return at;
+}
+
+static void log_file_add(const char *text, size_t length) {
+    static char newest[LOG_FILE_LIMIT / 2];
+    long size, cut;
+    size_t kept;
+    if (!s_log_file) return;
+    fseek(s_log_file, 0, SEEK_END);
+    size = ftell(s_log_file);
+    if (size + (long)length > LOG_FILE_LIMIT) {
+        const long from = log_file_line(size - (long)sizeof newest);
+        fseek(s_log_file, from, SEEK_SET);
+        kept = fread(newest, 1, (size_t)(size - from), s_log_file);
+        cut = log_file_line(LOG_FILE_LIMIT / 4);
+        fseek(s_log_file, cut, SEEK_SET);
+        fputs("[...]\n", s_log_file);
+        fwrite(newest, 1, kept, s_log_file);
+        fflush(s_log_file);
+        ftruncate(fileno(s_log_file), ftell(s_log_file));
+    }
+    fwrite(text, 1, length, s_log_file);
+    fflush(s_log_file);
+}
+
 /* Android sends an app's stdout and stderr nowhere. Hand each line to the
  * system log instead, where the desktop builds' messages can be read. */
 static void *log_thread(void *arg) {
     const int fd = (int)(intptr_t)arg;
     char line[1024];
     size_t used = 0;
+    log_file_open();
     for (;;) {
         const ssize_t got = read(fd, line + used, sizeof line - 1 - used);
         size_t start = 0;
         if (got < 0 && errno == EINTR) continue;
         if (got <= 0) break;
+        log_file_add(line + used, (size_t)got);
         used += (size_t)got;
         for (size_t i = 0; i < used; ++i) {
             if (line[i] != '\n') continue;
@@ -79,6 +142,8 @@ static void *log_thread(void *arg) {
         }
     }
     close(fd);
+    if (s_log_file) fclose(s_log_file);
+    s_log_file = NULL;
     return NULL;
 }
 

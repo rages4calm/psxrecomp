@@ -1437,7 +1437,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
     target_link_libraries(host_keymap_test PRIVATE ${PSX_SDL_LIBRARIES})
 
-    # The Android host's part of leaving the app and coming back, on a computer.
+    # The Android host's log file, and its part of leaving the app and coming
+    # back, on a computer.
     if(PSX_SDL3 AND NOT MSVC)
         find_package(Threads REQUIRED)
         add_executable(host_android_test tests/test_host_android.c)
