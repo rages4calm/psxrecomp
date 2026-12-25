@@ -5152,6 +5152,20 @@ static void sdl_audio_gain_ramp(int16_t* buf, int frames, float g0, float g1) {
  * sdl_audio_fadein_left is declared with present_session_reset. */
 static const int sdl_audio_fade_samples = 44100 * 40 / 1000;  /* 40 ms */
 
+/* The sound delay may grow when the sound runs dry (audio_sync.h). */
+static PsxAudioGrowth s_audio_growth;
+static void audio_delay_grow(const rab_stats& st, bool deliberate) {
+    const double from = s_drc.cfg.target_ms;
+    const int to = psx_audio_sync_grow(&s_audio_growth, from, st.last_fill_ms, st.underrun_events,
+        deliberate || psx_netplay_active() || psx_capture_requested() || g_frame_period_ms <= 0.0 ||
+        s_presentation_fast_forward, SDL_GetTicks64());
+    if (!to) return;
+    psx_sdl_audio_lock(sdl_audio_device);
+    s_drc.cfg.target_ms = to;   /* read by the next pull: the refill waits for it */
+    psx_sdl_audio_unlock(sdl_audio_device);
+    std::fprintf(stdout, "psxrecomp: sound delay %.0f -> %d ms (ran dry)\n", from, to);
+}
+
 static void sdl_audio_pump(bool discard_output = false) {
     /* Guest-cycle SPU advance must not depend on host audio device/backpressure.
      * Win↔Linux rollback forked on aux/spu when one peer skipped spu_render
@@ -5191,7 +5205,8 @@ static void sdl_audio_pump(bool discard_output = false) {
         rab_get_stats(&s_drc, &st);
         static uint64_t prev_underruns = 0;
         extern int g_audio_unmute_resync;
-        if (g_audio_unmute_resync) {
+        const bool deliberate = g_audio_unmute_resync || g_audio_cycle_resync;
+        if (deliberate) {   /* a pause or a state load drained it too */
             prev_underruns = st.underrun_events;
             g_audio_unmute_resync = 0;
         } else if (st.underrun_events > prev_underruns) {
@@ -5199,6 +5214,7 @@ static void sdl_audio_pump(bool discard_output = false) {
                               (uint32_t)(st.underrun_events - prev_underruns), 1);
             prev_underruns = st.underrun_events;
         }
+        audio_delay_grow(st, deliberate);
         queued = (uint32_t)st.last_fill_ms;
         host_queue_ok = 1;
     }
@@ -10723,6 +10739,7 @@ static void rewind_host_pause_loop(void) {
         SDL_Delay(8);
     }
     freeze_heartbeat_set_paused(0);
+    g_audio_unmute_resync = 1;   /* the sound ran dry on purpose */
     /* Swallow the still-held close press so it doesn't bleed into the game. */
     savestate_input_guard_arm();
 }
@@ -10920,6 +10937,7 @@ static void savestate_menu_host_pause_loop(void) {
         SDL_Delay(8);
     }
     freeze_heartbeat_set_paused(0);
+    g_audio_unmute_resync = 1;
     /* Swallow the close press; a just-queued save must not snapshot it. */
     savestate_input_guard_arm();
 }
@@ -25119,6 +25137,10 @@ session_reboot:
                     fprintf(stderr, "[audio] PSX_X_AUDIO_FAST_RESUME %s%s\n", desc,
                             bad ? " - bad value ignored" : "");
                 }
+                /* Room to grow into, with the same reserve above it. */
+                if (psx_audio_sync_growth_max() > cfg.target_ms)
+                    cfg.ring_ms += psx_audio_sync_growth_max() - cfg.target_ms;
+                s_audio_growth = {};
                 if (rab_init(&s_drc, &cfg) == 0) { s_drc_ready = true; ++audio_bridge_inits; }
             }
             g_audio_host_rate = have.freq;
