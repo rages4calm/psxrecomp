@@ -4385,6 +4385,8 @@ static int g_ovl_launch_to_start = 0;
  * match, no pending launch): the launcher opens normally, not on the lobby. */
 static int g_ovl_frontend_from_local = 0;
 static void recomp_overlay_detach(void);  /* in-game menu host, below */
+static bool recomp_overlay_context_out(void);
+static void recomp_overlay_context_in(bool was_open);
 
 /* Set when this process started netplay from the lobby room — soft-exit returns
  * there instead of killing the process. */
@@ -12991,7 +12993,9 @@ static void load_bezel_artwork() {
  * complete in memory, so the game goes on where it was. */
 extern "C" int psx_frontend_rebuild_graphics(void) {
     if (g_gl_active) {
+        const bool menu_open = recomp_overlay_context_out();
         g_gl_active = gl_renderer_restart_context() != 0;
+        recomp_overlay_context_in(menu_open);
         if (!g_gl_active) return 0;
         s_render_thread_tried = 0;
         load_bezel_artwork();
@@ -20489,6 +20493,7 @@ PsxMenuHost g_menu_host = {
     mh_session_get, mh_session_set, mh_session_enabled,
     mh_session_choice,
     mh_setting_get, mh_setting_set, mh_setting_reset,
+    0,
 };
 
 int ovl_sink(const void* ev, void*) { return g_ovl && g_ovl->event ? g_ovl->event(g_ovl->ctx, ev) : 0; }
@@ -20509,6 +20514,7 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
     const char* e = std::getenv("PSX_OVERLAY");
     const PsxMenuProvider* p = psx_menu_provider();
     g_menu_host.default_selection = 0;
+    g_menu_host.session_ending = 0;
 #if defined(RECOMP_LAUNCHER) && defined(PSX_MENU_HAS_DEFAULT_PROVIDER)
     /* No title choice: the UI the title is built with (recomp-ui) provides the
      * menu, and decides from default_selection what to offer by default. */
@@ -20621,6 +20627,7 @@ static void recomp_overlay_detach(void) {
     psx_host_set_ui_capture(0);
     if (g_ovl_pause_held) { psx_host_pause_pop(); g_ovl_pause_held = false; }
     g_ovl_pause_wanted = 0;
+    g_menu_host.session_ending = 1;
     if (g_ovl->detach) g_ovl->detach(g_ovl->ctx);
     /* Both the runtime's lobby pump and the provider can request the same
      * transition. The render callback may post its request after the main
@@ -20631,6 +20638,27 @@ static void recomp_overlay_detach(void) {
     g_ovl = nullptr;
     g_ovl_on = false;
     psx_runtime_menu_set_fallback_enabled(1);
+}
+
+/* The GL context is replaced while the session goes on: the provider lets go
+ * of this one, then takes the next. Its pause and requests stay as they are.
+ * out returns whether the menu was open. */
+static bool recomp_overlay_context_out(void) {
+    if (!g_ovl_on) return false;
+    gl_renderer_render_thread_stop();
+    psx_host_overlay_set_draw_cb(nullptr, nullptr);
+    const bool open = ovl_open();
+    if (g_ovl->detach) g_ovl->detach(g_ovl->ctx);
+    return open;
+}
+static void recomp_overlay_context_in(bool was_open) {
+    if (!g_ovl_on) return;
+    if (!g_gl_active || !g_ovl->attach(g_ovl->ctx, sdl_window, SDL_GL_GetCurrentContext(), &g_menu_host)) {
+        recomp_overlay_detach();
+        return;
+    }
+    psx_host_overlay_set_draw_cb(ovl_draw, nullptr);
+    if (was_open && !ovl_open() && g_ovl->set_open) g_ovl->set_open(g_ovl->ctx, 1);
 }
 
 static void host_pause_service(void) {

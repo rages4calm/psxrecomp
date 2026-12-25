@@ -25,6 +25,8 @@
 static SDL_Window *sdl_window;
 static SDL_Renderer *sdl_renderer;
 static SDL_Texture *sdl_texture;
+static int sdl_texture_width, sdl_texture_height, s_render_thread_tried;
+static uint32_t *sdl_pixel_buf;
 static unsigned sdl_audio_device;
 static bool g_headless, g_gl_active, g_vk_active, netplay;
 static int g_video_scale = 1, g_logical_w = 640;
@@ -99,12 +101,34 @@ static void dynres_note_savestate_loaded() {}
 static void savestate_input_guard_arm() {}
 static void psx_rewind_present_tick(uint32_t) {}
 static void gl_renderer_set_interpolation_suspended(int) {}
-static int gl_renderer_present_hold_last() { return 1; }
+static int gl_renderer_present_hold_last();
+static void load_bezel_artwork() {}
+static void gl_renderer_restage_vram_after_savestate() {}
+static void gl_renderer_invalidate_present() {}
+static void gl_renderer_restore_picture() {}
+static int ensure_sw_sdl_present() { return 1; }
+static int ensure_sdl_present_texture(int, int) { return 1; }
+/* A GL context that can be replaced, without OpenGL: only its number. */
+static char contexts[8];
+static int context_number;
+static bool context_fails;
+static int gl_renderer_restart_context() {
+    if (context_fails) return 0;
+    ++context_number;
+    return 1;
+}
+#undef SDL_GL_GetCurrentContext
+#define SDL_GL_GetCurrentContext() (static_cast<void *>(&contexts[context_number]))
 static void gl_renderer_present_blank() {}
 static void vk_renderer_present_blank() {}
 
 /* Every picture comes past here, complete, right before SDL shows it. */
 static std::function<void()> on_present;
+static int gl_renderer_present_hold_last() {
+    psx_host_overlay_draw(1280, 720);
+    if (on_present) on_present();
+    return 1;
+}
 static uint32_t shown[1280 * 720];   /* the window, 0xAABBGGRR */
 static void sw_logical_size(bool on);
 static bool recomp_overlay_draw_sdl(SDL_Renderer *renderer);
@@ -134,6 +158,9 @@ static void software_present_capture(SDL_Renderer *renderer, bool) {
 // main.cpp: static void rewind_pause_present(void)
 // main.cpp: static bool host_pause_event(const SDL_Event& ev)
 // main.cpp: static void recomp_overlay_detach(void)
+// main.cpp: static bool recomp_overlay_context_out(void)
+// main.cpp: static void recomp_overlay_context_in(bool was_open)
+// main.cpp: extern "C" int psx_frontend_rebuild_graphics(void)
 // main.cpp: static void host_pause_service(void)
 // main.cpp: static void host_pause_loop(void)
 // main.cpp: static int host_pause_refuse_netplay(void)
@@ -152,6 +179,7 @@ static void guest_frame() {
         if (!host_pause_event(ev)) keys_for_the_game += ev.type == SDL_KEYDOWN;
     host_pause_service();
     if (psx_host_pause_depth() > 0) host_pause_loop();
+    if (g_gl_active) { (void)gl_renderer_present_hold_last(); return; }
     SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
     SDL_RenderClear(sdl_renderer);
     host_osd_draw_sdl(sdl_renderer);
@@ -212,12 +240,13 @@ static void title_pause() {
 static struct {
     const PsxMenuHost *host;
     void *gl_context;
-    int attached, detached, pictures;
-    bool open, in_callback;
+    int attached, detached, ended, pictures, draws;
+    bool open, in_callback, declines;
 } menu;
 
 static int menu_attach(void *, void *window, void *gl_context, const PsxMenuHost *host) {
     CHECK(window == sdl_window);
+    if (menu.declines) return 0;
     menu.host = host;
     menu.gl_context = gl_context;
     ++menu.attached;
@@ -242,7 +271,16 @@ static int menu_event(void *, const void *raw) {
     return key == SDLK_ESCAPE || menu.open;
 }
 static int menu_is_open(void *) { return menu.open; }
-static void menu_detach(void *) { ++menu.detached; }
+static void menu_draw(void *, int, int) {
+    CHECK(menu.gl_context == SDL_GL_GetCurrentContext());
+    ++menu.draws;
+}
+/* Closes its menu each time, as providers do that know one kind of detach. */
+static void menu_detach(void *) {
+    ++menu.detached;
+    menu.ended += menu.host->session_ending;
+    menu.open = false;
+}
 
 /* 640x360 in steps of two: the whole window. The left half is solid, the right
  * half white at half strength. Closed, a small caption in the lower right. */
@@ -263,11 +301,11 @@ static int menu_picture(void *, int w, int h, PsxMenuPicture *out) {
 
 static uint32_t at(int x, int y) { return shown[y * 1280 + x]; }
 
+static PsxMenuProvider provider = {PSX_MENU_ABI_VERSION, "test", nullptr, menu_attach, menu_event,
+                                   menu_is_open, menu_set_open, menu_draw, menu_detach};
+
 static void software_menu() {
-    static PsxMenuProvider provider = {PSX_MENU_ABI_VERSION, "test", nullptr, menu_attach, menu_event,
-                                       menu_is_open, menu_set_open, nullptr, menu_detach};
     CHECK(provider.picture == nullptr);
-    CHECK(psx_menu_set_provider(&provider));
     setup();                                   /* it can only draw with OpenGL */
     CHECK(!menu.attached && !g_ovl_on && fallback_menu);
     provider.picture = menu_picture;
@@ -313,16 +351,65 @@ static void software_menu() {
     netplay = false;
 }
 
+/* The driver drops the GL context while the menu is open and the game paused. */
+static void replaced_gl_context() {
+    menu = {};
+    g_gl_active = true;
+    setup();
+    CHECK(menu.attached == 1 && menu.gl_context == &contexts[0] && psx_host_overlay_has_draw());
+    int held = 0;
+    on_present = [&] {
+        if (!menu.open) return;
+        CHECK(psx_host_pause_depth() == 1 && psx_host_ui_capture_active());
+        switch (++held) {
+        case 1:
+            CHECK(psx_frontend_rebuild_graphics() == 1);
+            CHECK(menu.detached == 1 && menu.ended == 0);
+            CHECK(menu.attached == 2 && menu.gl_context == &contexts[1] && menu.open);
+            break;
+        case 3: press(SDLK_ESCAPE); break;
+        }
+    };
+    press(SDLK_ESCAPE);
+    guest_frame();
+    CHECK(held == 3 && !menu.open && psx_host_pause_depth() == 0 && menu.draws >= 3);
+    CHECK(psx_frontend_rebuild_graphics() == 1);        /* closed, it stays closed */
+    CHECK(menu.attached == 3 && !menu.open);
+
+    /* It does not take the new context, or none comes: its session ends, once. */
+    for (bool *fault : {&menu.declines, &context_fails}) {
+        const int detached = menu.detached, ended = menu.ended;
+        held = 0;
+        on_present = [&] {
+            if (!menu.open || held++) return;
+            *fault = true;
+            CHECK(psx_frontend_rebuild_graphics() == (fault == &menu.declines));
+            CHECK(menu.detached == detached + 2 && menu.ended == ended + 1);
+            CHECK(!g_ovl_on && !psx_host_overlay_has_draw() && psx_host_pause_depth() == 0);
+        };
+        press(SDLK_ESCAPE);
+        guest_frame();
+        CHECK(held == 1);
+        *fault = false;
+        g_gl_active = true;
+        setup();
+    }
+    on_present = nullptr;
+    recomp_overlay_detach();
+    g_gl_active = false;
+    menu = {};
+}
+
 /* The quit the menu asks for from inside its own callback comes afterwards. */
 static void shutdown_runtime() {
     CHECK(!menu.in_callback && !menu.detached);
     recomp_overlay_detach();
-    CHECK(menu.detached == 1 && !g_ovl_on && fallback_menu && psx_host_pause_depth() == 0);
+    CHECK(menu.detached == 1 && menu.ended == 1 && !g_ovl_on && fallback_menu && psx_host_pause_depth() == 0);
     host_osd_sdl_renderer_gone();
     SDL_DestroyRenderer(sdl_renderer);
     SDL_DestroyWindow(sdl_window);
     SDL_Quit();
-    std::puts("menu provider host: a title's pause, a menu without OpenGL and its Quit PASS");
+    std::puts("menu provider host: a title's pause, a replaced GL context, a menu without OpenGL and its Quit PASS");
 }
 
 int main() {
@@ -331,6 +418,8 @@ int main() {
     open_window();
     psx_host_pause_set_refuse_probe(host_pause_refuse_netplay);
     title_pause();
+    CHECK(psx_menu_set_provider(&provider));
+    replaced_gl_context();
     software_menu();
     press(SDLK_q);
     guest_frame();      /* main.cpp leaves with std::exit(0) */

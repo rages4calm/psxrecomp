@@ -85,6 +85,9 @@ enum { PSX_MENU_SESSION_RESTART_GAME = 5,
 #define PSX_MENU_SETTING_LIVE 1       /* saved, in effect from the next frame */
 #define PSX_MENU_SETTING_AT_RESTART 2 /* saved for the next start */
 
+/* PsxMenuHost.session_ending is present (appended, ABI-compatible). */
+#define PSX_MENU_HOST_HAS_SESSION_ENDING 1
+
 /* request_exit */
 enum {
     PSX_MENU_EXIT_QUIT = 0,         /* leave the game (netplay: back to the lobby) */
@@ -177,6 +180,9 @@ typedef struct PsxMenuHost {
     int  (*setting_get)(const char *id, char *out, int cap);
     int  (*setting_set)(const char *id, const char *value);
     int  (*setting_reset)(const char *id);
+    /* Read in detach (PSX_MENU_HOST_HAS_SESSION_ENDING): 1 when the session
+     * ends, 0 when only the GL context is replaced and the game goes on. */
+    int session_ending;
 } PsxMenuHost;
 
 /* A menu painted into memory (PsxMenuProvider.picture). */
@@ -207,10 +213,21 @@ typedef struct PsxMenuProvider {
     void (*set_open)(void *ctx, int open);
     /* Draw over the presented frame (P2). */
     void (*draw)(void *ctx, int framebuffer_w, int framebuffer_h);
-    /* Before its GL context goes away, with it current; attach follows for the
-     * next context, if there is one. Called once at the end of a session: at a
-     * rematch, and at every quit and restart too, where the process ends right
-     * after it, so the provider also stops its threads and saves its files here. */
+    /* Before its GL context goes away. host->session_ending says why:
+     *  1  The session ends: at a rematch, and at every quit and restart too,
+     *     where the process ends right after it. Called once, with the context
+     *     current; the provider also stops its threads and saves its files here.
+     *  0  The game goes on with a new GL context, because the driver dropped
+     *     the old one (Android, while the game is in the background). Let go of
+     *     GL objects and nothing else: keep the session's threads, connections,
+     *     files and the place in the menu. attach follows at once with the new
+     *     context; the runtime keeps the pause, and calls set_open(1) if the
+     *     menu was open and is not afterwards. The old objects may be gone
+     *     already; deleting them does nothing then. If no new context comes, or
+     *     attach declines, detach comes a second time, with session_ending 1
+     *     and perhaps no context, so delete only what exists.
+     * A provider that closes its session in every detach has to open it again
+     * in attach. */
     void (*detach)(void *ctx);
     /* Optional (PSX_MENU_PROVIDER_HAS_PICTURE): draw() for a game without
      * OpenGL. Called once per presented frame, paused or not, with the size of

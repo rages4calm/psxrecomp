@@ -21,6 +21,7 @@ fixture = r'''
 #include <thread>
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr,"line %d: %s\n",__LINE__,#c); std::exit(1); } } while(0)
 static const PsxMenuProvider* g_ovl = nullptr;
+static PsxMenuHost g_menu_host;
 static bool g_ovl_on, g_ovl_pause_held;
 static std::atomic<int> g_ovl_pause_wanted{0}, g_ovl_exit{0};
 static bool fallback;
@@ -108,6 +109,7 @@ quit_fixture = r'''
 #include <cstring>
 #include <thread>
 static const PsxMenuProvider* g_ovl = nullptr;
+static PsxMenuHost g_menu_host;
 static bool g_ovl_on, g_ovl_pause_held, s_replay_terminal_boundary, s_drc_ready, g_vk_active;
 static std::atomic<int> g_ovl_pause_wanted{0}, g_ovl_exit{0};
 static unsigned sdl_audio_device;
@@ -135,7 +137,7 @@ static std::thread worker;
 static int detach_calls;
 static bool detached_well;
 static void detached(void*) {
-    detached_well = ++detach_calls == 1 && cards_written && context_here;
+    detached_well = ++detach_calls == 1 && cards_written && context_here && g_menu_host.session_ending;
     leave = true;
     worker.join();
 }
