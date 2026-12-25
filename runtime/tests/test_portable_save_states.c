@@ -103,6 +103,38 @@ static void cards_of_the_state(const CPUState *made, const char *path)
     assert(!test_find_section(image, image_len, BS_SEC_CARDS, &offset, &framed));
 }
 
+/* The title's data version travels with every state, rewind steps included. */
+static void data_version_of_the_state(CPUState *cpu)
+{
+    uint8_t *raw = NULL;
+    size_t raw_len, offset, framed;
+
+    /* A title that sets none has the states it always had. */
+    save(cpu);
+    assert(!test_find_section(image, image_len, BS_SEC_DATA_VERSION, &offset, &framed));
+
+    psx_mod_set_memory_data_version(3);
+    save(cpu);
+    assert(boot_state_save_buffer_raw(cpu, TEST_BIOS, TEST_ENTRY, &raw, &raw_len));
+    psx_mod_set_memory_data_version(4);
+    assert(boot_state_load_buffer(image, image_len, TEST_BIOS, TEST_ENTRY, cpu));
+    assert(psx_mod_memory_data_version() == 3);
+    psx_mod_set_memory_data_version(4);
+    assert(boot_state_load_buffer(raw, raw_len, TEST_BIOS, TEST_ENTRY, cpu));
+    assert(psx_mod_memory_data_version() == 3);
+    free(raw);
+
+    /* A state from before the title had one; a refused state changes nothing. */
+    psx_mod_set_memory_data_version(4);
+    assert(!boot_state_load_buffer(image, image_len, TEST_BIOS + 1u, TEST_ENTRY, cpu));
+    assert(psx_mod_memory_data_version() == 4);
+    memcpy(work, image, image_len);
+    assert(test_find_section(work, image_len, BS_SEC_DATA_VERSION, &offset, &framed));
+    u32(work + offset, 0x7f000001u);
+    assert(boot_state_load_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, cpu));
+    assert(psx_mod_memory_data_version() == 0);
+}
+
 int main(void)
 {
     CPUState cpu = {0};
@@ -196,6 +228,7 @@ int main(void)
 
     cpu.pc = 0x80050044u;
     cards_of_the_state(&cpu, "portable_cards.pst");
+    data_version_of_the_state(&cpu);
 
     free(image);
     free(work);

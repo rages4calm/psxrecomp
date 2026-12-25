@@ -2,6 +2,7 @@
 #include "execution_profile.h"
 #include "fntrace.h"
 #include "mod_memory.h"
+#include "mod_plugins.h"
 #include "mod_snapshot.h"
 #include "overlay_api.h"   /* PSX_OVERLAY_CODEGEN_HASH / _ABI_TAG / _CODEGEN_VER */
 
@@ -170,6 +171,11 @@ int g_boot_state_cpu_timing_restored;
 #define BS_BUILD_VERSION    1u
 #define BS_BUILD_WORDS      8u
 #define BS_CARDS_BYTES      16u
+#define BS_DATA_VERSION_BYTES 4u
+
+static uint32_t s_memory_data_version;
+void psx_mod_set_memory_data_version(uint32_t version) { s_memory_data_version = version; }
+uint32_t psx_mod_memory_data_version(void) { return s_memory_data_version; }
 
 int boot_state_resume_sections_enabled(void) {
 #ifdef PSX_NO_DEBUG_TOOLS
@@ -429,6 +435,10 @@ static int bs_raw_capture_reserve(BsOut *o, const CPUState *cpu,
     if (spu_kept) {
         if (total > SIZE_MAX - 16u || spu_kept > SIZE_MAX - total - 16u) return 0;
         total += 16u + spu_kept;
+    }
+    if (psx_mod_memory_data_version()) {
+        if (total > SIZE_MAX - 16u - BS_DATA_VERSION_BYTES) return 0;
+        total += 16u + BS_DATA_VERSION_BYTES;
     }
     if (host_bytes) {
         if (total > SIZE_MAX - 16u || host_bytes > SIZE_MAX - total - 16u) return 0;
@@ -733,6 +743,14 @@ static void boot_state_build_words(uint32_t out[BS_BUILD_WORDS]) {
 static uint64_t s_loaded_cards[2];
 static int s_loaded_cards_known;
 
+static int write_data_version_section(BsOut* o) {
+    uint8_t b[BS_DATA_VERSION_BYTES];
+    PstW w;
+    pst_w_init(&w, b, sizeof b);
+    return pst_w_u32(&w, s_memory_data_version) &&
+           write_section(o, BS_SEC_DATA_VERSION, b, sizeof b);
+}
+
 static int write_cards_section(BsOut* o) {
     uint8_t b[BS_CARDS_BYTES];
     PstW w;
@@ -796,6 +814,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
                       (resume ? BS_RESUME_SECTIONS : 0u);
     if (!o->no_zlib) ++h.section_count; /* files, not ring snapshots */
     if (o->cards) ++h.section_count;
+    if (s_memory_data_version) ++h.section_count;
 
     /* Measure/write/validate the complete host payload before emitting any
      * section. Failed providers cannot leave a usable partial snapshot. */
@@ -964,6 +983,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
     if (ok) ok = write_resume_sections(o, resume);
     if (ok && !o->no_zlib) ok = write_build_section(o);
     if (ok && o->cards) ok = write_cards_section(o);
+    if (ok && s_memory_data_version) ok = write_data_version_section(o);
     if (ok && host_bytes) ok = write_section(o, BS_SEC_MOD_HOST, host_state, host_bytes);
     free(host_state);
     return ok;
@@ -1253,6 +1273,11 @@ static int apply_section(uint32_t tag, const uint8_t* p, uint32_t len,
     }
     case BS_SEC_SPUKEPT:
         return spu_kept_snapshot_read(p, len);
+    case BS_SEC_DATA_VERSION: {
+        PstR r;
+        pst_r_init(&r, p, len);
+        return pst_r_u32(&r, &s_memory_data_version);
+    }
     case BS_SEC_CARDS: {
         PstR r;
         pst_r_init(&r, p, len);
@@ -1379,6 +1404,7 @@ static int validate_section(uint32_t tag, const uint8_t* p, uint32_t len) {
     case BS_SEC_SPUCD:  return len >= 4u && (len - 4u) % 4u == 0u;
     case BS_SEC_SPUKEPT: return spu_kept_snapshot_validate(p, len);
     case BS_SEC_CARDS:  return len == BS_CARDS_BYTES;
+    case BS_SEC_DATA_VERSION: return len == BS_DATA_VERSION_BYTES;
     case BS_SEC_CPU_EXEC: {
         DirtyRamLoadDelay d;
         return resume_cpu_exec_parse(p, len, &d);
@@ -1886,6 +1912,7 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
      * backstop. test_boot_state_load_atomic pins both passes. */
     if (ok) s_load_unfinished = 1;
     s_loaded_cards_known = 0;
+    s_memory_data_version = 0;
     for (uint32_t i = 0; ok && i < n_sections; i++) {
         const double t_sec = boot_state_mono_ms();
         if (sections[i].tag == BS_SEC_MOD_HOST) continue;

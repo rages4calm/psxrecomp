@@ -391,6 +391,19 @@ uint32_t psx_mod_alloc_guest_memory(uint32_t size, uint32_t alignment);
  * without an allocation the aperture remains unmapped and DMA stays faithful.
  */
 uint32_t psx_mod_alloc_gpu_dma_memory(uint32_t size, uint32_t alignment);
+/*
+ * Which version of its own data the title's allocated memory holds. Every save
+ * state and rewind step keeps the number and a load brings it back, so after a
+ * state of an older release it differs from what this release writes:
+ *     if (psx_mod_memory_data_version() != kVersion) {
+ *         write_my_tables();
+ *         psx_mod_set_memory_data_version(kVersion);
+ *     }
+ * One number for the whole title; 0 when it was never set. Raise it with every
+ * change of that data, texts and tables included. No state is refused for it.
+ */
+void psx_mod_set_memory_data_version(uint32_t version);
+uint32_t psx_mod_memory_data_version(void);
 /* Declare complete, immutable host-rendered draw packets inside an owned GPU
  * aperture allocation. Their GPU linked-list nodes are host work, so the CPU
  * hold drains them without emulated word-transfer cycles. Ordinary packets,

@@ -117,8 +117,14 @@ Before a release:
   Memory cards are not affected.
 - States from toolkit versions before this record existed (`no_build_record` in
   the log) stay with their own build.
-- The check cannot see a change in your own mods or hooks that gives their saved
-  memory a new meaning. Change their data version when that happens.
+- The check cannot see that a new release writes other data into its own extra
+  memory, such as a longer text or a changed table: the old state loads and
+  brings the old data back. Give that data a version with
+  `psx_mod_set_memory_data_version` (`mod_plugins.h`) from the first release on,
+  and write the data again when `psx_mod_memory_data_version()` is another one
+  after a load. States from before the title had a version say 0. A mod that
+  keeps host data in the state raises its provider's schema version instead;
+  such states are refused.
 - When you change a save state section, raise one of the two format numbers.
   `runtime/tests/test_save_state_format.py` fails until you do. Old states are
   then refused, not misread.

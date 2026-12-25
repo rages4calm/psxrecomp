@@ -126,6 +126,8 @@ enum {
     BS_SEC_CARDS = 0x44524143, /* "CARD", 2 u64: content of both memory cards when
                                   a player saved, as memcard_content_id. The
                                   cards themselves are never part of a state. */
+    BS_SEC_DATA_VERSION = 0x52455644, /* "DVER", u32: the title's data version
+                                  (psx_mod_set_memory_data_version), when set */
     BS_SEC_MOD_HOST = 0x16, /* enabled trusted-title host snapshot providers */
     BS_SEC_GAME_START = 0x12, /* u32 LE boolean: BIOS-to-game handoff completed */
     BS_SEC_MODMEM = 0x11,  /* allocated opt-in CPU/GPU enhancement arenas */
