@@ -1530,6 +1530,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_link_libraries(hashed_texture_pack_test PRIVATE Threads::Threads)
     target_link_libraries(hashed_texture_pack_test PRIVATE psx_texture_image_decode)
     add_test(NAME hashed_texture_pack_test COMMAND hashed_texture_pack_test)
+    # The same where the system refuses hard links: dumps are still saved.
+    if(UNIX)
+        add_executable(hashed_texture_pack_no_links_test
+            tests/test_hashed_texture_pack.cpp tests/refused_hard_link.c
+            src/hashed_texture_pack.cpp)
+        target_include_directories(hashed_texture_pack_no_links_test PRIVATE include)
+        target_compile_definitions(hashed_texture_pack_no_links_test PRIVATE
+            $<$<COMPILE_LANGUAGE:CXX>:link=psx_test_refused_link>)
+        target_link_libraries(hashed_texture_pack_no_links_test PRIVATE
+            Threads::Threads psx_texture_image_decode)
+        add_test(NAME hashed_texture_pack_no_links_test COMMAND hashed_texture_pack_no_links_test)
+    endif()
     # Exercise real discovery/decode (including its Unicode directory) with
     # char8_t enabled, as in newer default consumer compiler dialects (#823).
     add_executable(hashed_texture_pack_cpp20_test

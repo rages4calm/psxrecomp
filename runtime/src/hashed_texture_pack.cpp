@@ -218,7 +218,17 @@ bool publish_exclusive(const fs::path& temp, const fs::path& target) {
     if (code != ERROR_ALREADY_EXISTS && code != ERROR_FILE_EXISTS) throw std::runtime_error("cannot publish texture dump PNG");
 #else
     if (::link(temp.c_str(),target.c_str()) == 0) return true;
-    if (errno != EEXIST) throw std::runtime_error("cannot publish texture dump PNG");
+    if (errno != EEXIST) {
+        /* No hard links here (every Android app, some file systems): take the
+         * name with an empty file and move the finished one over it. */
+        const int claim = ::open(target.c_str(),O_WRONLY | O_CREAT | O_EXCL,0600);
+        if (claim >= 0) {
+            ::close(claim);
+            if (::rename(temp.c_str(),target.c_str()) == 0) return true;
+            ::unlink(target.c_str());
+        }
+        if (claim >= 0 || errno != EEXIST) throw std::runtime_error("cannot publish texture dump PNG");
+    }
 #endif
     return false;
 }
