@@ -69,7 +69,7 @@ static int netplay_cpu_auth_gpu() { return 0; }
 static void netplay_soft_exit(const char *) {}
 static void mh_refresh_snapshot() {}
 static void ovl_session_service() {}
-static void ovl_look_save() {}
+static void ovl_look_save(bool = false) {}
 static void ovl_relaunch_into_game() {}
 static void ovl_relaunch_env(int) {}
 static void psx_program_set_lock_release() {}
@@ -98,6 +98,8 @@ static void freeze_heartbeat_set_paused(int) {}
 static void psx_sdl_audio_set_paused(unsigned, int) {}
 static void debug_server_poll() {}
 static void refresh_player_devices() {}
+static struct { int deadzone; } g_players[1];
+static int controller_deadzone;
 static void close_controller() {}
 static void starvation_watchdog_heartbeat() {}
 static void present_session_reset() {}

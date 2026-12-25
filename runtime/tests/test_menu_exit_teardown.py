@@ -119,6 +119,7 @@ static int s_drc;
 static bool cards_written, context_here, server_closed;
 static void psx_runtime_menu_set_fallback_enabled(int) {}
 static void gl_renderer_render_thread_stop() { context_here = true; }
+static void ovl_look_save(bool) {}
 static void memcard_flush_all() { cards_written = true; }
 static int code_provider_session_end_interpreted() { return 0; }
 static void audio_clear_tracked(unsigned) {}

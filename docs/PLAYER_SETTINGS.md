@@ -105,6 +105,7 @@ netplay match except antialiasing and dithering. The menu's volume is saved too.
 A change that could not be saved is told once on the screen and saved with the
 next change or when the session ends. The menu's video settings save only the
 fields that changed, so a value from the command line does not become the choice.
+(The launcher's own in-game menu saves controller changes at once, without this queue.)
 `video.integer_scaling` (whole-pixel scaling, `config_schema.md`) also applies live,
 through `setting_set`, netplay included. So does `video.smooth_motion`
 (`off`, `60`, `display`), which only does something in a game whose title names its

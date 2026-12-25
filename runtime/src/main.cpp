@@ -1234,7 +1234,6 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
     ++s_fmv_timeline_epoch;
     psx_local_mouse_reset();
     s_loaded_with_mods = mod_runtime_on_savestate_loaded() != 0;
-    game_options_state_loaded();
     dynres_note_savestate_loaded();
     psx_draw_list_reset();
 #ifndef PSX_NO_DEBUG_TOOLS
@@ -5076,6 +5075,7 @@ static void teardown_game_session_keep_lobby(void) {
     psx_netplay_shutdown();
     psx_rewind_shutdown();
     memcard_flush_all();
+    game_options_session_end();
     if (sdl_audio_device) {
         audio_clear_tracked(sdl_audio_device);
         audio_close_tracked(sdl_audio_device);
@@ -19873,9 +19873,18 @@ bool g_ovl_netplay = false;
 
 /* Only the main thread reads live runtime state. Provider draw callbacks
  * consume a coherent snapshot under the same mutex as their posted edits. */
+/* The session's last video choices (video_choice_save); main thread. */
+PsxHostVideoSettings g_video_chosen{};
+bool g_video_chosen_valid = false;
 void mh_refresh_snapshot() {
     PsxHostVideoSettings current;
     psx_video_current(&current);
+    if (g_video_chosen_valid) {   /* what waits for the next start is what the player chose */
+        current.renderer = g_video_chosen.renderer;
+        current.render_thread = g_video_chosen.render_thread;
+        current.present_thread = g_video_chosen.present_thread;
+        current.frame_generation = g_video_chosen.frame_generation;
+    }
     const bool netplay = psx_netplay_active() != 0;
     std::lock_guard<std::mutex> lk(g_ovl_mu);
     g_ovl_video_current = current;
@@ -20131,9 +20140,6 @@ std::mutex g_look_mu;
 OvlLookState g_look[PSX_MENU_SESSION_DITHERING + 1];
 bool g_look_ready = false;
 PlayerSettingQueue g_look_pending;
-/* The session's last video choices (video_choice_save); main thread. */
-PsxHostVideoSettings g_video_chosen{};
-bool g_video_chosen_valid = false;
 /* Every player setting (PsxMenuHost setting_*), under g_look_mu: the values
  * in settings.toml with what the menu changed since, and the changes the main
  * thread still has to apply live. */
@@ -20771,9 +20777,8 @@ static void host_pause_service(void) {
             controller_deadzone = g_players[0].deadzone;
         }
         const bool volume_changed = post.volume != host_volume_get();
-        if (volume_changed) { settings.volume = post.volume; settings.has_volume = true; }
-        if ((controls_changed || volume_changed) &&
-            !PSXRecompV4::save_user_settings(settings_path, settings))
+        if (volume_changed) { ovl_save_volume(post.volume); ovl_look_save(); }
+        if (controls_changed && !PSXRecompV4::save_user_settings(settings_path, settings))
             ovl_settings_not_saved();
         host_volume_set(post.volume);
         const PsxHostVideoSettings v = ovl_video_from(post);
@@ -22317,20 +22322,12 @@ int main(int argc, char** argv) {
              * Preserve their file and say so loudly instead of both failing
              * silently (GH Tomba2Recomp#1 triage: a stray character disabled a
              * user's whole settings file with no indication anywhere). */
-            std::error_code rn_ec;
-            std::filesystem::path bad = settings_path;
-            bad += ".bad";
-            /* An earlier broken file may be the one with the player's choices. */
-            for (int n = 2; std::filesystem::exists(bad, rn_ec); ++n) {
-                bad = settings_path;
-                bad += ".bad" + std::to_string(n);
-            }
-            std::filesystem::rename(settings_path, bad, rn_ec);
-            us.parse_error = (bool)rn_ec;
+            const std::filesystem::path bad = psx::set_aside_player_file(settings_path);
+            us.parse_error = bad.empty();
             launcher_warning("Settings file ignored",
                 "settings.toml has a TOML syntax error, so ALL settings in it were "
                 "ignored this run (renderer, BIOS/disc paths, everything).\n\n" +
-                (rn_ec ? "The broken file was left at:\n" + settings_path.string()
+                (bad.empty() ? "The broken file was left at:\n" + settings_path.string()
                        : "The broken file was preserved as:\n" + bad.string()) +
                 "\n\nFix the syntax error and restore the file, or set your options "
                 "again from the launcher (a fresh settings.toml will be written).");
@@ -22760,13 +22757,18 @@ int main(int argc, char** argv) {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Speedrun profile", mod_error.c_str(), nullptr);
             return 1;
 #else
+            std::filesystem::path kept;
+            if (PSXRecompV4::mod_runtime_set_aside_broken_choices(&kept))
+                return refuse_start("mods", "Mod choices were damaged",
+                    "The file with your mod choices was damaged, so the game does not "
+                    "know which mods you use. It was kept as:\n" + kept.string() +
+                    "\n\nStart the game again: every mod then starts with its own default. "
+                    "Look at your mods before you go on with a save.\n\n" + mod_error);
             /* Without them this is another game, on the chosen mod's saves. */
             return refuse_start("mods", "Mod choices could not be read",
                 "The mods and what you chose for them could not be read, so the game "
                 "would start without them.\n\n" + mod_error +
-                "\n\nClose the program that is using the file and start again. A broken "
-                "file has to be corrected or moved away; without it every mod starts "
-                "with its own default.");
+                "\n\nClose the program that is using the file and start again.");
 #endif
         }
     }

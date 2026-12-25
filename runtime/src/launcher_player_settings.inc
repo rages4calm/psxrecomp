@@ -28,6 +28,7 @@ void player_settings_merge(PlayerPreferences& seed) {
     /* A Settings edit is saved immediately. The launcher's older snapshot must
      * not erase it when Play or Quit persists the remaining controls. */
     const auto current=PSXRecompV4::load_user_settings(s_player_settings_path);
+    if (current.not_loaded()) { seed.unreadable=true; return; }   /* the save then refuses */
     seed.legacy_builtin_settings_migrated=current.legacy_builtin_settings_migrated;
     seed.has_adaptive_view=current.has_adaptive_view; seed.adaptive_view=current.adaptive_view;
     seed.has_parappa_timing_mode=current.has_parappa_timing_mode; seed.parappa_timing_mode=current.parappa_timing_mode;
