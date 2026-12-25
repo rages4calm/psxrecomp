@@ -182,6 +182,7 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
     for (uint32_t i = 0; i < len; ++i) if (p[i] != 0xA5) return 0;
     return 1;
 }
+int spu_cd_snapshot_validate(const uint8_t *p, uint32_t len) { return p && len == 4u; }
 int sio_snapshot_validate(const uint8_t *p, uint32_t len) { return p && len == 48u; }
 int mdec_snapshot_validate(const uint8_t *p, uint32_t len) { return p && len == 400u; }
 

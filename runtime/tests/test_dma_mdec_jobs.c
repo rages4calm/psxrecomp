@@ -21,6 +21,7 @@ extern uint32_t g_dma_cur_madr, g_dma_initiator_pc;
 extern uint32_t dma_snapshot_bytes(void);
 extern void dma_snapshot_write(uint8_t *p);
 extern int dma_snapshot_read(const uint8_t *p,uint32_t len);
+extern int dma_snapshot_validate(const uint8_t *p,uint32_t len);
 
 static uint8_t ram[0x200000u], saved_ram[0x200000u], final_ram[0x200000u];
 static unsigned stores, irq_calls, other_events, failures;
@@ -145,6 +146,15 @@ static void partial_snapshot(int input) {
     uint32_t dn=dma_snapshot_bytes(),mn=mdec_snapshot_bytes();
     uint8_t *ds=malloc(dn),*ms=malloc(mn);CHECK(ds && ms);if(!ds || !ms)exit(1);
     dma_snapshot_write(ds);mdec_snapshot_write(ms);memcpy(saved_ram,ram,sizeof ram);
+    {   /* A damaged one is refused before anything changes. */
+        uint8_t *bad=malloc(dn),*now=malloc(dn);const uint32_t phase=23u*4u+3u*18u+1u;
+        CHECK(bad && now);if(!bad || !now)exit(1);
+        memcpy(bad,ds,dn);bad[0]^=1;bad[phase]=0xff;
+        CHECK(dma_snapshot_validate(ds,dn) && !dma_snapshot_validate(ds,dn-1));
+        CHECK(!dma_snapshot_validate(bad,dn) && !dma_snapshot_read(bad,dn));
+        dma_snapshot_write(now);CHECK(!memcmp(now,ds,dn));
+        free(bad);free(now);
+    }
     uint64_t saved_clock=psx_cycle_count,saved_other_due=other_due;
     unsigned saved_stores=stores,saved_events=other_events;
     finish(input?0:1);

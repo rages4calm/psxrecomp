@@ -42,6 +42,10 @@
 #include <sys/stat.h>
 #endif
 
+uint32_t sio_snapshot_bytes(void);
+void sio_snapshot_write(uint8_t *out);
+int sio_snapshot_read(const uint8_t *in, uint32_t len);
+
 /* ---- Stubs for sio.c's external dependencies ---- */
 uint32_t i_stat = 0;
 uint32_t i_mask = 0;
@@ -633,11 +637,20 @@ static void test_card_write_running(void) {
     EXPECT_EQ("running.before_load", 1, sio_card_write_running());
     guest_clock -= 60 * second;
     EXPECT_EQ("running.earlier_state", 0, sio_card_write_running());
-}
 
-uint32_t sio_snapshot_bytes(void);
-void sio_snapshot_write(uint8_t *out);
-int sio_snapshot_read(const uint8_t *in, uint32_t len);
+    /* Nor when the loaded state's clock reaches the time of that write. */
+    {
+        static uint8_t state[1 << 16];
+        assert(sio_snapshot_bytes() <= sizeof state);
+        sio_snapshot_write(state);
+        guest_clock += 60 * second;
+        run_card_write(0, 64, data, rx);
+        guest_clock -= 60 * second;
+        EXPECT_EQ("running.state_read", 1, sio_snapshot_read(state, sio_snapshot_bytes()));
+        guest_clock += 60 * second;
+        EXPECT_EQ("running.same_time_again", 0, sio_card_write_running());
+    }
+}
 
 /* The FLAG byte a title sees at its next access to the card. */
 static int card_flag(int slot) {

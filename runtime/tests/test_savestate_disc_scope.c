@@ -562,11 +562,13 @@ static void card_write_finishes_first(CPUState* cpu) {
     CHECK(!load(cpu, 9) && savestate_pending() && !s_loaded_path[0]);
     savestate_status_json(json, sizeof(json));
     CHECK(strstr(json, "\"wait\":\"card_write\"") != NULL);
+    CHECK(strstr(json, "\"pending\":1") != NULL && !g_psx_savestate_pending);  /* the game keeps its speed */
     CHECK(savestate_request_save(1));
     savestate_poll(cpu, cpu->pc);
     savestate_poll(cpu, cpu->pc);
     CHECK(s_saves == 0 && s_save_pending == 1 && s_load_pending == 9);
     CHECK(s_waiting_notes == 2);               /* once for each request */
+    CHECK(!g_psx_savestate_pending);
     s_card_writing = 0;
     savestate_poll(cpu, cpu->pc);
     CHECK(s_saves == 1 && s_loaded_path[0] && cpu->pc == RESUME_PC && !savestate_pending());

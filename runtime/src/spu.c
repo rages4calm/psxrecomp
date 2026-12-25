@@ -634,11 +634,16 @@ void spu_cd_snapshot_write(uint8_t *p) {
         pos = (pos + 1u) % SPU_CD_RING_FRAMES;
     }
 }
-int spu_cd_snapshot_read(const uint8_t *p, uint32_t len) {
+int spu_cd_snapshot_validate(const uint8_t *p, uint32_t len) {
     uint32_t n;
     if (!p || len < 4u) return 0;
     n = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-    if (n > SPU_CD_RING_FRAMES || len != 4u + n * 4u) return 0;
+    return n <= SPU_CD_RING_FRAMES && len == 4u + n * 4u;
+}
+int spu_cd_snapshot_read(const uint8_t *p, uint32_t len) {
+    uint32_t n;
+    if (!spu_cd_snapshot_validate(p, len)) return 0;
+    n = (len - 4u) / 4u;
     p += 4;
     for (uint32_t i = 0; i < n; i++, p += 4) {
         cd_ring[i * 2u] = (int16_t)(uint16_t)(p[0] | (p[1] << 8));

@@ -3859,6 +3859,7 @@ int sio_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!sio_snapshot_validate(p, len))
         return 0;
+    card_write_seen = 0;   /* at a time that may come again */
     host_pad_connected = pad_connected;
     memcpy(host_pad_kind, pad_device_kind, sizeof(host_pad_kind));
     memcpy(host_pad_type, pad_analog, sizeof(host_pad_type));

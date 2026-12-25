@@ -19,8 +19,8 @@ boot_state.c:boot_state_build_words 25269a5f4209b1fd
 boot_state.c:boot_state_parse_header 132d1602cab22ff0
 boot_state.c:boot_state_ram_cookie abf6d366024d2a31
 boot_state.c:boot_state_layout_cookie f82877a89b8386dc
-boot_state.c:apply_section ee9385afc04bc257
-boot_state.c:validate_section 996bca4f9308d539
+boot_state.c:apply_section 91ac269fe3a7249e
+boot_state.c:validate_section c28379d63c34293c
 boot_state.c:resume_cpu_exec_parse 1ad0b092f0e10e9b
 boot_state.c:resume_sched_parse ac3373c5a943f7c4
 boot_state.c:resume_irq_timing_parse d3c545600cefd99e
@@ -91,7 +91,8 @@ spu.c:spu_snapshot_write 1a60b2f182c82d5e
 spu.c:spu_snapshot_read 4346975722301ff7
 spu.c:spu_cd_snapshot_bytes 2f610cdc0bb58f13
 spu.c:spu_cd_snapshot_write e4dec1d6c779bb25
-spu.c:spu_cd_snapshot_read e0c915d93c50fb15
+spu.c:spu_cd_snapshot_validate 27faa8b26b16c604
+spu.c:spu_cd_snapshot_read 52dea1a3e2954a02
 spu.c:spu_kept_snapshot_bytes c2af393862bba5dd
 spu.c:spu_kept_snapshot_write bd16dc501a415a85
 spu.c:spu_kept_snapshot_parse eee7449d0ddbb0a7
@@ -153,7 +154,8 @@ dma.c:dma_w_delay 8313aa88f6f3f5d2
 dma.c:dma_r_delay 84216a2a30e2bb8d
 dma.c:dma_snapshot_bytes 13a13b52589a374f
 dma.c:dma_snapshot_write 735287e20fade36b
-dma.c:dma_snapshot_read fe9fe02421a66d60
+dma.c:dma_snapshot_validate 35ba318f447147d2
+dma.c:dma_snapshot_read 5ee90ac39de74775
 dma.c:DMA_ASYNC_WIRE 0e5fee898acba3e1
 dma.c:DMA_DELAY_WIRE 6bf90a642b16886a
 dma.c:DMA_GPU_LL_WIRE 68cf5803c457a36c
@@ -175,7 +177,7 @@ sio.c:sio_snapshot_section_ends 038fa0f2a23aceb9
 sio.c:sio_snapshot_bytes 1b0ed8cc821ec950
 sio.c:sio_snapshot_write d3ae27a2b413a2b2
 sio.c:sio_snapshot_validate 4709a4edf0ab95b7
-sio.c:sio_snapshot_read 829d0c3c627ce10d
+sio.c:sio_snapshot_read 4f807c6421a79465
 sio.c:SIO_SNAP_MULTITAP_BYTES d3eba5c8e10f22a5
 sio.c:MtapNextMode 3bf728ecbeb24d93
 sio.c:PadState a485f7050b0bcfe9

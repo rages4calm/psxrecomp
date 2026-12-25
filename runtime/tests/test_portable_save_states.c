@@ -129,6 +129,11 @@ static void data_version_of_the_state(CPUState *cpu)
     assert(!boot_state_load_buffer(image, image_len, TEST_BIOS + 1u, TEST_ENTRY, cpu));
     assert(psx_mod_memory_data_version() == 4);
     memcpy(work, image, image_len);
+    assert(test_find_section(work, image_len, BS_SEC_SPU, &offset, &framed));
+    u32(work + offset + 8, 3u);              /* a damaged one */
+    assert(!boot_state_load_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, cpu));
+    assert(psx_mod_memory_data_version() == 4);
+    memcpy(work, image, image_len);
     assert(test_find_section(work, image_len, BS_SEC_DATA_VERSION, &offset, &framed));
     u32(work + offset, 0x7f000001u);
     assert(boot_state_load_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, cpu));

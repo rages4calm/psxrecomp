@@ -89,6 +89,8 @@ extern int      spu_snapshot_read(const uint8_t* p, uint32_t len);
 extern int      spu_snapshot_validate(const uint8_t* p, uint32_t len);
 extern uint8_t* spu_get_ram_ptr(void);
 extern uint32_t spu_get_ram_bytes(void);
+extern int      spu_cd_snapshot_validate(const uint8_t* p, uint32_t len);
+extern int      spu_cd_snapshot_read(const uint8_t* p, uint32_t len);
 extern uint32_t spu_kept_snapshot_bytes(void);
 extern void     spu_kept_snapshot_write(uint8_t* p);
 extern int      spu_kept_snapshot_validate(const uint8_t* p, uint32_t len);
@@ -99,6 +101,7 @@ extern void     cdrom_snapshot_write(uint8_t* p);
 extern int      cdrom_snapshot_read(const uint8_t* p, uint32_t len);
 extern uint32_t dma_snapshot_bytes(void);
 extern void     dma_snapshot_write(uint8_t* p);
+extern int      dma_snapshot_validate(const uint8_t* p, uint32_t len);
 extern int      dma_snapshot_read(const uint8_t* p, uint32_t len);
 extern uint32_t sio_snapshot_bytes(void);
 extern void     sio_snapshot_write(uint8_t* p);
@@ -1245,21 +1248,15 @@ static int apply_section(uint32_t tag, const uint8_t* p, uint32_t len,
         return mdec_snapshot_read(p, len);
     case BS_SEC_DIRTY: {
         uint32_t wc;
-        uint32_t* words;
+        /* One bit for each 4 KiB page. No allocation: this pass must not fail. */
+        uint32_t words[PSX_MAIN_RAM_BACKING_BYTES / 4096u / 32u];
         PstR r;
-        if (len % 4u) return 0;
         wc = len / 4u;
-        words = (uint32_t*)malloc(len ? len : 1);
-        if (!words) return 0;
+        if (len % 4u || wc > sizeof words / sizeof words[0]) return 0;
         pst_r_init(&r, p, len);
-        for (uint32_t i = 0; i < wc; i++) {
-            if (!pst_r_u32(&r, &words[i])) {
-                free(words);
-                return 0;
-            }
-        }
+        for (uint32_t i = 0; i < wc; i++)
+            if (!pst_r_u32(&r, &words[i])) return 0;
         dirty_ram_set_bitmap_words(words, wc);
-        free(words);
         return 1;
     }
     case BS_SEC_MODMEM:
@@ -1268,7 +1265,6 @@ static int apply_section(uint32_t tag, const uint8_t* p, uint32_t len,
         fntrace_restore_game_started(p[0]);
         return 1;
     case BS_SEC_SPUCD: {
-        extern int spu_cd_snapshot_read(const uint8_t *p, uint32_t len);
         return spu_cd_snapshot_read(p, len);
     }
     case BS_SEC_SPUKEPT:
@@ -1387,7 +1383,7 @@ static int validate_section(uint32_t tag, const uint8_t* p, uint32_t len) {
     case BS_SEC_SPU:    return spu_snapshot_validate(p, len);
     case BS_SEC_SPURAM: return len == spu_get_ram_bytes();
     case BS_SEC_CDROM:  return cdrom_snapshot_validate(p, len);
-    case BS_SEC_DMA:    return len == dma_snapshot_bytes();
+    case BS_SEC_DMA:    return dma_snapshot_validate(p, len);
     case BS_SEC_SIO:    return sio_snapshot_validate(p, len);
     case BS_SEC_MDEC:   return mdec_snapshot_validate(p, len);
     /* A longer dirty bitmap than the live RAM has pages is a state from a
@@ -1401,7 +1397,7 @@ static int validate_section(uint32_t tag, const uint8_t* p, uint32_t len) {
     case BS_SEC_ICACHE: return len == 1024u * 4u;
     case BS_SEC_GCS:    return len == PSX_GCS_SNAPSHOT_BYTES;
     case BS_SEC_CPUTIM: return len == BS_CPUTIM_BYTES;
-    case BS_SEC_SPUCD:  return len >= 4u && (len - 4u) % 4u == 0u;
+    case BS_SEC_SPUCD:  return spu_cd_snapshot_validate(p, len);
     case BS_SEC_SPUKEPT: return spu_kept_snapshot_validate(p, len);
     case BS_SEC_CARDS:  return len == BS_CARDS_BYTES;
     case BS_SEC_DATA_VERSION: return len == BS_DATA_VERSION_BYTES;
@@ -1910,9 +1906,11 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
      * are exactly the preconditions apply_section can fail on, so this pass
      * does not fail on well-framed input; the check below stays as the
      * backstop. test_boot_state_load_atomic pins both passes. */
-    if (ok) s_load_unfinished = 1;
-    s_loaded_cards_known = 0;
-    s_memory_data_version = 0;
+    if (ok) {
+        s_load_unfinished = 1;
+        s_loaded_cards_known = 0;
+        s_memory_data_version = 0;
+    }
     for (uint32_t i = 0; ok && i < n_sections; i++) {
         const double t_sec = boot_state_mono_ms();
         if (sections[i].tag == BS_SEC_MOD_HOST) continue;

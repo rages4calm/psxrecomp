@@ -1114,10 +1114,12 @@ int savestate_take_anchor(uint8_t** data, size_t* size, uint8_t* cards, uint32_t
     return result;
 }
 
+static int status_pending(void) { return g_psx_savestate_pending || savestate_pending(); }
+
 void savestate_get_status(PSXSavestateStatus* out) {
     if (!out) return;
     out->generation = s_status_generation;
-    out->pending = g_psx_savestate_pending;
+    out->pending = status_pending();
     out->last_ok = s_status_last_ok;
     out->last_load = s_status_last_load;
     out->last_slot = s_status_last_slot;
@@ -1129,9 +1131,9 @@ void savestate_status_json(char* buf, size_t cap) {
              "\"generation\":%u,\"pending\":%d,\"last_ok\":%d,"
              "\"last_op\":\"%s\",\"last_slot\":%d,"
              "\"polls\":%u,\"wait\":\"%s\"",
-             (unsigned)s_status_generation, g_psx_savestate_pending,
+             (unsigned)s_status_generation, status_pending(),
              s_status_last_ok, s_status_last_load ? "load" : "save",
-             s_status_last_slot, s_status_polls, g_psx_savestate_pending ? s_status_wait : "");
+             s_status_last_slot, s_status_polls, status_pending() ? s_status_wait : "");
 }
 
 int savestate_take_load_completed(void) {
@@ -1231,15 +1233,21 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
 
     if (s_checkpoint_fn && cpu) savestate_poll_checkpoint(cpu, resume_pc);
 
-    if (player_request_pending() && sio_card_write_running()) {
-        s_status_wait = "card_write";
-        if (!s_card_wait_told) {
-            s_card_wait_told = 1;
-            psx_frontend_on_savestate_waiting(s_save_pending < 0,
-                s_save_pending < 0 ? s_load_pending : s_save_pending,
-                "Waiting for the game to finish saving");
+    if (player_request_pending()) {
+        const int writing = sio_card_write_running();
+        /* The wait takes seconds: the regular polls end it, not every block
+         * edge, which made the game run three times slower. */
+        g_psx_savestate_pending = !writing || s_checkpoint_fn;
+        if (writing) {
+            s_status_wait = "card_write";
+            if (!s_card_wait_told) {
+                s_card_wait_told = 1;
+                psx_frontend_on_savestate_waiting(s_save_pending < 0,
+                    s_save_pending < 0 ? s_load_pending : s_save_pending,
+                    "Waiting for the game to finish saving");
+            }
+            return;
         }
-        return;
     }
 
     if (s_save_pending >= 0) {
