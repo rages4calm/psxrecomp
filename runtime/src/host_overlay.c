@@ -37,6 +37,23 @@ const char *psx_host_pause_reason(void) {
 
 void psx_host_pause_set_refuse_probe(PsxHostPauseRefuseFn fn) { s_pause_refuse = fn; }
 
+static atomic_int s_pause_request = 0;
+static atomic_int s_pause_request_held = 0;
+
+void psx_host_pause_request(int on) { atomic_store(&s_pause_request, on ? 1 : 0); }
+int  psx_host_pause_request_held(void) { return atomic_load(&s_pause_request_held); }
+
+void psx_host_pause_request_service(void) {
+    const int held = atomic_load(&s_pause_request_held);
+    const int want = atomic_load(&s_pause_request) && !(s_pause_refuse && s_pause_refuse());
+    if (want && !held) {
+        atomic_store(&s_pause_request_held, psx_host_pause_push("title"));
+    } else if (!want && held) {
+        psx_host_pause_pop();
+        atomic_store(&s_pause_request_held, 0);
+    }
+}
+
 /* ---- P2: overlay draw callback -------------------------------------------- */
 /* Registered on the main thread, read on the render / present thread. The
  * function and its context are published together as one immutable record

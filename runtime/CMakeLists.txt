@@ -1527,6 +1527,29 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
     target_link_libraries(host_osd_renderer_gone_test PRIVATE ${PSX_SDL_LIBRARIES})
     add_test(NAME host_osd_renderer_gone_test COMMAND host_osd_renderer_gone_test)
+    # An in-game menu and a title's own pause over the software picture, with
+    # main.cpp's own functions.
+    if(Python3_Interpreter_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        set(_menu_host_cpp "${CMAKE_CURRENT_BINARY_DIR}/test_menu_provider_host_expanded.cpp")
+        add_custom_command(OUTPUT "${_menu_host_cpp}"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/expand_main_cuts.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_menu_provider_host.cpp" "${_menu_host_cpp}"
+            DEPENDS src/main.cpp tests/test_menu_provider_host.cpp tests/expand_main_cuts.py
+            VERBATIM)
+        add_executable(menu_provider_host_test
+            "${_menu_host_cpp}" src/host_overlay.c src/host_osd.c)
+        target_include_directories(menu_provider_host_test PRIVATE
+            include src ${PSX_SDL_INCLUDE_DIRS})
+        target_compile_definitions(menu_provider_host_test PRIVATE
+            SDL_MAIN_HANDLED PSX_HOST_OSD=1
+            $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+        target_link_libraries(menu_provider_host_test PRIVATE ${PSX_SDL_LIBRARIES})
+        if(WIN32)
+            target_link_libraries(menu_provider_host_test PRIVATE shell32)
+        endif()
+        add_test(NAME menu_provider_host_test COMMAND menu_provider_host_test)
+    endif()
 
     add_executable(keyboard_pad_chord_test
         tests/test_keyboard_pad_chord.c

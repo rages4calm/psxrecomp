@@ -10553,8 +10553,8 @@ static void rewind_host_pause_loop(void) {
 /* Host pause (host_overlay.h, P1). Same freeze as the save-state menu: the
  * guest is held at the vblank present, the last frame keeps presenting and
  * audio is paused, until every psx_host_pause_push() has been popped. Nothing
- * pushes unless an overlay provider is registered, so titles without one never
- * enter this loop. */
+ * pushes unless an overlay provider is registered or the title asks for a pause
+ * (psx_host_pause_request), so other titles never enter this loop. */
 static void host_pause_service(void);  /* in-game overlay glue (P6), below */
 static bool host_pause_event(const SDL_Event& ev);  /* P3: input sink */
 static bool host_pause_event(const SDL_Event& ev) {
@@ -20608,6 +20608,7 @@ static void recomp_overlay_detach(void) {
 }
 
 static void host_pause_service(void) {
+    psx_host_pause_request_service();
     if (!g_ovl_on) return;
     mh_refresh_snapshot();
     ovl_session_service();

@@ -25,6 +25,16 @@ void psx_host_pause_pop(void);
 int  psx_host_pause_depth(void);
 const char *psx_host_pause_reason(void);
 void psx_host_pause_set_refuse_probe(PsxHostPauseRefuseFn fn);
+/* A pause a title asks for by itself, with every renderer and whether or not
+ * an in-game menu is attached (say, while a panel of on-screen buttons is
+ * open). Any thread; the runtime takes or drops the pause on the main thread
+ * at the next frame. It is refused in netplay, and a match that starts drops
+ * it; the request stays, so it counts again afterwards. held is 1 while the
+ * game really stands still for this request. */
+#define PSX_HOST_HAS_PAUSE_REQUEST 1
+void psx_host_pause_request(int on);
+int  psx_host_pause_request_held(void);
+void psx_host_pause_request_service(void);  /* runtime side, main thread */
 
 /* ---- P2: overlay draw callback ---------------------------------------------
  * Called once per presented frame by the OpenGL backend after the game image

@@ -34,6 +34,30 @@ static void test_pause(void) {
     for (int i = 0; i < 8; i++) CHECK(psx_host_pause_push("n"));
     CHECK(!psx_host_pause_push("overflow"));
     for (int i = 0; i < 8; i++) psx_host_pause_pop();
+    /* A title's own request: taken and dropped by the service, once each,
+     * beside another pause, and never while netplay refuses. */
+    psx_host_pause_request(1);
+    CHECK(!psx_host_pause_request_held() && psx_host_pause_depth() == 0);
+    psx_host_pause_request_service();
+    psx_host_pause_request_service();
+    CHECK(psx_host_pause_request_held() && psx_host_pause_depth() == 1);
+    CHECK(psx_host_pause_push("overlay") && psx_host_pause_depth() == 2);
+    psx_host_pause_request(0);
+    psx_host_pause_request_service();
+    psx_host_pause_request_service();
+    CHECK(!psx_host_pause_request_held() && psx_host_pause_depth() == 1);
+    psx_host_pause_pop();
+    psx_host_pause_request(1);
+    psx_host_pause_request_service();
+    refuse_on = 1;   /* a match starts */
+    psx_host_pause_request_service();
+    CHECK(!psx_host_pause_request_held() && psx_host_pause_depth() == 0);
+    refuse_on = 0;
+    psx_host_pause_request_service();
+    CHECK(psx_host_pause_request_held());
+    psx_host_pause_request(0);
+    psx_host_pause_request_service();
+    CHECK(psx_host_pause_depth() == 0);
 }
 
 static int draws = 0, last_w = 0, last_h = 0;
