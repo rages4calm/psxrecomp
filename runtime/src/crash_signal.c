@@ -1,4 +1,7 @@
 /* crash_signal.c: a crash anywhere but on Windows (crash_signal.h). */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1   /* REG_RIP */
+#endif
 #include "crash_signal.h"
 
 #if !defined(_WIN32)
@@ -33,7 +36,7 @@ static void crash_handler(int sig, siginfo_t *info, void *context) {
 #if defined(__aarch64__)
     place.pc = (uintptr_t)((const ucontext_t *)context)->uc_mcontext.pc;
     place.lr = (uintptr_t)((const ucontext_t *)context)->uc_mcontext.regs[30];
-#elif defined(__x86_64__) && defined(REG_RIP)
+#elif defined(__x86_64__)
     place.pc = (uintptr_t)((const ucontext_t *)context)->uc_mcontext.gregs[REG_RIP];
 #endif
 #endif
