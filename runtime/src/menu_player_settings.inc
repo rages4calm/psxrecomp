@@ -47,6 +47,7 @@ void menu_setting_apply(const std::string& id, const std::string& value) {
     } else if (id == "video.fullscreen") {
         g_fullscreen_run = 0;   /* the player chose */
         if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, number) == 0) {
+            g_fullscreen = number;
             apply_present_cadence();
             log_present_cadence();
         }
