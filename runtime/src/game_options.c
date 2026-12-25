@@ -169,6 +169,13 @@ void game_options_save_now(void) {
     (void)psx_player_file_store(g_path, text, (size_t)n);
 }
 
+void game_options_session_end(void) {
+    if (g_count <= 0) return;
+    game_options_save_now();
+    memset(g_live, 0, sizeof g_live);
+    load_state_file();
+}
+
 /* JSON state dump for the debug server. Path uses forward slashes to stay valid
  * JSON. */
 int game_options_debug_json(char *out, int cap) {

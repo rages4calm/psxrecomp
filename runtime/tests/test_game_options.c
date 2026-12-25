@@ -81,6 +81,17 @@ int main(void) {
     game_options_save_now();
     expect_next_start(1, 0, "the options of a loaded save state");
 
+    /* A second session in the same program, left early; then an ordinary one. */
+    chosen();
+    ram[0] = 1;
+    game_options_session_end();
+    memset(ram, 0, sizeof ram);
+    game_options_save_now();
+    init_store(0);
+    init_store(1);
+    game_options_session_end();
+    expect_next_start(1, 1, "a second session in the same program");
+
     remove(path);
     start();
     game_options_save_now();

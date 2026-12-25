@@ -187,6 +187,7 @@ void psx_cycles_resync_after_restore(struct CPUState* cpu) { (void)cpu; }
 void psx_scheduler_resume_at(uint32_t pc) { (void)pc; }
 uint32_t psx_rewind_discard_history(void) { s_rewind_discards++; return 0; }
 void psx_savestate_menu_note_slots_changed(void) { s_menu_notes++; }
+void game_options_state_loaded(void) {}
 void psx_frontend_on_savestate_loaded(void) { s_loaded_notes++; }
 void psx_frontend_on_savestate_notify(int load, int slot, int ok) {
     (void)slot;

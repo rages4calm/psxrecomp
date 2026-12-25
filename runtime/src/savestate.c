@@ -7,6 +7,7 @@
  * restores the full machine then unwinds to the scheduler and re-dispatches. */
 
 #include "savestate.h"
+#include "game_options.h"
 #include <recomp_persistence/atomic_file.h>
 #include "memcard.h"
 #include "mod_netplay.h"
@@ -1551,6 +1552,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
             /* Restage FBO/present latch so the restored frame is visible
              * immediately (avoids disabled-display blank latch + stale smooth). */
             psx_frontend_on_savestate_loaded();
+            game_options_state_loaded();
             if (path[0]) savestate_read_hd_residency(slot);
             if (path[0] && load_any_build()) {
                 uint64_t cards[2];

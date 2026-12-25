@@ -48,6 +48,8 @@ void game_options_save_now(void);
 
 /* A save state was loaded: memory holds the options of that state now. */
 void game_options_state_loaded(void);
+/* The session ended and its memory goes: save, and start again from the file. */
+void game_options_session_end(void);
 
 /* Diagnostics: write a JSON object describing the module state (configured
  * fields, whether the state file loaded, per-field loaded/current/released).
