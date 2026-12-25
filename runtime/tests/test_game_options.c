@@ -16,6 +16,8 @@
 
 static uint8_t ram[16];
 uint8_t psx_host_read_byte(uint32_t a) { return ram[a & 15]; }
+static uint64_t cycles;
+uint64_t psx_get_cycle_count(void) { return cycles; }
 
 static const uint32_t addr[2] = { 0x80100000u, 0x80100002u };
 static const uint8_t size[2] = { 1, 1 };
@@ -80,6 +82,16 @@ int main(void) {
     game_options_state_loaded();
     game_options_save_now();
     expect_next_start(1, 0, "the options of a loaded save state");
+
+    chosen();
+    cycles = 1000;
+    start();
+    init_store(0);
+    init_store(1);
+    cycles = 500;
+    ram[0] = ram[2] = 0;
+    game_options_save_now();
+    expect_next_start(2, 1, "left after a rewind to before the options were set");
 
     /* A second session in the same program, left early; then an ordinary one. */
     chosen();

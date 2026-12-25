@@ -28,6 +28,7 @@
 #include <string.h>
 
 extern uint8_t psx_host_read_byte(uint32_t addr);   /* memory.c */
+extern uint64_t psx_get_cycle_count(void);
 
 #define GO_MAX_FIELDS 32
 
@@ -49,12 +50,15 @@ static char     g_path[1024];
 static int      g_have_file = 0;             /* a saved state file was loaded     */
 static int      g_unread = 0;                /* it is there but could not be opened */
 static uint8_t  g_live[GO_MAX_FIELDS];       /* memory holds this option          */
+static uint64_t g_since[GO_MAX_FIELDS];      /* from this guest time on; a rewind may go before it */
 static uint32_t g_loaded[GO_MAX_FIELDS];     /* values from the state file        */
 static uint8_t  g_loaded_valid[GO_MAX_FIELDS]; /* in-range AND matched a field    */
 static int      g_dbg_fopen = 0;             /* load_state_file: fopen succeeded  */
 static int      g_dbg_matched = 0;           /* load_state_file: in-range matches */
 static int      g_dbg_rejected = 0;          /* values dropped (out of range)     */
 static int      g_dbg_ver_bad = 0;           /* file rejected: version too new    */
+
+static int live(int i) { return g_live[i] && psx_get_cycle_count() >= g_since[i]; }
 
 static uint32_t read_field(int i) {
     uint32_t v = 0;
@@ -143,12 +147,16 @@ int psx_game_option_store(uint32_t addr, int val) {
     for (int i = 0; i < g_count; i++) {
         if ((g_addr[i] & 0x1FFFFFFFu) != a) continue;
         g_live[i] = 1;
+        g_since[i] = psx_get_cycle_count();
         return g_loaded_valid[i] ? (int)g_loaded[i] : val; /* none or dropped -> default */
     }
     return val;
 }
 
-void game_options_state_loaded(void) { memset(g_live, 1, sizeof g_live); }
+void game_options_state_loaded(void) {
+    memset(g_live, 1, sizeof g_live);
+    memset(g_since, 0, sizeof g_since);
+}
 
 /* Save on exit (atexit). Reads the current globals — which reflect the player's
  * last OPTION-screen choices — and writes the state file. A field whose init
@@ -156,16 +164,16 @@ void game_options_state_loaded(void) { memset(g_live, 1, sizeof g_live); }
 void game_options_save_now(void) {
     if (g_count <= 0 || g_unread) return;
     int any = 0;
-    for (int i = 0; i < g_count; i++) any |= g_live[i];
+    for (int i = 0; i < g_count; i++) any |= live(i);
     if (!any) return;
     char text[128 + GO_MAX_FIELDS * (sizeof g_name[0] + 16)];
     int n = snprintf(text, sizeof text,
                      "# Persistent game options (issue #5). Written by the runtime on exit.\n"
                      "format_version=%d\n", GO_FORMAT_VERSION);
     for (int i = 0; i < g_count; i++)
-        if (g_live[i] || g_loaded_valid[i])
+        if (live(i) || g_loaded_valid[i])
             n += snprintf(text + n, sizeof text - (size_t)n, "%s=%u\n", g_name[i],
-                          (unsigned)(g_live[i] ? read_field(i) : g_loaded[i]));
+                          (unsigned)(live(i) ? read_field(i) : g_loaded[i]));
     (void)psx_player_file_store(g_path, text, (size_t)n);
 }
 
