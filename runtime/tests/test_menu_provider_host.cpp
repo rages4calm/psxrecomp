@@ -122,6 +122,18 @@ static int gl_renderer_restart_context() {
 static void gl_renderer_present_blank() {}
 static void vk_renderer_present_blank() {}
 
+/* What main.cpp prints on stdout. */
+static FILE *printed = std::tmpfile();
+#undef stdout
+#define stdout printed
+static bool said(const char *line) {
+    char text[4096];
+    std::rewind(printed);
+    text[std::fread(text, 1, sizeof text - 1, printed)] = 0;
+    std::fseek(printed, 0, SEEK_END);
+    return std::strstr(text, line) != nullptr;
+}
+
 /* Every picture comes past here, complete, right before SDL shows it. */
 static std::function<void()> on_present;
 static int gl_renderer_present_hold_last() {
@@ -308,6 +320,7 @@ static void software_menu() {
     CHECK(provider.picture == nullptr);
     setup();                                   /* it can only draw with OpenGL */
     CHECK(!menu.attached && !g_ovl_on && fallback_menu);
+    CHECK(said("no in-game menu (test): it needs OpenGL"));
     provider.picture = menu_picture;
     SDL_Renderer *started = sdl_renderer;
     sdl_renderer = nullptr;
@@ -355,6 +368,10 @@ static void software_menu() {
 static void replaced_gl_context() {
     menu = {};
     g_gl_active = true;
+    menu.declines = true;
+    setup();
+    CHECK(!g_ovl_on && said("no in-game menu (test): it declined to start"));
+    menu.declines = false;
     setup();
     CHECK(menu.attached == 1 && menu.gl_context == &contexts[0] && psx_host_overlay_has_draw());
     int held = 0;
@@ -415,6 +432,7 @@ static void shutdown_runtime() {
 int main() {
     g_menu_host.set_paused = mh_set_paused;
     g_menu_host.request_exit = mh_request_exit;
+    CHECK(printed);
     open_window();
     psx_host_pause_set_refuse_probe(host_pause_refuse_netplay);
     title_pause();

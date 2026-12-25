@@ -20529,9 +20529,18 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
     }
 #endif
     if (!p || g_ovl_on || g_headless || (e && *e == '0')) return;
+    const char* name = p->name ? p->name : "provider";
+    /* The UI library's own provider stays out where it has nothing to add. */
+    const bool say_why = !g_menu_host.default_selection;
     /* Without OpenGL a menu that paints into memory lies over the software
      * picture, once that has started. */
-    if (!g_gl_active && (!sdl_renderer || !p->picture)) return;
+    if (!g_gl_active) {
+        if (!sdl_renderer) return;
+        if (!p->picture) {
+            if (say_why) std::fprintf(stdout, "psxrecomp: no in-game menu (%s): it needs OpenGL\n", name);
+            return;
+        }
+    }
     const std::filesystem::path dir = player_dir_from_argv(argv0);
     g_ovl_name = title;
     g_ovl_disc_path = disc;
@@ -20545,13 +20554,16 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
     g_menu_host.assets_dir = g_ovl_assets.c_str();
     mh_refresh_snapshot();
     if (!p->attach || !p->attach(p->ctx, sdl_window, g_gl_active ? SDL_GL_GetCurrentContext() : nullptr,
-                                 &g_menu_host)) return;
+                                 &g_menu_host)) {
+        if (say_why) std::fprintf(stdout, "psxrecomp: no in-game menu (%s): it declined to start\n", name);
+        return;
+    }
     g_ovl = p;
     psx_host_set_input_sink(ovl_sink, nullptr);
     if (g_gl_active) psx_host_overlay_set_draw_cb(ovl_draw, nullptr);
     g_ovl_on = true;
     psx_runtime_menu_set_fallback_enabled(0);
-    std::fprintf(stdout, "psxrecomp: in-game menu ready (%s)\n", p->name ? p->name : "provider");
+    std::fprintf(stdout, "psxrecomp: in-game menu ready (%s)\n", name);
 }
 
 #ifndef PSX_SDL_NO_RENDER
