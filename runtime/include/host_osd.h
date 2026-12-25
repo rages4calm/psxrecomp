@@ -50,6 +50,10 @@ void host_osd_present_done(void);
 /* Software / SDL_Renderer path: draw overlays over the current backbuffer. */
 struct SDL_Renderer;
 void host_osd_draw_sdl(struct SDL_Renderer *renderer);
+/* Call right before that renderer is destroyed: the textures kept for the next
+ * draw go with it. A new renderer can get the old one's address, and a new
+ * texture the address of a kept one. */
+void host_osd_sdl_renderer_gone(void);
 
 #ifdef __cplusplus
 }

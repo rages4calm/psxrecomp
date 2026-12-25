@@ -5080,6 +5080,7 @@ static void teardown_game_session_keep_lobby(void) {
     }
     if (sdl_texture) { SDL_DestroyTexture(sdl_texture); sdl_texture = nullptr; }
     sdl_texture_width = sdl_texture_height = 0;
+    host_osd_sdl_renderer_gone();
     if (sdl_renderer) { SDL_DestroyRenderer(sdl_renderer); sdl_renderer = nullptr; }
     if (sdl_window) { SDL_DestroyWindow(sdl_window); sdl_window = nullptr; }
     if (s_headless_gl_window) { SDL_DestroyWindow(s_headless_gl_window); s_headless_gl_window = nullptr; }
@@ -13001,6 +13002,7 @@ extern "C" int psx_frontend_rebuild_graphics(void) {
     if (!sdl_renderer) return 0;
     if (sdl_texture) { SDL_DestroyTexture(sdl_texture); sdl_texture = nullptr; }
     sdl_texture_width = sdl_texture_height = 0;
+    host_osd_sdl_renderer_gone();
     SDL_DestroyRenderer(sdl_renderer);
     sdl_renderer = nullptr;
     if (ensure_sw_sdl_present() != 0) return 0;

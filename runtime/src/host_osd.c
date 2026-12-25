@@ -180,7 +180,6 @@ static int          s_sdl_rw_th;
 static SDL_Texture *s_sdl_ssm_tex;
 static int          s_sdl_ssm_tw;
 static int          s_sdl_ssm_th;
-static SDL_Renderer *s_sdl_ren;
 #endif
 
 static int clamp_pct(int p) {
@@ -337,7 +336,7 @@ static void rasterize_volume(void) {
 static void sdl_blit_argb(SDL_Renderer *renderer, SDL_Texture **tex,
                           int *tw, int *th, const uint32_t *px, int w, int h,
                           int dst_x, int dst_y, int dst_w, int dst_h) {
-    if (!*tex || *tw != w || *th != h || renderer != s_sdl_ren) {
+    if (!*tex || *tw != w || *th != h) {
         if (*tex) SDL_DestroyTexture(*tex);
         *tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
                                  SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -568,7 +567,6 @@ void host_osd_present_done(void) {
 void host_osd_draw_sdl(struct SDL_Renderer *renderer) {
 #ifndef PSX_SDL_NO_RENDER
     if (!renderer) return;
-    s_sdl_ren = renderer;
 #if HOST_OSD_VISUAL
     {
         const uint32_t *px;
@@ -628,4 +626,14 @@ void host_osd_draw_sdl(struct SDL_Renderer *renderer) {
 #else
     (void)renderer;
 #endif /* PSX_SDL_NO_RENDER */
+}
+
+void host_osd_sdl_renderer_gone(void) {
+#ifndef PSX_SDL_NO_RENDER
+    SDL_Texture **const kept[] = { &s_sdl_tex, &s_sdl_vol_tex, &s_sdl_rw_tex, &s_sdl_ssm_tex };
+    for (size_t i = 0; i < sizeof kept / sizeof *kept; i++) {
+        if (*kept[i]) SDL_DestroyTexture(*kept[i]);
+        *kept[i] = NULL;
+    }
+#endif
 }

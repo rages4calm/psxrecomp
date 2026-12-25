@@ -1517,6 +1517,16 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
     target_link_libraries(host_osd_no_launcher_test PRIVATE ${PSX_SDL_LIBRARIES})
     add_test(NAME host_osd_no_launcher_test COMMAND host_osd_no_launcher_test)
+    # The software picture's renderer is made again: the messages come along.
+    add_executable(host_osd_renderer_gone_test
+        tests/test_host_osd_renderer_gone.c src/host_osd.c)
+    target_include_directories(host_osd_renderer_gone_test PRIVATE
+        include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(host_osd_renderer_gone_test PRIVATE
+        SDL_MAIN_HANDLED PSX_HOST_OSD=1
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(host_osd_renderer_gone_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME host_osd_renderer_gone_test COMMAND host_osd_renderer_gone_test)
 
     add_executable(keyboard_pad_chord_test
         tests/test_keyboard_pad_chord.c
