@@ -180,6 +180,9 @@ static int          s_sdl_rw_th;
 static SDL_Texture *s_sdl_ssm_tex;
 static int          s_sdl_ssm_tw;
 static int          s_sdl_ssm_th;
+static SDL_Texture *s_sdl_menu_tex;
+static int          s_sdl_menu_tw;
+static int          s_sdl_menu_th;
 #endif
 
 static int clamp_pct(int p) {
@@ -333,16 +336,19 @@ static void rasterize_volume(void) {
 }
 
 #ifndef PSX_SDL_NO_RENDER
-static void sdl_blit_argb(SDL_Renderer *renderer, SDL_Texture **tex,
-                          int *tw, int *th, const uint32_t *px, int w, int h,
-                          int dst_x, int dst_y, int dst_w, int dst_h) {
+/* menu: an in-game menu's picture, RGBA bytes shown in whole steps; the rest
+ * is ARGB8888. */
+static void sdl_blit(SDL_Renderer *renderer, int menu, SDL_Texture **tex,
+                     int *tw, int *th, const uint32_t *px, int w, int h,
+                     int dst_x, int dst_y, int dst_w, int dst_h) {
     if (!*tex || *tw != w || *th != h) {
         if (*tex) SDL_DestroyTexture(*tex);
-        *tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+        *tex = SDL_CreateTexture(renderer, menu ? SDL_PIXELFORMAT_RGBA32 : SDL_PIXELFORMAT_ARGB8888,
                                  SDL_TEXTUREACCESS_STREAMING, w, h);
         *tw = w;
         *th = h;
         if (*tex) SDL_SetTextureBlendMode(*tex, SDL_BLENDMODE_BLEND);
+        if (*tex && menu) SDL_SetTextureScaleMode(*tex, SDL_ScaleModeNearest);
     }
     if (!*tex) return;
     void *locked = NULL;
@@ -368,6 +374,13 @@ static void sdl_blit_argb(SDL_Renderer *renderer, SDL_Texture **tex,
 #else
     SDL_RenderCopy(renderer, *tex, NULL, &dst);
 #endif
+}
+
+static void sdl_blit_argb(SDL_Renderer *renderer, SDL_Texture **tex,
+                          int *tw, int *th, const uint32_t *px, int w, int h,
+                          int dst_x, int dst_y, int dst_w, int dst_h) {
+    sdl_blit(renderer, 0, tex, tw, th, px, w, h,
+             dst_x, dst_y, dst_w, dst_h);
 }
 
 /* Present uses SDL_RenderSetLogicalSize — position/size in logical pixels,
@@ -628,9 +641,21 @@ void host_osd_draw_sdl(struct SDL_Renderer *renderer) {
 #endif /* PSX_SDL_NO_RENDER */
 }
 
+void host_osd_draw_menu_sdl(struct SDL_Renderer *renderer, const uint32_t *rgba,
+                            int w, int h, int x, int y, int scale) {
+#ifndef PSX_SDL_NO_RENDER
+    if (!renderer || !rgba || w < 1 || h < 1 || scale < 1) return;
+    sdl_blit(renderer, 1, &s_sdl_menu_tex, &s_sdl_menu_tw,
+             &s_sdl_menu_th, rgba, w, h, x, y, w * scale, h * scale);
+#else
+    (void)renderer; (void)rgba; (void)w; (void)h; (void)x; (void)y; (void)scale;
+#endif
+}
+
 void host_osd_sdl_renderer_gone(void) {
 #ifndef PSX_SDL_NO_RENDER
-    SDL_Texture **const kept[] = { &s_sdl_tex, &s_sdl_vol_tex, &s_sdl_rw_tex, &s_sdl_ssm_tex };
+    SDL_Texture **const kept[] = { &s_sdl_tex, &s_sdl_vol_tex, &s_sdl_rw_tex, &s_sdl_ssm_tex,
+                                   &s_sdl_menu_tex };
     for (size_t i = 0; i < sizeof kept / sizeof *kept; i++) {
         if (*kept[i]) SDL_DestroyTexture(*kept[i]);
         *kept[i] = NULL;

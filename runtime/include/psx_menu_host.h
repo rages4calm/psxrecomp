@@ -11,9 +11,9 @@
  * registers it with psx_menu_set_provider() before the game window opens
  * (for example from a static initializer in the title's own code).
  *
- * Threads: attach/event/is_open/set_open run on the main thread; draw runs on
- * the thread that owns the GL context (host_overlay.h P2) with the window
- * framebuffer bound. PsxMenuHost calls may come from either; the runtime
+ * Threads: attach/event/is_open/set_open/picture run on the main thread; draw
+ * runs on the thread that owns the GL context (host_overlay.h P2) with the
+ * window framebuffer bound. PsxMenuHost calls may come from either; the runtime
  * applies them on the main thread at the next frame. */
 #ifndef PSX_MENU_HOST_H
 #define PSX_MENU_HOST_H
@@ -179,11 +179,26 @@ typedef struct PsxMenuHost {
     int  (*setting_reset)(const char *id);
 } PsxMenuHost;
 
+/* A menu painted into memory (PsxMenuProvider.picture). */
+typedef struct PsxMenuPicture {
+    const unsigned *pixels;         /* w*h, top row first; the bytes are R, G, B, A
+                                     * (GL_RGBA, GL_UNSIGNED_BYTE), alpha not
+                                     * multiplied in. Valid until the next call. */
+    int w, h;
+    int x, y;                       /* its top left corner, in pixels of the window */
+    int scale;                      /* window pixels per picture pixel, 1 or more */
+} PsxMenuPicture;
+/* PsxMenuProvider.picture is present (appended, ABI-compatible). */
+#define PSX_MENU_PROVIDER_HAS_PICTURE 1
+
 typedef struct PsxMenuProvider {
     int abi_version;                /* PSX_MENU_ABI_VERSION */
     const char *name;
     void *ctx;
-    /* Once per GL context, with it current. Returns 0 to decline. */
+    /* Once per GL context, with it current. Returns 0 to decline. Where the
+     * game runs without OpenGL (it did not start, or the software renderer was
+     * chosen) a provider with picture() is attached too: gl_context is NULL,
+     * draw is never called, and until detach the provider may not call OpenGL. */
     int  (*attach)(void *ctx, void *sdl_window, void *gl_context, const PsxMenuHost *host);
     /* Every SDL event first; 1 = consumed (the game does not see it). The
      * provider opens itself (its own key/pad binding) from here. */
@@ -197,6 +212,17 @@ typedef struct PsxMenuProvider {
      * rematch, and at every quit and restart too, where the process ends right
      * after it, so the provider also stops its threads and saves its files here. */
     void (*detach)(void *ctx);
+    /* Optional (PSX_MENU_PROVIDER_HAS_PICTURE): draw() for a game without
+     * OpenGL. Called once per presented frame, paused or not, with the size of
+     * the window in pixels; fills *out with everything the provider shows (the
+     * menu, or a caption while it is closed) and returns 1, or returns 0 to
+     * show nothing. The runtime lays it over the whole window, bars beside the
+     * game's picture included. (SDL2 counts mouse positions in the game's
+     * picture then, SDL3 in the window.) A row for something only OpenGL does
+     * (antialiasing, dithering, internal resolution...) is the provider's to
+     * leave out or grey out, and a caption drawn from draw() belongs in here
+     * too. NULL: no menu without OpenGL. Never called with the Vulkan renderer. */
+    int  (*picture)(void *ctx, int framebuffer_w, int framebuffer_h, PsxMenuPicture *out);
 } PsxMenuProvider;
 
 /* Register (or clear, NULL) the in-game menu provider. Main thread, before

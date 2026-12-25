@@ -2681,9 +2681,11 @@ extern "C" void psx_video_config_telemetry(PsxVideoConfigTelemetry *out) {
 #ifndef PSX_SDL_NO_RENDER
 /* All software swaps, including display-disabled and held frames. Query only
  * the owning SDL renderer; never synchronize another render thread. */
-static void software_present_capture(SDL_Renderer *renderer);
+static void software_present_capture(SDL_Renderer *renderer, bool whole_window);
+static bool recomp_overlay_draw_sdl(SDL_Renderer *renderer);
 static void software_present_with_telemetry(SDL_Renderer *renderer) {
-    software_present_capture(renderer);
+    const bool menu = recomp_overlay_draw_sdl(renderer);
+    software_present_capture(renderer, menu || g_video_integer_scaling);
     int width = 0, height = 0;
 #if defined(PSX_SDL3)
     SDL_GetRenderOutputSize(renderer, &width, &height);
@@ -2756,7 +2758,7 @@ extern "C" int present_shot_ok(void)  { return s_present_shot_ok.load(std::memor
 
 #ifndef PSX_SDL_NO_RENDER
 /* All SDL presents, including a paused host menu, serve composed captures. */
-static void software_present_capture(SDL_Renderer *renderer) {
+static void software_present_capture(SDL_Renderer *renderer, bool whole_window) {
     /* Fulfil a staged present_shot here: after RenderCopy + OSD, before
      * RenderPresent, the renderer holds exactly the composed frame the player
      * sees — including the logical-size aspect fit that every buffer-level
@@ -2768,9 +2770,9 @@ static void software_present_capture(SDL_Renderer *renderer) {
     if (shot_requested || capture_requested) {
         int ow = 0, oh = 0;
         uint8_t *packed = NULL;
-        /* A whole-step picture is placed in the window, not in the logical
-         * size's region of it: read the window. */
-        if (g_video_integer_scaling) sw_logical_size(false);
+        /* A whole-step picture and an in-game menu are placed in the window,
+         * not in the logical size's region of it: read the window. */
+        if (whole_window) sw_logical_size(false);
 #if defined(PSX_SDL3)
         SDL_Surface *surf = SDL_RenderReadPixels(renderer, NULL);
         if (surf) {
@@ -2811,7 +2813,7 @@ static void software_present_capture(SDL_Renderer *renderer) {
             }
         }
 #endif
-        if (g_video_integer_scaling) sw_logical_size(true);
+        if (whole_window) sw_logical_size(true);
         int wrote = 0;
         if (capture_requested) psx_capture_store_frame(packed, ow, oh);
         if (shot_requested && packed && ow > 0 && oh > 0) {
@@ -20493,7 +20495,7 @@ int ovl_sink(const void* ev, void*) { return g_ovl && g_ovl->event ? g_ovl->even
 void ovl_draw(int w, int h, void*) { if (g_ovl && g_ovl->draw) g_ovl->draw(g_ovl->ctx, w, h); }
 }  // namespace
 
-/* Main thread, once per GL context (windowed OpenGL only). */
+/* Main thread, once per GL context, or once for the software picture. */
 #if defined(__has_include)
 #if __has_include("recomp_ui_psx_menu.h")
 #include "recomp_ui_psx_menu.h"   /* the maintained UI's provider: the default */
@@ -20520,7 +20522,10 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
         g_menu_host.default_selection = 1;
     }
 #endif
-    if (!p || g_ovl_on || !g_gl_active || g_headless || (e && *e == '0')) return;
+    if (!p || g_ovl_on || g_headless || (e && *e == '0')) return;
+    /* Without OpenGL a menu that paints into memory lies over the software
+     * picture, once that has started. */
+    if (!g_gl_active && (!sdl_renderer || !p->picture)) return;
     const std::filesystem::path dir = player_dir_from_argv(argv0);
     g_ovl_name = title;
     g_ovl_disc_path = disc;
@@ -20533,14 +20538,35 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
     g_ovl_assets = (exe_dir_from_argv(argv0) / "assets").string();
     g_menu_host.assets_dir = g_ovl_assets.c_str();
     mh_refresh_snapshot();
-    if (!p->attach || !p->attach(p->ctx, sdl_window, SDL_GL_GetCurrentContext(), &g_menu_host)) return;
+    if (!p->attach || !p->attach(p->ctx, sdl_window, g_gl_active ? SDL_GL_GetCurrentContext() : nullptr,
+                                 &g_menu_host)) return;
     g_ovl = p;
     psx_host_set_input_sink(ovl_sink, nullptr);
-    psx_host_overlay_set_draw_cb(ovl_draw, nullptr);
+    if (g_gl_active) psx_host_overlay_set_draw_cb(ovl_draw, nullptr);
     g_ovl_on = true;
     psx_runtime_menu_set_fallback_enabled(0);
     std::fprintf(stdout, "psxrecomp: in-game menu ready (%s)\n", p->name ? p->name : "provider");
 }
+
+#ifndef PSX_SDL_NO_RENDER
+/* The software picture's turn of ovl_draw, over the messages and at the
+ * window's own size. True when the menu showed something. */
+static bool recomp_overlay_draw_sdl(SDL_Renderer* renderer) {
+    if (!g_ovl_on || !g_ovl->picture) return false;
+    int w = 0, h = 0;
+    PsxMenuPicture pic{};
+#if defined(PSX_SDL3)
+    SDL_GetRenderOutputSize(renderer, &w, &h);
+#else
+    SDL_GetRendererOutputSize(renderer, &w, &h);
+#endif
+    if (!g_ovl->picture(g_ovl->ctx, w, h, &pic)) return false;
+    sw_logical_size(false);
+    host_osd_draw_menu_sdl(renderer, pic.pixels, pic.w, pic.h, pic.x, pic.y, pic.scale);
+    sw_logical_size(true);
+    return true;
+}
+#endif
 
 /* Main thread: opens the attached in-game menu. False when there is none. */
 static bool menu_provider_open(void) {
@@ -25107,6 +25133,8 @@ session_reboot:
         g_logical_w = 480 * g_output.num * tex_scale / g_output.den;
         SDL_RenderSetLogicalSize(sdl_renderer, g_logical_w, 480 * tex_scale);
     }
+    recomp_overlay_setup(argv[0], s_picker_game_name, disc_path_str,
+                         ctrl_lock_mode, ctrl_lock_device, ctrl_locked_mode);
   }
 
     /* Staging buffer + backing texture preserve the 576-row interlaced PAL

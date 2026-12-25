@@ -1538,7 +1538,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             DEPENDS src/main.cpp tests/test_menu_provider_host.cpp tests/expand_main_cuts.py
             VERBATIM)
         add_executable(menu_provider_host_test
-            "${_menu_host_cpp}" src/host_overlay.c src/host_osd.c)
+            "${_menu_host_cpp}" src/psx_menu_host.c src/host_overlay.c src/host_osd.c)
         target_include_directories(menu_provider_host_test PRIVATE
             include src ${PSX_SDL_INCLUDE_DIRS})
         target_compile_definitions(menu_provider_host_test PRIVATE

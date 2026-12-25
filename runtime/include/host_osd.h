@@ -50,6 +50,10 @@ void host_osd_present_done(void);
 /* Software / SDL_Renderer path: draw overlays over the current backbuffer. */
 struct SDL_Renderer;
 void host_osd_draw_sdl(struct SDL_Renderer *renderer);
+/* An in-game menu painted into memory (PsxMenuPicture, psx_menu_host.h) over
+ * the backbuffer, in the units the renderer draws in now. */
+void host_osd_draw_menu_sdl(struct SDL_Renderer *renderer, const uint32_t *rgba,
+                            int w, int h, int x, int y, int scale);
 /* Call right before that renderer is destroyed: the textures kept for the next
  * draw go with it. A new renderer can get the old one's address, and a new
  * texture the address of a kept one. */

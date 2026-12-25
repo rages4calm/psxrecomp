@@ -104,8 +104,10 @@ pretends to be such a device.
 
 If the renderer cannot start at all, the software renderer takes over and
 `gl_renderer_failure()` says why, with the driver's name. Show that in a problem
-report. The in-game menu and touch overlays drawn with OpenGL are then absent, so
-touch input must not wait for them.
+report. The in-game menu is then there only if its provider paints into memory
+(`picture` in `psx_menu_host.h`), and touch overlays drawn with OpenGL are absent,
+so touch input must not wait for them. A pause those buttons need goes through
+`psx_host_pause_request` (`host_overlay.h`), which works without a menu.
 
 ## Stack
 
