@@ -185,6 +185,11 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
 int sio_snapshot_validate(const uint8_t *p, uint32_t len) { return p && len == 48u; }
 int mdec_snapshot_validate(const uint8_t *p, uint32_t len) { return p && len == 400u; }
 
+uint32_t spu_kept_snapshot_bytes(void) { return 0; }
+void spu_kept_snapshot_write(uint8_t *p) { (void)p; }
+int spu_kept_snapshot_validate(const uint8_t *p, uint32_t len) { (void)p; (void)len; return 0; }
+int spu_kept_snapshot_read(const uint8_t *p, uint32_t len) { (void)p; (void)len; return 0; }
+
 static uint8_t s_spu_ram[512u * 1024u];
 uint8_t *spu_get_ram_ptr(void) { return s_spu_ram; }
 uint32_t spu_get_ram_bytes(void) { return (uint32_t)sizeof s_spu_ram; }

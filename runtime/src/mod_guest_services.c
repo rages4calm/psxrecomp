@@ -207,6 +207,11 @@ int psx_mod_spu_private_voice_volume_owned(uint64_t owner,unsigned slot,uint16_t
     return spu_private_voice_volume_owned(owner,slot,left,right);
 }
 
+int psx_mod_spu_keep_playing(uint32_t spu_address, uint32_t bytes) {
+    if (psx_mod_host_output_scope()) return 0;
+    return spu_keep_playing(spu_address, bytes);
+}
+
 int psx_mod_spu_upload(uint32_t spu_address, uint32_t guest_source,
                        uint32_t bytes, int stop_after) {
     if (psx_mod_host_output_scope()) return 0;

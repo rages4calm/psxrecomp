@@ -187,6 +187,107 @@ typedef struct {
 
 static SpuVoice voices[SPU_MIX_VOICES];
 
+/* ---- Voices that keep the samples they play -----------------------------
+ * A title that loads faster than the original replaces SPU RAM while a sound
+ * from the old contents still plays; on the original machine that sound was
+ * over by then. spu_keep_playing() gives such a voice its own copy of every
+ * ADPCM block it can still reach, and it reads those until it ends or is keyed
+ * on again. In all else it stays a hardware voice: address, loop latch, IRQ
+ * compare, ENDX. In memory the SPU writes itself, and at a loop address the
+ * title sets afterwards, the voice plays SPU RAM as it is.
+ * Nothing is kept unless a title asks for it. */
+typedef struct {
+    uint8_t *data;                /* run 0, then run 1; NULL: reads spu_ram */
+    uint32_t start[2], bytes[2];  /* where the runs were in SPU RAM */
+} KeptSamples;
+static KeptSamples kept[SPU_MIX_VOICES];  /* only hardware voices have any */
+
+static void kept_drop(int voice) {
+    free(kept[voice].data);
+    memset(&kept[voice], 0, sizeof kept[voice]);
+}
+
+static inline uint32_t reg_index(uint32_t addr);
+/* The capture buffers, and the reverb work area while the SPU fills it. */
+static int spu_own_memory(uint32_t addr) {
+    return addr < 0x1000u || ((spu_regs[reg_index(0x1F801DAAu)] & 0x0080u) &&
+                              addr >= (uint32_t)spu_regs[reg_index(0x1F801DA2u)] << 3);
+}
+
+/* The block at `addr` as the voice reads it. */
+static const uint8_t *voice_block(int voice, uint32_t addr) {
+    const KeptSamples *k = &kept[voice];
+    if (k->data && !spu_own_memory(addr)) {
+        uint32_t at = (addr - k->start[0]) & (SPU_RAM_SIZE - 1u);
+        if (at + 16u <= k->bytes[0]) return k->data + at;
+        at = (addr - k->start[1]) & (SPU_RAM_SIZE - 1u);
+        if (at + 16u <= k->bytes[1]) return k->data + k->bytes[0] + at;
+    }
+    return spu_ram + addr;
+}
+
+static int kept_run_has(const KeptSamples *k, int run, uint32_t addr) {
+    return ((addr - k->start[run]) & (SPU_RAM_SIZE - 1u)) < k->bytes[run];
+}
+
+/* Find every block the voice can still play: from its next block to the end
+ * flag, then from the repeat address, until a one-shot stops or the sound comes
+ * round again. Two runs hold them all: at the end of the second, the repeat
+ * address is that run's start or a loop start inside it. Returns 1 if the range
+ * touches a block that is still in spu_ram and worth a copy. */
+static int voice_remaining(int voice, uint32_t range, uint32_t range_bytes,
+                           KeptSamples *runs) {
+    const SpuVoice *v = &voices[voice];
+    uint32_t at = v->cur_addr & (SPU_RAM_SIZE - 1u);
+    uint32_t repeat = v->repeat_addr & (SPU_RAM_SIZE - 1u);
+    uint8_t flags = v->flags;
+    int run = 0, touches = 0;
+    memset(runs, 0, sizeof *runs);
+    if ((at | repeat) & 15u) return 0;   /* only a damaged state has these */
+    runs->start[0] = at;
+    for (;;) {
+        if (flags & 1u) {
+            if (!(flags & 2u) || run) break;
+            at = repeat;
+            if (kept_run_has(runs, 0, at)) break;
+            if (runs->bytes[0]) run = 1;
+            runs->start[run] = at;
+        } else if (kept_run_has(runs, 0, at) || kept_run_has(runs, 1, at)) {
+            break;
+        }
+        const uint8_t *block = voice_block(voice, at);
+        if (block == spu_ram + at && !spu_own_memory(at) &&
+            (((at - range) & (SPU_RAM_SIZE - 1u)) < range_bytes ||
+             ((range - at) & (SPU_RAM_SIZE - 1u)) < 16u)) touches = 1;
+        flags = block[1];
+        if (flags & 4u) repeat = at;
+        runs->bytes[run] += 16u;
+        at = (at + 16u) & (SPU_RAM_SIZE - 1u);
+    }
+    return touches;
+}
+
+int spu_keep_playing(uint32_t spu_address, uint32_t bytes) {
+    int count = 0;
+    if (!bytes || bytes > SPU_RAM_SIZE || spu_address >= SPU_RAM_SIZE) return 0;
+    spu_catch_up();
+    for (int i = 0; i < SPU_VOICE_COUNT; i++) {
+        KeptSamples now;
+        if (!voices[i].active || voices[i].sample_bank ||
+            !voice_remaining(i, spu_address, bytes, &now)) continue;
+        now.data = malloc(now.bytes[0] + now.bytes[1]);
+        if (!now.data) continue;
+        uint8_t *out = now.data;
+        for (int run = 0; run < 2; run++)
+            for (uint32_t at = 0; at < now.bytes[run]; at += 16u, out += 16)
+                memcpy(out, voice_block(i, (now.start[run] + at) & (SPU_RAM_SIZE - 1u)), 16u);
+        kept_drop(i);
+        kept[i] = now;
+        count++;
+    }
+    return count;
+}
+
 int spu_register_sample_bank(uint32_t bank,const void *adpcm,uint32_t bytes) {
     if(!bank || bank>=SPU_SAMPLE_BANKS || !adpcm || !bytes ||
        bytes>SPU_RAM_SIZE || (bytes&15u))return 0;
@@ -577,7 +678,7 @@ static void decode_block(SpuVoice *v) {
             addr<=sample_banks[bank].bytes-16u ? sample_banks[bank].data+addr : silent_end;
     } else {
         spu_irq_check(addr,16u);
-        block=spu_ram+addr;
+        block=voice_block((int)(v-voices),addr);
     }
 
     uint8_t header = block[0];
@@ -948,6 +1049,10 @@ static int16_t voice_next_sample(int idx, int16_t previous_sample) {
              * (CurAddr = LoopAddr) does this unconditionally. */
             v->cur_addr = v->repeat_addr & (SPU_RAM_SIZE - 1u);
             if (v->flags & 0x02u) {
+                /* A kept sound loops inside its copy, unless the title has
+                 * moved the loop to a sound in SPU RAM since. */
+                if (kept[idx].data &&
+                    voice_block(idx, v->cur_addr) == spu_ram + v->cur_addr) kept_drop(idx);
                 if (audible) spu_event_record(SPU_EV_END_LOOP, idx, v->repeat_addr);
             } else {
                 /* END without REPEAT: hardware forces the envelope to ZERO
@@ -1026,6 +1131,7 @@ static int16_t voice_next_sample(int idx, int16_t previous_sample) {
      * running through voice_needs_clock; private voices stop completely. */
     if (v->adsr_phase == ADSR_RELEASE && v->env_level == 0) {
         v->active = 0;
+        if (kept[idx].data) kept_drop(idx);
     }
 
     /* Pitch 0 means the sample counter does not advance: the voice holds its
@@ -1057,6 +1163,7 @@ static void key_on(uint32_t mask) {
         SpuVoice *v = &voices[i];
         uint32_t bank=v->pending_bank;
         memset(v, 0, sizeof(*v));
+        kept_drop(i);
         v->sample_bank=bank;
         v->active = 1;
         /* Address registers count 8-byte units and ADPCM blocks are 16 bytes
@@ -1185,6 +1292,7 @@ void spu_init(void) {
     memset(spu_ram, 0, sizeof(spu_ram));
     memset(spu_regs, 0, sizeof(spu_regs));
     memset(voices, 0, sizeof(voices));
+    for (int i = 0; i < SPU_VOICE_COUNT; i++) kept_drop(i);
     memset(private_regs,0,sizeof private_regs);memset(private_modes,0,sizeof private_modes);
     memset(private_owners,0,sizeof private_owners);
     private_enabled=0;
@@ -2156,6 +2264,7 @@ void spu_snapshot_write(uint8_t *p) {
 int spu_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!spu_snapshot_len_ok(len)) return 0;
+    for (int i = 0; i < SPU_VOICE_COUNT; i++) kept_drop(i);
     private_enabled = len >= SPU_SNAPSHOT_BASE_BYTES + SPU_PRIVATE_WIRE_BYTES;
     if(!private_enabled) {
         memset(voices+SPU_VOICE_COUNT,0,sizeof(SpuVoice)*SPU_PRIVATE_VOICES);
@@ -2224,6 +2333,64 @@ int spu_snapshot_read(const uint8_t *p, uint32_t len) {
 }
 uint8_t*  spu_get_ram_ptr(void){ return spu_ram; }
 uint32_t  spu_get_ram_bytes(void){ return (uint32_t)sizeof(spu_ram); }
+
+/* Kept samples travel in a section of their own (BS_SEC_SPUKEPT), written only
+ * while a voice has some: one record per voice, in voice order, of voice,
+ * start[2], bytes[2] as u32 and then the blocks. */
+#define SPU_KEPT_WIRE_BYTES 20u
+
+uint32_t spu_kept_snapshot_bytes(void) {
+    uint32_t n = 0;
+    for (int i = 0; i < SPU_VOICE_COUNT; i++)
+        if (kept[i].data) n += SPU_KEPT_WIRE_BYTES + kept[i].bytes[0] + kept[i].bytes[1];
+    return n;
+}
+
+void spu_kept_snapshot_write(uint8_t *p) {
+    PstW w;
+    pst_w_init(&w, p, spu_kept_snapshot_bytes());
+    for (uint32_t i = 0; i < SPU_VOICE_COUNT; i++) {
+        const KeptSamples *k = &kept[i];
+        if (!k->data) continue;
+        pst_w_u32(&w, i);
+        for (int run = 0; run < 2; run++) pst_w_u32(&w, k->start[run]);
+        for (int run = 0; run < 2; run++) pst_w_u32(&w, k->bytes[run]);
+        pst_w_bytes(&w, k->data, k->bytes[0] + k->bytes[1]);
+    }
+}
+
+static int spu_kept_snapshot_parse(const uint8_t *p, uint32_t len, int apply) {
+    PstR r;
+    uint32_t next_voice = 0;
+    pst_r_init(&r, p, len);
+    while (r.p != r.end) {
+        KeptSamples k = {0};
+        uint32_t voice, bytes;
+        if (!pst_r_u32(&r, &voice) ||
+            !pst_r_u32(&r, &k.start[0]) || !pst_r_u32(&r, &k.start[1]) ||
+            !pst_r_u32(&r, &k.bytes[0]) || !pst_r_u32(&r, &k.bytes[1]))
+            return 0;
+        if (voice < next_voice || voice >= SPU_VOICE_COUNT) return 0;
+        next_voice = voice + 1u;
+        for (int run = 0; run < 2; run++)
+            if (k.start[run] >= SPU_RAM_SIZE || k.bytes[run] > SPU_RAM_SIZE ||
+                ((k.start[run] | k.bytes[run]) & 15u)) return 0;
+        bytes = k.bytes[0] + k.bytes[1];
+        if (!k.bytes[0] || bytes > (size_t)(r.end - r.p)) return 0;
+        if (apply) k.data = malloc(bytes);
+        pst_r_bytes(&r, k.data, bytes);
+        if (!k.data) continue;   /* checking, or no memory: it reads SPU RAM */
+        kept_drop((int)voice);
+        kept[voice] = k;
+    }
+    return 1;
+}
+int spu_kept_snapshot_validate(const uint8_t *p, uint32_t len) {
+    return spu_kept_snapshot_parse(p, len, 0);
+}
+int spu_kept_snapshot_read(const uint8_t *p, uint32_t len) {
+    return spu_kept_snapshot_parse(p, len, 1);
+}
 
 void spu_snapshot_part_digests(SpuSnapPartDigests *out)
 {

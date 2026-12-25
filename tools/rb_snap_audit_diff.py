@@ -12,7 +12,9 @@ import collections, glob, re, sys
 
 NAMES = {1: 'CPU', 2: 'RAM', 3: 'SPAD', 4: 'IRQ', 5: 'TIMER', 6: 'CLOCK', 7: 'GPU',
          8: 'VRAM', 9: 'SPU', 0xa: 'SPURAM', 0xb: 'CDROM', 0xc: 'DMA', 0xd: 'SIO',
-         0xe: 'DIRTY', 0xf: 'MDEC', 0x10: 'ICACHE', 0x11: 'MODMEM', 0x13: 'GCS'}
+         0xe: 'DIRTY', 0xf: 'MDEC', 0x10: 'ICACHE', 0x11: 'MODMEM', 0x13: 'GCS',
+         0x4B555053: 'SPUKEPT'}
+NONE = ('', '')  # a section that only one side has is a difference too
 
 
 def parse(path):
@@ -44,19 +46,19 @@ def main(d):
     bad = 0
     for s, (live, rep) in sorted(seats.items()):
         for t, rows in sorted(rep.items()):
-            for r in rows:
-                for tag, (crc, h) in r.items():
-                    if t in live and tag in live[t] and live[t][tag][0] != crc:
+            for r in rows if t in live else ():
+                for tag in sorted(r.keys() | live[t].keys()):
+                    a, b = live[t].get(tag, NONE), r.get(tag, NONE)
+                    if a[0] != b[0]:
                         bad += 1
                         if bad <= 10:
                             print(f'seat {s} tick {t} replay!=live {NAMES.get(tag, hex(tag))}',
-                                  bytes_diff(live[t][tag][1], h))
+                                  bytes_diff(a[1], b[1]))
     if len(seats) > 1:
         common = set.intersection(*(set(v[0]) for v in seats.values()))
         for t in sorted(common):
-            ref = min(seats)
-            for tag in seats[ref][0][t]:
-                vals = {s: v[0][t].get(tag, ('', ''))[0] for s, v in seats.items()}
+            for tag in sorted(set().union(*(v[0][t] for v in seats.values()))):
+                vals = {s: v[0][t].get(tag, NONE)[0] for s, v in seats.items()}
                 if len(set(vals.values())) > 1:
                     bad += 1
                     if bad <= 20:

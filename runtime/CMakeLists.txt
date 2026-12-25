@@ -3473,6 +3473,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(spu_sample_banks_test tests/test_spu_sample_banks.c)
     target_include_directories(spu_sample_banks_test PRIVATE include)
     add_test(NAME spu_sample_banks_test COMMAND spu_sample_banks_test)
+    add_executable(spu_keep_playing_test tests/test_spu_keep_playing.c)
+    target_include_directories(spu_keep_playing_test PRIVATE include)
+    add_test(NAME spu_keep_playing_test COMMAND spu_keep_playing_test)
 
     add_executable(spu_gaussian_test tests/test_spu_gaussian.c)
     target_include_directories(spu_gaussian_test PRIVATE include)

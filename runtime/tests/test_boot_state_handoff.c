@@ -61,7 +61,18 @@ void timers_set_snapshot(const uint16_t c[3],const uint32_t m[3],const uint16_t 
 #define MODULE(name) uint32_t name##_snapshot_bytes(void){return 4;} \
     void name##_snapshot_write(uint8_t* p){memset(p,0,4);} \
     int name##_snapshot_read(const uint8_t* p,uint32_t n){(void)p;++device_restores;return n==4;}
-MODULE(gpu) MODULE(spu) MODULE(cdrom) MODULE(dma) MODULE(sio) MODULE(mdec)
+MODULE(gpu) MODULE(cdrom) MODULE(dma) MODULE(sio) MODULE(mdec)
+/* Voices that keep their samples: loading the SPU drops them, their own
+ * section brings back the ones it holds. */
+static uint8_t kept_samples[48];
+static uint32_t kept_bytes;
+uint32_t spu_snapshot_bytes(void){return 4;}
+void spu_snapshot_write(uint8_t* p){memset(p,0,4);}
+int spu_snapshot_read(const uint8_t* p,uint32_t n){(void)p;++device_restores;kept_bytes=0;return n==4;}
+uint32_t spu_kept_snapshot_bytes(void){return kept_bytes;}
+void spu_kept_snapshot_write(uint8_t* p){memcpy(p,kept_samples,kept_bytes);}
+int spu_kept_snapshot_validate(const uint8_t* p,uint32_t n){return n==sizeof kept_samples && p[0]==0x5a;}
+int spu_kept_snapshot_read(const uint8_t* p,uint32_t n){memcpy(kept_samples,p,n);kept_bytes=n;return 1;}
 int sio_snapshot_validate(const uint8_t* p,uint32_t n){(void)p;return n==4;}
 int mdec_snapshot_validate(const uint8_t* p,uint32_t n){(void)p;return n==4;}
 int cdrom_snapshot_validate(const uint8_t* p,uint32_t n){(void)p;return n==4;}
@@ -144,9 +155,39 @@ static uint8_t *test_find_section(uint8_t *image, size_t len, uint32_t wanted,
     }
     return NULL;
 }
+static void test_kept_samples(void) {
+    CPUState cpu={0}; cpu.pc=0x80050044;
+    for(int compressed=0;compressed<2;++compressed) {
+        int (*save)(const CPUState*,uint32_t,uint32_t,uint8_t**,size_t*)=
+            compressed ? boot_state_save_buffer : boot_state_save_buffer_raw;
+        uint8_t *plain=NULL,*with=NULL,*samples; size_t plain_len=0,len=0,at=0,framed=0;
+        kept_bytes=0;
+        assert(save(&cpu,123,0x801b0000,&plain,&plain_len));
+        assert(!test_find_section(plain,plain_len,BS_SEC_SPUKEPT,NULL,NULL));
+        memset(kept_samples,0x5a,sizeof kept_samples); kept_bytes=sizeof kept_samples;
+        assert(save(&cpu,123,0x801b0000,&with,&len));
+        samples=test_find_section(with,len,BS_SEC_SPUKEPT,&at,&framed);
+        assert(samples && framed==16+sizeof kept_samples && len==plain_len+framed);
+        assert(read32(with+28)==read32(plain+28)+1);
+        /* Nothing else in the state differs. */
+        u32(with+28,read32(plain+28));
+        assert(!memcmp(with,plain,at) && !memcmp(with+at+framed,plain+at,plain_len-at));
+        u32(with+28,read32(plain+28)+1);
+        kept_bytes=sizeof kept_samples; memset(kept_samples,1,sizeof kept_samples);
+        assert(boot_state_load_buffer(plain,plain_len,123,0x801b0000,&cpu) && !kept_bytes);
+        assert(boot_state_load_buffer(with,len,123,0x801b0000,&cpu));
+        assert(kept_bytes==sizeof kept_samples && kept_samples[0]==0x5a && kept_samples[47]==0x5a);
+        samples[0]=0; ram[0x100]=0x55; device_restores=0;
+        assert(!boot_state_load_buffer(with,len,123,0x801b0000,&cpu));
+        assert(ram[0x100]==0x55 && !device_restores);
+        free(plain); free(with);
+    }
+    kept_bytes=0;
+}
 int main(void) {
     CPUState cpu={0};
     fntrace_set_game_range(0x801b0000,0);
+    test_kept_samples();
     for(int compressed=0;compressed<2;++compressed) for(int started=0;started<2;++started) {
         uint8_t* saved=NULL; size_t len=0;
         cpu.pc=0x80050044; cpu.gpr[4]=0x12345678; ram[0x100]=0xab;

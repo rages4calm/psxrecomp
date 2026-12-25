@@ -119,6 +119,10 @@ enum {
                                   enhanced profile, implementation tag, codegen
                                   version, ABI tag, execution cookie, zero.
                                   Files only, not ring snapshots. */
+    BS_SEC_SPUKEPT = 0x4B555053, /* "SPUK": samples that spu_keep_playing() holds
+                                    for voices whose SPU RAM was replaced; layout
+                                    in spu.c. Written only when there are some.
+                                    A build without it plays from SPU RAM. */
     BS_SEC_MOD_HOST = 0x16, /* enabled trusted-title host snapshot providers */
     BS_SEC_GAME_START = 0x12, /* u32 LE boolean: BIOS-to-game handoff completed */
     BS_SEC_MODMEM = 0x11,  /* allocated opt-in CPU/GPU enhancement arenas */

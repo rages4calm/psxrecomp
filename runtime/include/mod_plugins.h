@@ -334,6 +334,18 @@ int psx_mod_host_write_ram(uint32_t address, const void* data, uint32_t bytes);
  * Library bookkeeping (transfer callbacks, busy flags) stays the caller's. */
 int psx_mod_spu_upload(uint32_t spu_address, uint32_t guest_source,
                        uint32_t bytes, int stop_after);
+/* For a mod that loads sounds sooner than the original. Call just before new
+ * samples replace `bytes` of SPU RAM at spu_address (a byte address, any
+ * alignment; the range wraps at the end), by the call above or by the game's
+ * own transfer, once for the whole range or before each part. Every voice still
+ * sounding from that range goes on with a private copy of the rest of its
+ * sound, loop included, until it ends or its next KEYON; all others read SPU
+ * RAM as always, and so does a voice whose loop address is changed after the
+ * call. Leave out memory that a voice is meant to play as it is refilled, such
+ * as streamed music. A KEYON that the game's sound library still holds back
+ * does not count. Costs no guest time. Save states, rewind and rollback carry
+ * the copies. Returns how many voices got a new one; 0 changed nothing. */
+int psx_mod_spu_keep_playing(uint32_t spu_address, uint32_t bytes);
 /* Private immutable ADPCM residency for opt-in title mods. Does not upload
  * into or expand the 512 KiB hardware RAM. Bind before the original driver
  * queues a voice; the bank is latched when its next KEYON reaches the SPU. */

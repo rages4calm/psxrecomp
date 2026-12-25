@@ -166,6 +166,13 @@ int spu_register_sample_bank(uint32_t bank, const void *adpcm, uint32_t bytes);
 /* Host residency generation; zero before init, changes when banks are freed. */
 uint32_t spu_sample_bank_epoch(void);
 int spu_bind_next_voice_bank(unsigned voice, uint32_t bank);
+/* Before a title replaces `bytes` of SPU RAM at `spu_address` sooner than the
+ * original did (the range wraps at the end of SPU RAM): every audible hardware
+ * voice that would still play from the range gets its own copy of all it has
+ * left, and plays that to its end, its next KEYON or a state load. A loop
+ * address written after the call means SPU RAM as it is by then. Returns how
+ * many voices got one. Save states carry the copies. */
+int spu_keep_playing(uint32_t spu_address, uint32_t bytes);
 /* Optional title-owned voices, independent of all 24 hardware channels.
  * Register order is VOL_L, VOL_R, PITCH, START, ADSR_LO, ADSR_HI, ENV, LOOP.
  * Mode bits: 0 noise, 1 reverb. Slots 0..23; nonzero immutable bank required.
@@ -231,6 +238,12 @@ void     spu_snapshot_write(uint8_t *p);
 int      spu_snapshot_read(const uint8_t *p, uint32_t len);
 uint8_t *spu_get_ram_ptr(void);
 uint32_t spu_get_ram_bytes(void);
+/* The samples spu_keep_playing() holds; 0 bytes when it holds none. Read after
+ * spu_snapshot_read, which drops them. */
+uint32_t spu_kept_snapshot_bytes(void);
+void     spu_kept_snapshot_write(uint8_t *p);
+int      spu_kept_snapshot_validate(const uint8_t *p, uint32_t len);
+int      spu_kept_snapshot_read(const uint8_t *p, uint32_t len);
 
 /* Split digests of the snap wire (regs / voices / DSP tail) for Win↔Linux
  * aux bisect. PSX_RB_SPU_PARTS=1 prints these on rb live dig. */

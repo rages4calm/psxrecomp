@@ -403,7 +403,9 @@ and that the next destination is free of pending consumers. A zero ring
 occupancy byte alone is insufficient when an SDK queue retains its source
 pointer. Check both the software GPU queue and active GPU/SPU DMA before each
 admission. The shared helper checks CD ownership only; it does not know the
-title's upload queues or grant a whole-file transfer.
+title's upload queues or grant a whole-file transfer. Voices may still sound
+from SPU RAM that data arriving sooner replaces: call
+`psx_mod_spu_keep_playing()` before each such upload.
 
 Admission requires the original ReadN ACK and response to be fully consumed,
 mode 0x80 or 0xA0, the exact next drive LBA, and no pending command, IRQ, CD DMA

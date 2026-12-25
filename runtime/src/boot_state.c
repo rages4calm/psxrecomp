@@ -88,6 +88,10 @@ extern int      spu_snapshot_read(const uint8_t* p, uint32_t len);
 extern int      spu_snapshot_len_ok(uint32_t len);
 extern uint8_t* spu_get_ram_ptr(void);
 extern uint32_t spu_get_ram_bytes(void);
+extern uint32_t spu_kept_snapshot_bytes(void);
+extern void     spu_kept_snapshot_write(uint8_t* p);
+extern int      spu_kept_snapshot_validate(const uint8_t* p, uint32_t len);
+extern int      spu_kept_snapshot_read(const uint8_t* p, uint32_t len);
 extern uint32_t cdrom_snapshot_bytes(void);
 extern int      cdrom_snapshot_validate(const uint8_t* p, uint32_t len);
 extern void     cdrom_snapshot_write(uint8_t* p);
@@ -402,6 +406,7 @@ static int bs_raw_capture_reserve(BsOut *o, const CPUState *cpu,
     extern uint32_t spu_cd_snapshot_bytes(void);
     size_t total = BOOT_STATE_HEADER_WIRE_BYTES;
     uint32_t mod = psx_mod_memory_snapshot_bytes();
+    uint32_t spu_kept = spu_kept_snapshot_bytes();
     uint64_t sizes[] = {
         CPU_REGS_WIRE_BYTES, memory_get_ram_bytes(), SPAD_SIZE,
         12u, TIMER_REGS_WIRE_BYTES, 8u, gpu_snapshot_bytes(), VRAM_SIZE,
@@ -418,6 +423,10 @@ static int bs_raw_capture_reserve(BsOut *o, const CPUState *cpu,
     if (mod) {
         if (total > SIZE_MAX - 16u || mod > SIZE_MAX - total - 16u) return 0;
         total += 16u + mod;
+    }
+    if (spu_kept) {
+        if (total > SIZE_MAX - 16u || spu_kept > SIZE_MAX - total - 16u) return 0;
+        total += 16u + spu_kept;
     }
     if (host_bytes) {
         if (total > SIZE_MAX - 16u || host_bytes > SIZE_MAX - total - 16u) return 0;
@@ -755,6 +764,8 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
      * amount (live pumps at VBlank, rollback replay suppresses output). */
     { extern void spu_catch_up(void); spu_catch_up(); }
 
+    const int spu_kept = spu_kept_snapshot_bytes() != 0;
+
     /* Layout/identity describe the canonical state after service callbacks. */
     memset(&h, 0, sizeof h);
     h.magic         = BOOT_STATE_MAGIC;
@@ -766,6 +777,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
     h.abi_tag       = (int32_t)PSX_OVERLAY_ABI_TAG;
     h.codegen_ver   = BOOT_STATE_IMPLEMENTATION_KEY;
     h.section_count = 19 + (cpu ? 1u : 0u) + (psx_mod_memory_snapshot_bytes() ? 1u : 0u) +
+                      (spu_kept ? 1u : 0u) +
                       (psx_guest_cycle_scale_config() != 1u ? 1u : 0u) +
                       (resume ? BS_RESUME_SECTIONS : 0u);
     if (!o->no_zlib) ++h.section_count; /* files, not ring snapshots */
@@ -900,6 +912,9 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
         extern void spu_cd_snapshot_write(uint8_t *p);
         ok = write_module_section(o, BS_SEC_SPUCD, spu_cd_snapshot_bytes, spu_cd_snapshot_write);
     }
+    if (ok && spu_kept)
+        ok = write_module_section(o, BS_SEC_SPUKEPT, spu_kept_snapshot_bytes,
+                                  spu_kept_snapshot_write);
     if (ok && cpu) {
         /* In-flight CPU stalls, relative to the clock. They used to be
          * re-anchored at the restored clock on every load, so a GTE / mul-div
@@ -1206,6 +1221,8 @@ static int apply_section(uint32_t tag, const uint8_t* p, uint32_t len,
         extern int spu_cd_snapshot_read(const uint8_t *p, uint32_t len);
         return spu_cd_snapshot_read(p, len);
     }
+    case BS_SEC_SPUKEPT:
+        return spu_kept_snapshot_read(p, len);
     case BS_SEC_CPUTIM: {
         PstR r;
         uint32_t gte_rem, md_rem;
@@ -1323,6 +1340,7 @@ static int validate_section(uint32_t tag, const uint8_t* p, uint32_t len) {
     case BS_SEC_GCS:    return len == PSX_GCS_SNAPSHOT_BYTES;
     case BS_SEC_CPUTIM: return len == BS_CPUTIM_BYTES;
     case BS_SEC_SPUCD:  return len >= 4u && (len - 4u) % 4u == 0u;
+    case BS_SEC_SPUKEPT: return spu_kept_snapshot_validate(p, len);
     case BS_SEC_CPU_EXEC: {
         DirtyRamLoadDelay d;
         return resume_cpu_exec_parse(p, len, &d);
