@@ -253,6 +253,11 @@ static void cancel_pending_states(void) {
     s_anchor_len = 0;
 }
 
+void savestate_session_end(void) {
+    cancel_pending_states();
+    s_save_failed = s_load_failed = 0;
+}
+
 int savestate_title_blocked(void) { return s_title_blocked; }
 void savestate_set_title_blocked(int blocked) {
 #ifdef PSX_SPEEDRUN

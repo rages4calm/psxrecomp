@@ -34,6 +34,10 @@ extern "C" {
 void savestate_set_title_blocked(int blocked);
 int savestate_title_blocked(void);
 
+/* A return to the launcher: a save or load that still waits is dropped, so the
+ * next session does not carry it out. */
+void savestate_session_end(void);
+
 /* Configure the slot directory + integrity key (from main, after config load).
  *
  * When bios_token is non-empty (e.g. "openbios" / "scph1001"):

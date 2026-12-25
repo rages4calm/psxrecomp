@@ -16,7 +16,9 @@ fixture=r'''
 #include <cassert>
 #include <cstdio>
 static std::mutex g_ovl_mu;
-static PsxHostVideoSettings g_ovl_video_current{},g_ovl_video_boot{},g_video_boot{}, live{};
+static PsxHostVideoSettings g_ovl_video_current{},g_ovl_video_running{},g_ovl_video_boot{},g_video_boot{}, live{};
+static PsxHostVideoSettings g_video_chosen{};
+static bool g_video_chosen_valid=false;
 static bool g_ovl_netplay=false;
 static std::atomic<int> netplay{0},wrong_thread_reads{0};
 static std::thread::id main_id;
@@ -74,6 +76,12 @@ int main() {
     assert(mh_restart_bits(same)==0);
     PsxHostVideoSettings changed=live; changed.renderer=4;
     assert(mh_restart_bits(changed) & PSX_VIDEO_RESTART_RENDERER);
+    /* A chosen renderer that waits still waits when another row changes. */
+    live=values(1); mh_refresh_snapshot(); g_video_chosen=live; g_video_chosen.renderer=2;
+    g_video_chosen_valid=true; mh_refresh_snapshot();
+    PsxHostVideoSettings later{}; mh_video_get(&later);
+    assert(later.renderer==2); later.fullscreen=0;
+    assert(mh_restart_bits(later) & PSX_VIDEO_RESTART_RENDERER);
     puts("menu video snapshot: coherent draw-thread reads and main-thread ownership PASS");
 }
 '''

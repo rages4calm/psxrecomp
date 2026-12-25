@@ -595,6 +595,16 @@ static void card_write_finishes_first(CPUState* cpu) {
     s_card_writing = 0;
     savestate_poll(cpu, cpu->pc);
     CHECK(s_saves == 2 && !savestate_pending());
+
+    /* Back to the launcher meanwhile: the next session does not carry it out. */
+    s_card_writing = 1;
+    CHECK(savestate_request_save(1));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(savestate_pending());
+    savestate_session_end();
+    s_card_writing = 0;
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 2 && !savestate_pending() && !savestate_take_save_failed());
     unplant(0, 9);
 }
 

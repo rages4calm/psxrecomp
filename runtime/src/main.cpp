@@ -5023,6 +5023,7 @@ static const char* netplay_start_failure(int nrc, const PsxNetplayConfig& cfg) {
 }
 
 static void shutdown_runtime(void) {
+    game_options_save_now();   /* a restart leaves without the atexit handler */
     input_replay_shutdown();
 #if PSX_BOARD_EXTERNAL
     if (!psx_board_flush_saves())
@@ -5074,6 +5075,7 @@ static void teardown_game_session_keep_lobby(void) {
     netplay_host_present_restore();
     psx_netplay_shutdown();
     psx_rewind_shutdown();
+    savestate_session_end();
     memcard_flush_all();
     game_options_session_end();
     if (sdl_audio_device) {
@@ -19868,7 +19870,7 @@ std::atomic<int> g_ovl_exit{0};            /* PSX_MENU_EXIT_* + 1; 0 = none */
 std::atomic<int> g_ovl_state_req{0};       /* menu save/load: slot + 1, | 0x100 = save; 0 = none */
 bool g_ovl_video_pending = false;
 PsxHostVideoSettings g_ovl_video_post{};
-PsxHostVideoSettings g_ovl_video_current{}, g_ovl_video_boot{};
+PsxHostVideoSettings g_ovl_video_current{}, g_ovl_video_running{}, g_ovl_video_boot{};
 bool g_ovl_netplay = false;
 
 /* Only the main thread reads live runtime state. Provider draw callbacks
@@ -19879,6 +19881,7 @@ bool g_video_chosen_valid = false;
 void mh_refresh_snapshot() {
     PsxHostVideoSettings current;
     psx_video_current(&current);
+    const PsxHostVideoSettings running = current;
     if (g_video_chosen_valid) {   /* what waits for the next start is what the player chose */
         current.renderer = g_video_chosen.renderer;
         current.render_thread = g_video_chosen.render_thread;
@@ -19888,6 +19891,7 @@ void mh_refresh_snapshot() {
     const bool netplay = psx_netplay_active() != 0;
     std::lock_guard<std::mutex> lk(g_ovl_mu);
     g_ovl_video_current = current;
+    g_ovl_video_running = running;
     g_ovl_video_boot = g_video_boot;
     g_ovl_netplay = netplay;
 }
@@ -19919,7 +19923,7 @@ void mh_video_get(PsxHostVideoSettings* out) {
 }
 unsigned mh_restart_bits(const PsxHostVideoSettings& next) {
     std::lock_guard<std::mutex> lk(g_ovl_mu);
-    const PsxHostVideoSettings now = g_ovl_video_current;
+    const PsxHostVideoSettings now = g_ovl_video_running;
     /* A restart group waits only when this edit touches it (next differs from
      * the live value) and the result differs from what the session booted
      * with. The live internal resolution moves under dynamic resolution, so
@@ -20776,10 +20780,11 @@ static void host_pause_service(void) {
             refresh_player_devices();
             controller_deadzone = g_players[0].deadzone;
         }
-        const bool volume_changed = post.volume != host_volume_get();
-        if (volume_changed) { ovl_save_volume(post.volume); ovl_look_save(); }
+        /* First: this copy of the settings has the old volume. */
         if (controls_changed && !PSXRecompV4::save_user_settings(settings_path, settings))
             ovl_settings_not_saved();
+        const bool volume_changed = post.volume != host_volume_get();
+        if (volume_changed) { ovl_save_volume(post.volume); ovl_look_save(); }
         host_volume_set(post.volume);
         const PsxHostVideoSettings v = ovl_video_from(post);
         (void)psx_video_apply_live(&v);
@@ -26004,7 +26009,7 @@ soft_return_lobby:
         ls.audio_freq = g_audio_freq;  /* fixed; the Sample rate row is hidden */
         ls.volume = host_volume_get();
         ls.window_width = g_video_win_w;
-        ls.renderer = g_video_renderer;
+        ls.renderer = g_video_chosen_valid ? g_video_chosen.renderer : g_video_renderer;
         if (ls.renderer < 0 || ls.renderer > (vulkan_offered ? 2 : 1))
             ls.renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
 #if defined(RECOMP_LAUNCHER_HAS_RENDER_PIPELINE)
@@ -26012,6 +26017,11 @@ soft_return_lobby:
         ls.render_thread    = g_render_thread_pref;
         ls.present_thread   = g_present_thread_pref;
         ls.frame_generation = g_frame_generation_pref;
+        if (g_video_chosen_valid) {   /* changed in the game's menu since */
+            ls.render_thread    = g_video_chosen.render_thread;
+            ls.present_thread   = g_video_chosen.present_thread;
+            ls.frame_generation = g_video_chosen.frame_generation;
+        }
 #endif
         ls.vsync = psx_vsync_to_launcher(launcher_vsync_preference());
         ls.frame_interp = g_mod_owned_baseline.captured ? g_mod_owned_baseline.values.frame_interpolation : g_frame_interpolation;

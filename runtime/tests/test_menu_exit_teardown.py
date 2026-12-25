@@ -116,10 +116,11 @@ static bool g_ovl_on, g_ovl_pause_held, s_replay_terminal_boundary, s_drc_ready,
 static std::atomic<int> g_ovl_pause_wanted{0}, g_ovl_exit{0};
 static unsigned sdl_audio_device;
 static int s_drc;
-static bool cards_written, context_here, server_closed;
+static bool cards_written, context_here, server_closed, options_saved;
 static void psx_runtime_menu_set_fallback_enabled(int) {}
 static void gl_renderer_render_thread_stop() { context_here = true; }
 static void ovl_look_save(bool) {}
+static void game_options_save_now() { options_saved = true; }
 static void memcard_flush_all() { cards_written = true; }
 static int code_provider_session_end_interpreted() { return 0; }
 static void audio_clear_tracked(unsigned) {}
@@ -158,7 +159,7 @@ int main(int argc, char** argv) {
     }
     shutdown_runtime();
     shutdown_runtime();   /* a second quit request finds nothing left to close */
-    if (!server_closed || !detached_well || detach_calls != 1) std::_Exit(9);
+    if (!options_saved || !server_closed || !detached_well || detach_calls != 1) std::_Exit(9);
     std::exit(0);
 }
 '''
