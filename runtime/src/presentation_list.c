@@ -1302,12 +1302,14 @@ static void capture(int on) {
 }
 static void install(int on) {
     if (on == s_installed) return;
-    if (on && psx_presentation_gpu_has_provider()) return;   /* the title draws its own */
     s_installed = on;
     capture(0);
-    psx_presentation_gpu_set_provider(on ? provider : NULL, NULL);
-    apply_rate();
-    psx_presentation_gpu_set_wide_replace(on);
+    /* A title that has registered its own since then has the switches too. */
+    if (on || psx_presentation_gpu_provider() == provider) {
+        psx_presentation_gpu_set_provider(on ? provider : NULL, NULL);
+        apply_rate();
+        psx_presentation_gpu_set_wide_replace(on);
+    }
     if (on) return;
     psx_presentation_gpu_set_area(0, 0, 0, 0);
     psx_presentation_gpu_acquire();     /* every queued snapshot has run */
@@ -1330,7 +1332,9 @@ void psx_draw_list_reset(void) {
 
 void psx_draw_list_vblank(uint32_t flags) {
     static int capturing;
-    const int want = smooth_wanted() && gr_backend() == GR_BACKEND_OPENGL;
+    const PsxPresentationProvider now = psx_presentation_gpu_provider();
+    const int want = smooth_wanted() && gr_backend() == GR_BACKEND_OPENGL &&
+                     (!now || now == provider);     /* else the title draws its own */
     if (want != s_installed) { install(want); capturing = 0; }
     if (!s_installed) return;
     collect_orphans();

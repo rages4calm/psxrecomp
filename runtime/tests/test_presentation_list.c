@@ -43,7 +43,7 @@ static PsxPresentationTriangle tris[64];
 static PsxPresentationMaterial mats[64];
 static uint32_t tri_count, mat_count;
 static uint64_t versions, outputs;
-static int live, title_provider, refuse;
+static int live, refuse;
 int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready, void *user) {
     if (refuse) return 0;
     ++live;
@@ -60,7 +60,8 @@ int psx_presentation_gpu_render(const PsxPresentationTriangle *t, uint32_t n,
 }
 uint64_t psx_presentation_gpu_output_version(void) { return outputs; }
 int psx_presentation_gpu_output_scale(void) { return scale; }
-int psx_presentation_gpu_has_provider(void) { return title_provider; }
+PsxPresentationProvider psx_presentation_gpu_provider(void) { return provide; }
+int psx_presentation_gpu_has_provider(void) { return provide != NULL; }
 static int too_large;
 void psx_presentation_gpu_set_area(int x, int y, int w, int h) { assert(x >= 0 && y >= 0 && x + w <= 1024 && y + h <= 512); }
 int psx_presentation_gpu_too_large(void) { return too_large; }
@@ -265,6 +266,23 @@ static void drew_on_texels(void) {
     assert(mats[tris[2].resource].texture_version && mats[tris[6].resource].texture_version);
     assert(mats[tris[2].resource].texture_version != mats[tris[6].resource].texture_version);
     stop();
+}
+
+static int titles_own(void *user, int x, int y, int w, int h, int repeated, int crop[4]) {
+    (void)user; (void)x; (void)y; (void)w; (void)h; (void)repeated; (void)crop;
+    return 0;
+}
+static uint64_t titles_prepare(void *user, double alpha) { (void)user; (void)alpha; return 0; }
+/* The title registers its own pictures while smooth motion is on: they stay. */
+static void taken_over(void) {
+    start();
+    provide = titles_own; prepare = titles_prepare;
+    (void)vblank(0);
+    assert(!cmd && !draw && !strcmp(psx_mod_draw_interpolation_reason(), "own_pictures"));
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_DISPLAY); (void)vblank(0);
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF); (void)vblank(0);
+    assert(provide == titles_own && prepare == titles_prepare && live == 0);
+    provide = NULL; prepare = NULL;
 }
 
 int main(void) {
@@ -538,11 +556,12 @@ int main(void) {
     stop();
 
     /* The title draws its own in-between pictures: keep out of the way. */
-    title_provider = 1;
+    taken_over();
+    provide = titles_own;
     psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
     psx_draw_list_vblank(0);
-    assert(!cmd && !draw && !provide && !strcmp(psx_mod_draw_interpolation_reason(), "own_pictures"));
-    title_provider = 0; backend = GR_BACKEND_VULKAN;
+    assert(!cmd && !draw && provide == titles_own && !strcmp(psx_mod_draw_interpolation_reason(), "own_pictures"));
+    provide = NULL; backend = GR_BACKEND_VULKAN;
     psx_draw_list_vblank(0);
     assert(!cmd && !draw && !provide && !strcmp(psx_mod_draw_interpolation_reason(), "not_opengl"));
     return 0;

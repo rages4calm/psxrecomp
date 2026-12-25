@@ -93,7 +93,9 @@ int psx_presentation_gpu_output_ready(uint64_t output_version);
 typedef int (*PsxPresentationProvider)(void *user,int display_x,int display_y,
     int width,int height,int repeated,int output_crop[4]);
 void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *user);
+/* Any thread, without waiting for the renderer. */
 int psx_presentation_gpu_has_provider(void);
+PsxPresentationProvider psx_presentation_gpu_provider(void);
 /* The provider's own number for the native presents from now on (emulation
  * thread). Inside the provider: the number of the present it is asked about,
  * also when the render thread is behind or has left presents out. */

@@ -29,7 +29,7 @@ static GLint s_pgpu_maskset,s_pgpu_semimode,s_pgpu_semipass;
 static GLint s_pgpu_zbias[2];      /* geometry, textured */
 static GLint s_pgpu_place[2][3];   /* geometry, textured: u_xoff, u_xscale, u_xcenter */
 static GLint s_pgpu_bcls[2],s_pgpu_badd;
-static PsxPresentationProvider s_pgpu_provider;
+static _Atomic(PsxPresentationProvider) s_pgpu_provider;  /* set with the context held, read anywhere */
 static void *s_pgpu_provider_user;
 static uint64_t s_pgpu_output_version=1;
 static void *s_pgpu_output_fence;
@@ -141,9 +141,8 @@ void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *us
     vk_geometry_set_provider(provider,user);
 #endif
 }
-int psx_presentation_gpu_has_provider(void) {
-    GL_RT_SYNC("presentation_has_provider");return s_pgpu_provider!=NULL;
-}
+PsxPresentationProvider psx_presentation_gpu_provider(void) { return atomic_load(&s_pgpu_provider); }
+int psx_presentation_gpu_has_provider(void) { return psx_presentation_gpu_provider()!=NULL; }
 void psx_presentation_gpu_tag_present(uint64_t tag) { s_present_tag_record=tag; }
 uint64_t psx_presentation_gpu_present_tag(void) {
     return rth_replaying()?s_present_tag_replay:s_present_tag_record;

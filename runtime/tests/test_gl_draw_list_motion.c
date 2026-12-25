@@ -332,6 +332,7 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
     if (threaded) {
         /* Two flips between two presents: the same rectangle, a new picture. */
         vblank();                           /* gives the context back to the render thread */
+        check(psx_presentation_gpu_has_provider() == on && !rt_held(), "asking for a provider takes no context");
         psx_present_seq_start(2);
         for (int m = 60; m <= 80; m += 10) {
             picture(m);
