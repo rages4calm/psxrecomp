@@ -56,9 +56,9 @@ void menu_setting_apply(const std::string& id, const std::string& value) {
         apply_present_cadence();
         log_present_cadence();
     } else if (id == "video.window_width") {
-        if (number > 0 && sdl_window && s_window_fullscreen.mode == 0) {
-            SDL_SetWindowSize(sdl_window, number, number * g_output.den / g_output.num);
+        if (sdl_window && s_window_fullscreen.mode == 0) {
             g_video_win_w = number;
+            window_size_apply();
         }
     } else if (id == "audio.volume") {
         host_volume_set(number);
@@ -165,7 +165,7 @@ int menu_setting_change(const char* id, const char* value) {
     /* One resolution choice, as the look row and the launcher save it. */
     if (!std::strcmp(id, "video.internal_resolution")) edits.push_back({"video.dynamic_resolution", "", true});
     const std::string shown = value ? std::string(value) : menu_setting_title(id);
-    const bool live = menu_setting_is_live(id) && !(shown == "0" && !std::strcmp(id, "video.window_width"));
+    const bool live = menu_setting_is_live(id);
     std::lock_guard<std::mutex> lk(g_look_mu);
     if (live) g_menu_live[id] = shown;
     g_look_pending.insert(g_look_pending.end(), edits.begin(), edits.end());

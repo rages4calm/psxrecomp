@@ -1023,8 +1023,12 @@ the pixels to show it. Native keeps the window exactly as before.
 `supersampling = N` (game.toml) renders at N times the native resolution per
 axis and downsamples to the window, 1 to 32; 1 (the default) is native and
 unchanged. It is the title's legacy form of the baseline: an
-`internal_resolution`, or the player's choice, supersedes it. `settings.toml`
-`window_width` accepts 640 to 7680.
+`internal_resolution`, or the player's choice, supersedes it.
+
+`settings.toml` `window_width` accepts 640 to 7680. The window opens, and changes
+from the menu, at that width; a picture that would not fit with its title bar into
+the usable area of the display the window is on is made smaller and moved inside.
+The file keeps the chosen number.
 
 ### Bloom (`bloom`)
 

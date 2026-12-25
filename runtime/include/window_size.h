@@ -1,4 +1,4 @@
-/* window_size.h — the game window's opening size.
+/* window_size.h — the game window's size, when it opens and when it changes.
  *
  * Pure arithmetic over the display's usable bounds, kept out of main.cpp so a
  * test can pin it without SDL.
@@ -39,4 +39,19 @@ static inline void psx_window_size(int* w, int* h, int num, int den,
     }
     *w = width;
     *h = width * den / num;
+}
+
+/* The same for an open window, *x, *y being where its client area starts: moved
+ * only as far as it takes to lie inside the usable area with `title` lines (the
+ * title bar) above it. A picture too tall for both gets smaller. */
+static inline void psx_window_place(int* x, int* y, int* w, int* h, int num, int den, int title,
+                                    int bounds_x, int bounds_y, int bounds_w, int bounds_h) {
+    psx_window_size(w, h, num, den, 1, bounds_w, bounds_h);
+    bounds_y += title;
+    bounds_h -= title;
+    psx_window_size(w, h, num, den, 1, bounds_w, bounds_h);
+    if (*x + *w > bounds_x + bounds_w) *x = bounds_x + bounds_w - *w;
+    if (*x < bounds_x)                 *x = bounds_x;
+    if (*y + *h > bounds_y + bounds_h) *y = bounds_y + bounds_h - *h;
+    if (*y < bounds_y)                 *y = bounds_y;
 }

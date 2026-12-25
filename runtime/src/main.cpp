@@ -2326,6 +2326,28 @@ static void clamp_window_aspect(int* w, int* h, int num, int den) {
                     have_bounds ? bounds.w : 0, have_bounds ? bounds.h : 0);
 }
 
+/* Give the open window the player's width (g_video_win_w), limited to the
+ * display it is on. The number itself is kept: a larger display gets it. */
+static void window_size_apply(void) {
+#if !defined(__ANDROID__)   /* the window is the whole screen there */
+    SDL_Rect usable;
+    int x = 0, y = 0, old_w = 0, old_h = 0, title = 0;
+    SDL_GetWindowPosition(sdl_window, &x, &y);
+    SDL_GetWindowSize(sdl_window, &old_w, &old_h);
+    int new_x = x, new_y = y, w = g_video_win_w, h = 0;
+    if (SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(sdl_window), &usable) == 0 &&
+        usable.w > 0 && usable.h > 0) {
+        (void)SDL_GetWindowBordersSize(sdl_window, &title, nullptr, nullptr, nullptr);
+        psx_window_place(&new_x, &new_y, &w, &h, g_output.num, g_output.den, title,
+                         usable.x, usable.y, usable.w, usable.h);
+    } else {
+        psx_window_size(&w, &h, g_output.num, g_output.den, 0, 0, 0);
+    }
+    if (new_x != x || new_y != y) SDL_SetWindowPosition(sdl_window, new_x, new_y);
+    if (w != old_w || h != old_h) SDL_SetWindowSize(sdl_window, w, h);
+#endif
+}
+
 static int aspect_gcd(int a, int b) {
     while (b) { int t = a % b; a = b; b = t; }
     return a > 0 ? a : 1;
@@ -20353,10 +20375,8 @@ int mh_session_set(int setting, int value) {
 void ovl_session_service(void) {
     if (const int scale = g_ovl_sess_scale.exchange(0)) {
         if (sdl_window && s_window_fullscreen.mode == 0) {
-            const int w = scale * 320;
-            SDL_SetWindowSize(sdl_window, w,
-                              w * g_output.den / g_output.num);
-            g_video_win_w = w;
+            g_video_win_w = scale * 320;
+            window_size_apply();
         }
     }
     const int volume = g_ovl_sess_volume.exchange(-1);
@@ -20782,13 +20802,11 @@ static int runtime_menu_setting_set(void*, int setting, int value) {
         g_fullscreen_run = 0;
         apply_present_cadence();
         return 1;
-    case PSX_MENU_SETTING_WINDOW_SCALE: {
+    case PSX_MENU_SETTING_WINDOW_SCALE:
         if (!sdl_window || s_window_fullscreen.mode != 0 || value < 1 || value > 4) return 0;
-        const int w = value * 320;
-        SDL_SetWindowSize(sdl_window, w, w * g_output.den / g_output.num);
-        g_video_win_w = w;
+        g_video_win_w = value * 320;
+        window_size_apply();
         return 1;
-    }
     case PSX_MENU_SETTING_VOLUME:
         if (value < 0 || value > 100) return 0;
         host_volume_set(value);
@@ -24839,6 +24857,7 @@ session_reboot:
         if (psx_capture_failed()) return 2;
     }
     s_window_fullscreen = {};
+    if (!psx_capture_requested()) window_size_apply();   /* now with its title bar, on its display */
     if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen,
                                   g_fullscreen_run ? g_fullscreen_run : g_fullscreen) != 0)
         std::fprintf(stderr, "Fullscreen setup failed: %s\n", SDL_GetError());
