@@ -52,8 +52,13 @@ static inline FILE *psx_player_file_open(const char *path, int *missing) {
 
 /* Replace the file with these bytes. 0: it still holds what it held. */
 static inline int psx_player_file_store(const char *path, const void *data, size_t size) {
-    for (int tried = 0; !recomp_atomic_file_store(path, data, size); ++tried)
+    for (int tried = 0; !recomp_atomic_file_store(path, data, size); ++tried) {
+#ifdef _WIN32   /* waiting does not make a protected file writable */
+        const DWORD attributes = GetFileAttributesA(path);
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY)) return 0;
+#endif
         if (!psx_player_file_again(tried)) return 0;
+    }
     return 1;
 }
 
@@ -88,6 +93,21 @@ inline bool write_player_file(const std::filesystem::path& path, const std::stri
     if (std::filesystem::is_symlink(path, ec)) target = std::filesystem::canonical(path, ec);
     if (target.empty()) target = path;
     return psx_player_file_store(psx_path::utf8(target).c_str(), text.data(), text.size()) != 0;
+}
+
+/* Move a broken file out of the way, beside itself: name.bad, or .bad2, .bad3
+ * when an earlier one is there, which may hold the player's choices. Returns
+ * its new place, empty when it could not be moved. */
+inline std::filesystem::path set_aside_player_file(const std::filesystem::path& path) {
+    std::error_code ec;
+    std::filesystem::path bad = path;
+    bad += ".bad";
+    for (int n = 2; std::filesystem::exists(bad, ec); ++n) {
+        bad = path;
+        bad += ".bad" + std::to_string(n);
+    }
+    std::filesystem::rename(path, bad, ec);
+    return ec ? std::filesystem::path() : bad;
 }
 
 }  // namespace psx

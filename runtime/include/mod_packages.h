@@ -522,6 +522,9 @@ public:
      * choices in it are then not known, and save_state() refuses to replace
      * it until a load_state() succeeds. */
     bool load_state(std::string* error = nullptr);
+    /* The last load_state() read the file and it is damaged: move it beside
+     * itself. False otherwise, also for a file of a newer build. */
+    bool set_aside_broken_state(std::filesystem::path* now_at = nullptr);
     bool save_state(std::string* error = nullptr) const;
     /* Quick Mods card membership: the saved player choice, else the
      * manifest's quick flag. Never changes activation or the fingerprint. */
@@ -667,6 +670,7 @@ private:
     std::map<std::string, bool> quick_visibility_;   /* "package/feature" */
     std::map<std::string, std::filesystem::path> sources_;
     bool state_unread_ = false;
+    bool state_broken_ = false;
 };
 
 bool mod_register_builtin_resolver(const std::string& id, ModBuiltinResolver resolver);

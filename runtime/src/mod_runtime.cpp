@@ -1852,6 +1852,10 @@ bool mod_runtime_netplay_content_negotiation() {
  * API answers (defined with the overrides below). */
 void reset_live_option_overrides();
 
+bool mod_runtime_set_aside_broken_choices(std::filesystem::path* now_at) {
+    return state().manager.set_aside_broken_state(now_at);
+}
+
 bool mod_runtime_initialize(const std::filesystem::path& root,
                             const std::string& game_id,
                             uint32_t game_entry_pc,

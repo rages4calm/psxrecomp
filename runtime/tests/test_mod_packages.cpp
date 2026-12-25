@@ -173,15 +173,28 @@ int main() {
             check(lost.set_enabled("ship.mod", false, &error) && !lost.save_state(&error),
                   "a choice must not replace a state.toml that was not read");
             check(read_text(state) == text, "a state.toml that was not read must stay as it is");
+            fs::path kept;
+            check(lost.set_aside_broken_state(&kept) && !fs::exists(state) && read_text(kept) == text,
+                  "a damaged state.toml must be kept under another name");
+            ModPackageManager next(own);
+            check(next.scan(&error) && next.load_state(&error) && next.selections().empty(),
+                  "the start after that must have the defaults");
             put(good);
-            check(lost.load_state(&error) && lost.save_state(&error) &&
+            check(lost.load_state(&error) && !lost.set_aside_broken_state() && lost.save_state(&error) &&
                   read_text(state).find("other.mod") != std::string::npos,
                   "a state.toml that can be read again must be saved again");
         }
+        check(fs::exists(own / "state.toml.bad") && fs::exists(own / "state.toml.bad3"),
+              "an earlier damaged file must stay");
+        put("format_version = 99\n");
+        ModPackageManager newer(own);
+        check(newer.scan(&error) && !newer.load_state(&error) && !newer.set_aside_broken_state() && fs::exists(state),
+              "a newer build's state.toml must stay where it is");
         fs::remove(state);
         fs::create_directory(state);    /* there, but nothing can open it */
         ModPackageManager held(own);
-        check(held.scan(&error) && !held.load_state(&error) && !held.save_state(&error) && fs::is_directory(state),
+        check(held.scan(&error) && !held.load_state(&error) && !held.save_state(&error) &&
+              !held.set_aside_broken_state() && fs::is_directory(state),
               "a state.toml that cannot be opened must be reported and kept");
         fs::remove_all(root / "program", ec);
         fs::remove_all(root / "data", ec);

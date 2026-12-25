@@ -21,6 +21,9 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
                             std::string* error = nullptr,
                             /* The program folder's mods, when root is elsewhere. */
                             const std::filesystem::path& shipped_root = {});
+/* After an initialize that failed on a damaged state.toml: keep the file under
+ * another name, so that the next start has the defaults. */
+bool mod_runtime_set_aside_broken_choices(std::filesystem::path* now_at);
 bool mod_runtime_commit(const std::filesystem::path& disc_path = {},
                         std::string* error = nullptr,
                         bool save_selection = true);

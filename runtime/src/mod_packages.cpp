@@ -3150,6 +3150,7 @@ bool ModPackageManager::load_state(std::string* error) {
     std::string text;
     const psx::PlayerFile file = psx::read_player_file(path, text);
     state_unread_ = file != psx::PlayerFile::Missing;
+    state_broken_ = false;
     if (!state_unread_) return true;
     if (file == psx::PlayerFile::Unreadable) {
         set_error(error, path.string() + ": the file could not be opened");
@@ -3159,8 +3160,11 @@ bool ModPackageManager::load_state(std::string* error) {
         std::istringstream in(text);
         const toml::value cfg = toml::parse(in, "state.toml");
         const int64_t version = toml::find<int64_t>(cfg, "format_version");
-        if (version != 1 && version != 2)
-            throw std::runtime_error("unsupported state format_version");
+        if (version > 2) {
+            set_error(error, path.string() + ": it is from a newer version of the program");
+            return false;
+        }
+        if (version < 1) throw std::runtime_error("unsupported state format_version");
         if (cfg.contains("quick_mods")) {
             for (const auto& [key, value] : toml::find(cfg, "quick_mods").as_table())
                 if (value.is_boolean()) quick_visibility_[key] = value.as_boolean();
@@ -3241,9 +3245,19 @@ bool ModPackageManager::load_state(std::string* error) {
         state_unread_ = false;
         return true;
     } catch (const std::exception& ex) {
+        state_broken_ = true;
         set_error(error, path.string() + ": " + ex.what());
         return false;
     }
+}
+
+bool ModPackageManager::set_aside_broken_state(std::filesystem::path* now_at) {
+    if (!state_broken_) return false;
+    const fs::path bad = psx::set_aside_player_file(root_ / "state.toml");
+    if (bad.empty()) return false;
+    state_unread_ = state_broken_ = false;
+    if (now_at) *now_at = bad;
+    return true;
 }
 
 bool ModPackageManager::save_state(std::string* error) const {
