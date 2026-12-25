@@ -116,6 +116,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "gpu_vk_renderer.h"
 #include "frame_pacing.h"
 #include <retro_presentation/aspect.hpp>
+#include "base_aspect.h"
 #include "present_sync.h"
 #include "latency_ring.h"
 #include "sio.h"
@@ -1608,7 +1609,7 @@ static int           g_hotkey_pad_fast_forward = 1528;   /* select + l1 (hold) *
 static int           g_hotkey_pad_fast_forward_toggle = 0; /* unbound: latch fast-forward */
 /* Direct host shortcuts the running title allows (bit per PSX_MOD_SHORTCUT_*,
  * psx_mod_allow_direct_shortcut); cleared at every mod session start. */
-static uint32_t      g_direct_shortcut_allowed = 0;
+static std::atomic<uint32_t> g_direct_shortcut_allowed{0};
 /* SDL buttons of P1's gamepad (or the debug host layer) currently claimed by
  * a direct shortcut and removed from the guest pad; see psx_hotkey_pad.h. */
 static uint32_t      g_p1_claimed_buttons = 0;
@@ -1625,6 +1626,11 @@ static int           g_title_select_shortcuts = 1;
 extern "C" int psx_mod_allow_direct_shortcut(uint32_t shortcut) {
     if (shortcut > PSX_MOD_SHORTCUT_FAST_FORWARD_TOGGLE) return 0;
     g_direct_shortcut_allowed |= 1u << shortcut;
+    return 1;
+}
+extern "C" int psx_mod_disallow_direct_shortcut(uint32_t shortcut) {
+    if (shortcut > PSX_MOD_SHORTCUT_FAST_FORWARD_TOGGLE) return 0;
+    g_direct_shortcut_allowed &= ~(1u << shortcut);
     return 1;
 }
 
@@ -1853,12 +1859,6 @@ static Aspect g_preferred_base = kOriginalAspect;
 static Aspect g_picture = kOriginalAspect;
 static Aspect g_output = kOriginalAspect;
 static Aspect g_projection = kOriginalAspect;
-
-static int valid_base_aspect(const char* text) {
-    Aspect a{};
-    return retro::presentation::parse_aspect(text, a) &&
-           2 * a.num >= a.den && a.num <= 4 * a.den;
-}
 
 static void select_base_aspect(const char* text) {
 #ifndef PSX_SPEEDRUN
@@ -2523,6 +2523,26 @@ static void update_adaptive_widescreen() {
     }
 
     refresh_widescreen_projection();
+}
+
+/* The player picked another base_aspect in the running game. A window that has
+ * the old shape takes the new one, as it would at the next start. */
+static void base_aspect_apply_live(const char* text) {
+    select_base_aspect(text);
+    if (psx_netplay_active()) return;   /* a shared session keeps 4:3 */
+    const Aspect old = g_output;
+    g_picture = g_preferred_base;
+    apply_display_aspect();
+    if (sdl_renderer) {
+        g_logical_w = (int)((int64_t)480 * g_output.num * g_video_scale / g_output.den);
+        SDL_RenderSetLogicalSize(sdl_renderer, g_logical_w, 480 * g_video_scale);
+    }
+    g_ws_projection_mode = -1;
+    refresh_widescreen_projection();
+    if (!sdl_window || s_window_fullscreen.mode != 0 || (!wider(old, g_output) && !wider(g_output, old))) return;
+    int w = 0, h = 0;
+    SDL_GetWindowSize(sdl_window, &w, &h);
+    if (std::llabs((int64_t)w * old.den - (int64_t)h * old.num) <= old.num + old.den) window_size_apply();
 }
 
 /* SDL GL attributes are global inputs to the next context creation.  Set the
@@ -10091,6 +10111,16 @@ static int* hotkey_pad_binding_slot(int shortcut) {
     }
 }
 
+static const char* const kPadShortcuts[PSX_ASSIST_BIND_COUNT] = {
+    "rewind", "save_state_menu", "fast_forward", "fast_forward_toggle",
+};
+/* The binding settings.toml calls hotkeys.<shortcut>_pad, else nullptr. */
+static int* hotkey_pad_setting_slot(const std::string& id) {
+    for (int i = 0; i < PSX_ASSIST_BIND_COUNT; ++i)
+        if (id == std::string("hotkeys.") + kPadShortcuts[i] + "_pad") return hotkey_pad_binding_slot(i);
+    return nullptr;
+}
+
 /* A shortcut's pad binding before the player picks one: the title's direct
  * button, else its Select combination unless the title turned those off. */
 static int title_pad_default(int shortcut) {
@@ -10110,12 +10140,9 @@ static int title_pad_default(int shortcut) {
  * launcher captures it as one button. */
 static void apply_title_direct_shortcut(const std::string& shortcut,
                                         const std::string& button) {
-    static const char* const kNames[PSX_ASSIST_BIND_COUNT] = {
-        "rewind", "save_state_menu", "fast_forward", "fast_forward_toggle",
-    };
     int index = -1;
     for (int i = 0; i < PSX_ASSIST_BIND_COUNT; ++i)
-        if (shortcut == kNames[i]) index = i;
+        if (shortcut == kPadShortcuts[i]) index = i;
     const int code = (int)SDL_GameControllerGetButtonFromString(button.c_str());
     if (index < 0 || code < 0 || code >= SDL_CONTROLLER_BUTTON_MAX || code >= 32) {
         std::fprintf(stderr,
@@ -22500,6 +22527,10 @@ int main(int argc, char** argv) {
         s_player_setting_titles["controller.p1_deadzone"] = player_setting_text(player_deadzone[0]);
         s_player_setting_titles["hotkeys.fast_forward_speed"] = player_fast_forward_text(g_fast_forward_preference);
         s_player_setting_titles["hotkeys.fast_forward_mode"] = player_fast_forward_mode_text(g_fast_forward_toggle_mode);
+        for (int i = 0; i < PSX_ASSIST_BIND_COUNT; ++i)
+            s_player_setting_titles[std::string("hotkeys.") + kPadShortcuts[i] + "_pad"] =
+                player_setting_text(*hotkey_pad_binding_slot(i));
+        s_player_setting_titles["video.base_aspect"] = base_aspect_text();
         s_player_settings_vulkan = vulkan_offered;
         player_settings_offer_devices(g_title_special_devices);
 #if !defined(RECOMP_LAUNCHER)

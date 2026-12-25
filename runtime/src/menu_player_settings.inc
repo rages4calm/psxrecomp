@@ -22,7 +22,8 @@ bool menu_setting_is_live(const std::string& id) {
            id == "controller.select_shortcuts" ||
            id == "controller.experimental_jogcon_force_feedback_invert" ||
            id == "controller.mouse_sensitivity" || id == "controller.mouse_capture" ||
-           id == "hotkeys.fast_forward_speed" || id == "hotkeys.fast_forward_mode";
+           id == "hotkeys.fast_forward_speed" || id == "hotkeys.fast_forward_mode" ||
+           id == "video.base_aspect" || hotkey_pad_setting_slot(id);
 }
 /* Main thread: value is valid for id, or the title's own. */
 void menu_setting_apply(const std::string& id, const std::string& value) {
@@ -108,6 +109,12 @@ void menu_setting_apply(const std::string& id, const std::string& value) {
         /* The key that locked fast forward no longer unlocks it. */
         if (g_fast_forward_toggle_mode && !toggle) g_manual_turbo_latched = 0;
         g_fast_forward_toggle_mode = toggle;
+    } else if (id == "video.base_aspect") {
+        base_aspect_apply_live(value.c_str());
+    } else if (int* binding = hotkey_pad_setting_slot(id)) {
+        /* The button that locked fast forward may be the one taken away. */
+        if (binding == &g_hotkey_pad_fast_forward_toggle && *binding != number) g_manual_turbo_latched = 0;
+        *binding = number;
     }
 }
 /* Main thread, each frame. A posted value stays in g_menu_live until the

@@ -133,6 +133,12 @@ static void picture(int source) {
     if (!wide) {
         gl_renderer_set_base_aspect(8, 7); gl_renderer_set_display_aspect(8, 7);
         compare(source, "another picture shape");
+        gl_renderer_set_base_aspect(16, 9); gl_renderer_set_display_aspect(16, 9);
+        compare(source, "stretched to 16:9");
+        PsxHostPicture at;
+        check(psx_host_picture(&at) && at.x == 0.f && at.w == (source == CUT_MOVIE ? 855.f : 900.f),
+              "stretched: the pointer's picture too");
+        check(source == CUT_MOVIE || (s_seen.x0 == 0 && s_seen.x1 == 899), "stretched: the full width");
         gl_renderer_set_base_aspect(4, 3); gl_renderer_set_display_aspect(4, 3);
     } else {
         gl_renderer_set_display_aspect(4, 3);

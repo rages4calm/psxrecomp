@@ -252,7 +252,7 @@ int main() {
         else if (spec.kind == PlayerKind::ResolutionFloor) value = "2x";
         else if (spec.kind == PlayerKind::Choice) value = std::string(spec.choices).substr(0, std::string(spec.choices).find(','));
         else if (spec.minimum > 1) value = player_setting_text((long long)spec.minimum);
-        for (const char* other : {"50", "480"})  /* settings that take only some numbers */
+        for (const char* other : {"50", "480", "16:9"})  /* settings that take only some numbers */
             if (!player_menu_setting_accepts(spec, value)) value = other;
         assert(player_menu_setting_accepts(spec, value));
         PlayerPreferences prefs;
@@ -321,6 +321,14 @@ int main() {
     assert(!player_menu_setting_accepts(*player_menu_setting("hotkeys.fast_forward_speed"), "5.5"));
     assert(!player_menu_setting_accepts(*player_menu_setting("hotkeys.fast_forward_mode"), "off"));
     assert(!player_menu_setting_accepts(*player_menu_setting("video.window_width"), "100"));
+    for (const char* bad : {"22", "99", "112", "999", "1000", "-1", "1.5", "2098152"})
+        assert(!player_menu_setting_accepts(*player_menu_setting("hotkeys.rewind_pad"), bad));
+    for (const char* good : {"0", "21", "100", "111", "1001", "1272", "2098151"})
+        assert(player_menu_setting_accepts(*player_menu_setting("hotkeys.fast_forward_toggle_pad"), good));
+    for (const char* bad : {"", "16", "16:", "1:3", "5:1", "0:9", "16:9 ", "wide"})
+        assert(!player_menu_setting_accepts(*player_menu_setting("video.base_aspect"), bad));
+    for (const char* good : {"4:3", "16:9", "2340:1080", "1:2", "4:1"})
+        assert(player_menu_setting_accepts(*player_menu_setting("video.base_aspect"), good));
     assert(!player_menu_setting_accepts(*player_menu_setting("video.renderer"), "vulkan"));
     s_player_settings_vulkan = true;
     assert(player_menu_setting_accepts(*player_menu_setting("video.renderer"), "vulkan"));

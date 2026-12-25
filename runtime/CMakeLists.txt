@@ -88,6 +88,7 @@ if(BUILD_TESTING)
     target_include_directories(player_settings_store_test PRIVATE include ../recompiler/src
         ../recompiler/include ../recompiler/lib/fmt/include ../recompiler/lib/toml11)
     target_compile_definitions(player_settings_store_test PRIVATE FMT_HEADER_ONLY=1)
+    target_link_libraries(player_settings_store_test PRIVATE retro-runtime::presentation)
     target_compile_options(player_settings_store_test PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang>:-UNDEBUG> $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
     add_test(NAME player_settings_store_test COMMAND player_settings_store_test)
@@ -97,6 +98,7 @@ if(BUILD_TESTING)
         target_include_directories(player_settings_provider_test PRIVATE include ../recompiler/src
             ../recompiler/include ../recompiler/lib/fmt/include ../recompiler/lib/toml11 "${RECOMP_UI_ROOT}/src")
         target_compile_definitions(player_settings_provider_test PRIVATE RECOMP_LAUNCHER FMT_HEADER_ONLY=1)
+        target_link_libraries(player_settings_provider_test PRIVATE retro-runtime::presentation)
         target_compile_options(player_settings_provider_test PRIVATE
             $<$<CXX_COMPILER_ID:GNU,Clang>:-UNDEBUG> $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
         add_test(NAME player_settings_provider_test COMMAND player_settings_provider_test)
@@ -817,6 +819,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             add_test(NAME pause_loop_pad_release_test COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pause_loop_pad_release.py
                 --cxx ${CMAKE_CXX_COMPILER})
+            add_test(NAME menu_live_settings_test COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_menu_live_settings.py
+                --cxx ${CMAKE_CXX_COMPILER}
+                --presentation "${RECOMP_SHARED_CORE_ROOT}/recomp-presentation-core/include")
         endif()
         add_test(NAME guest_implementation_binding_test COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_guest_implementation.py"

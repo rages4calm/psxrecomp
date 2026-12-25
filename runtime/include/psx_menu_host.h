@@ -78,9 +78,18 @@ enum { PSX_MENU_SESSION_RESTART_GAME = 5,
  *   audio.volume        0..100
  *   hotkeys.fast_forward_speed  1..5 times real time, in tenths
  *   hotkeys.fast_forward_mode   hold, toggle
+ *   hotkeys.rewind_pad, hotkeys.save_state_menu_pad, hotkeys.fast_forward_pad,
+ *   hotkeys.fast_forward_toggle_pad   controller bindings, the numbers of
+ *                       psx_hotkey_pad.h (0 unbound)
+ *   video.base_aspect   W:H, 1:2 to 4:1: the shape the original 4:3 picture
+ *                       is shown in, menus and movies included. 16:9 stretches
+ *                       it over a 16:9 screen; a wide view that is no wider
+ *                       than this is then off.
  * A setting of a controller device is known only when the title offers the
  * device. Environment and command-line overrides still win. */
 #define PSX_MENU_HOST_HAS_PLAYER_SETTINGS 1
+#define PSX_MENU_HOST_HAS_PAD_SHORTCUTS 1   /* hotkeys.*_pad */
+#define PSX_MENU_HOST_HAS_BASE_ASPECT 1     /* video.base_aspect; refused in PSX_SPEEDRUN builds */
 #define PSX_MENU_SETTING_REFUSED 0    /* unknown, not valid, or not now (netplay) */
 #define PSX_MENU_SETTING_LIVE 1       /* saved, in effect from the next frame */
 #define PSX_MENU_SETTING_AT_RESTART 2 /* saved for the next start */

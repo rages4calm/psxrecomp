@@ -3,6 +3,7 @@
 #ifndef PSX_PLAYER_SETTINGS_STORE_INC
 #define PSX_PLAYER_SETTINGS_STORE_INC
 #include <cstdio>
+#include "base_aspect.h"
 #include "fast_forward.h"
 #include "host_overlay.h"
 #include "internal_resolution.h"
@@ -31,6 +32,13 @@ const PlayerSpec kMenuPlayerSettings[] = {
     {"controller","p1_deadzone","Stick dead zone (0-32767)","General",PlayerKind::Integer,0,32767,""},
     {"hotkeys","fast_forward_speed","Fast-forward speed (1-5)","General",PlayerKind::Number,1,5,""},
     {"hotkeys","fast_forward_mode","Fast-forward key","General",PlayerKind::Choice,0,0,"hold,toggle"},
+    {"hotkeys","rewind_pad","Rewind on the controller","General",PlayerKind::Integer,0,PSXRecompV4::PAD_BIND_MAX-1,""},
+    {"hotkeys","save_state_menu_pad","Save states on the controller","General",PlayerKind::Integer,0,PSXRecompV4::PAD_BIND_MAX-1,""},
+    {"hotkeys","fast_forward_pad","Fast forward on the controller","General",PlayerKind::Integer,0,PSXRecompV4::PAD_BIND_MAX-1,""},
+    {"hotkeys","fast_forward_toggle_pad","Lock fast forward on the controller","General",PlayerKind::Integer,0,PSXRecompV4::PAD_BIND_MAX-1,""},
+#ifndef PSX_SPEEDRUN
+    {"video","base_aspect","Shape of the original picture (W:H, 1:2 to 4:1)","Display",PlayerKind::Text,0,0,""},
+#endif
 };
 std::filesystem::path s_player_settings_path;
 std::map<std::string,std::string> s_player_setting_values;
@@ -76,8 +84,17 @@ const PlayerSpec* player_menu_setting(const char* id) {
     const PlayerSpec* spec=player_setting_named(id);
     return spec && player_setting_listed(*spec)?spec:nullptr;
 }
+/* A binding some controller can have (psx_hotkey_pad.h): none, one of the 21
+ * buttons, one of the 6 axes either way, or a combination. */
+bool player_pad_binding_valid(int binding) {
+    return binding==0 || (binding>=1 && binding<=21) || (binding>=100 && binding<112) || binding>1000;
+}
 bool player_menu_setting_accepts(const PlayerSpec& spec,const std::string& value) {
     if (!PSXRecompV4::player_setting_valid(spec,value)) return false;
+    const std::string id=PSXRecompV4::player_setting_id(spec);
+    if (id=="video.base_aspect") return valid_base_aspect(value.c_str());
+    if (!std::strcmp(spec.section,"hotkeys") && id.size()>4 && !id.compare(id.size()-4,4,"_pad"))
+        return player_pad_binding_valid((int)std::strtod(value.c_str(),nullptr));
     return value!="vulkan" || s_player_settings_vulkan;
 }
 /* Tenths, as text without binary rounding (1.1, not 1.1000000000000001). */
@@ -116,8 +133,13 @@ bool player_setting_typed_get(const PlayerPreferences& prefs,const std::string& 
     PLAYER_BOOL("controller.mouse_capture",mouse_capture)
     PLAYER_NUMBER("video.fov_scale",fov_scale)
     PLAYER_NUMBER("controller.mouse_sensitivity",mouse_sensitivity)
+    PLAYER_NUMBER("hotkeys.rewind_pad",hotkey_pad_rewind)
+    PLAYER_NUMBER("hotkeys.save_state_menu_pad",hotkey_pad_save_state_menu)
+    PLAYER_NUMBER("hotkeys.fast_forward_pad",hotkey_pad_fast_forward)
+    PLAYER_NUMBER("hotkeys.fast_forward_toggle_pad",hotkey_pad_fast_forward_toggle)
 #undef PLAYER_BOOL
 #undef PLAYER_NUMBER
+    if (id=="video.base_aspect" && valid_base_aspect(prefs.base_aspect.c_str())) { value=prefs.base_aspect; return true; }
     if (id=="video.renderer" && prefs.has_renderer) { value=player_renderer_text(prefs.renderer); return true; }
     if (id=="video.vsync" && prefs.has_vsync) { value=player_vsync_text(prefs.vsync); return true; }
     if (id=="video.fullscreen" && prefs.has_fullscreen) { value=player_setting_text(prefs.fullscreen); return true; }
@@ -144,8 +166,13 @@ void player_setting_typed_set(PlayerPreferences& prefs,const std::string& id,con
     PLAYER_BOOL("video.frame_generation",frame_generation)
     PLAYER_NUMBER("video.fov_scale",fov_scale)
     PLAYER_NUMBER("controller.mouse_sensitivity",mouse_sensitivity)
+    PLAYER_NUMBER("hotkeys.rewind_pad",hotkey_pad_rewind)
+    PLAYER_NUMBER("hotkeys.save_state_menu_pad",hotkey_pad_save_state_menu)
+    PLAYER_NUMBER("hotkeys.fast_forward_pad",hotkey_pad_fast_forward)
+    PLAYER_NUMBER("hotkeys.fast_forward_toggle_pad",hotkey_pad_fast_forward_toggle)
 #undef PLAYER_BOOL
 #undef PLAYER_NUMBER
+    if (id=="video.base_aspect") { prefs.base_aspect=value; return; }
     const int number=(int)std::strtod(value.c_str(),nullptr);
     if (id=="video.renderer") { prefs.renderer=value=="vulkan"?2:value=="opengl"?1:0; prefs.has_renderer=true; return; }
     if (id=="video.vsync") { prefs.vsync=value=="immediate"?0:value=="adaptive"?-1:value=="vrr"?2:1; prefs.has_vsync=true; return; }
@@ -174,8 +201,13 @@ void player_setting_typed_erase(PlayerPreferences& prefs,const std::string& id) 
     PLAYER_FIELD("audio.volume",volume)
     PLAYER_FIELD("hotkeys.fast_forward_speed",fast_forward_speed)
     PLAYER_FIELD("hotkeys.fast_forward_mode",fast_forward_mode)
+    PLAYER_FIELD("hotkeys.rewind_pad",hotkey_pad_rewind)
+    PLAYER_FIELD("hotkeys.save_state_menu_pad",hotkey_pad_save_state_menu)
+    PLAYER_FIELD("hotkeys.fast_forward_pad",hotkey_pad_fast_forward)
+    PLAYER_FIELD("hotkeys.fast_forward_toggle_pad",hotkey_pad_fast_forward_toggle)
     PLAYER_FIELD("memcard.dir",memcard_dir)
 #undef PLAYER_FIELD
+    if (id=="video.base_aspect") { prefs.base_aspect.clear(); return; }
     if (id=="controller.p1_deadzone") { player_deadzone_unshare(prefs); prefs.has_p_deadzone[0]=prefs.has_deadzone=false; return; }
     prefs.extra_player_settings.erase(id);
 }

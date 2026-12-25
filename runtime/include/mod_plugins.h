@@ -1497,7 +1497,7 @@ int psx_mod_set_pad_transform(uint32_t player, const PSXModPadTransform *transfo
  * not its mod is enabled. While allowed (and, for Rewind, while Rewind is
  * enabled) the runtime claims that host button: it is removed from P1's
  * guest pad, and a claim made while it is held lasts until it is released.
- * Call at mod activation; cleared at every mod/session reset. Returns 0 for
+ * Call it again in every session: a mod/session reset clears it. Returns 0 for
  * an unknown shortcut. Multi-button bindings are unaffected. */
 enum {
     PSX_MOD_SHORTCUT_REWIND = 0,
@@ -1506,6 +1506,11 @@ enum {
     PSX_MOD_SHORTCUT_FAST_FORWARD_TOGGLE = 3
 };
 int psx_mod_allow_direct_shortcut(uint32_t shortcut);
+/* Take that back: a one-button binding means Select + button again. A button
+ * held at that moment reaches the game once it is released. Both calls work
+ * at any time in a session, from any thread. */
+#define PSX_MOD_HAS_DISALLOW_DIRECT_SHORTCUT 1
+int psx_mod_disallow_direct_shortcut(uint32_t shortcut);
 
 /* Refuse local Rewind while the title is in a mode it must not rewind (e.g.
  * local split-screen multiplayer). While blocked, opening Rewind is refused
