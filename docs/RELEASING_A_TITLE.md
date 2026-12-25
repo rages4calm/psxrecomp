@@ -98,11 +98,17 @@ recordings and checkpoints always need the exact build.
 | `no_build_record` | the state is from before the build record existed |
 | `format_revision=`, `version=` | the save format |
 | `enhanced_profile=`, `codegen_flavor=`, `implementation_tag=` | how the game code runs |
-| `enhancement_memory=` | the extra memory that mods or enhancements use |
+| `enhancement_memory=` | the extra memory that mods or enhancements use (`want 00000000`: none is allocated yet) |
 | `host_provider=` | the mods or systems that keep their own data in the state |
 | `main_ram=` | 2 MiB or 8 MiB of main memory |
 | `resume_pc=` | it was saved inside the BIOS |
 | `execution_profile=`, `codegen_hash=`, `abi_tag=`, `codegen_ver=` | the exact build, where that is required |
+
+Title code that allocates extra memory (`psx_mod_alloc_guest_memory`,
+`psx_mod_alloc_gpu_dma_memory`) does so in a `psx_mod_register_session_start`
+callback, not when the game's own code first needs it. Until the memory is
+allocated, the title refuses its own good states, and states and rewind steps
+made that early do not load later.
 
 Before a release:
 

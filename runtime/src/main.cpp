@@ -23714,6 +23714,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr,"psxrecomp: %s\n",error);
             return false;
         }
+        mod_runtime_session_start();
         resolved_audio_buffer_ms = psx_audio_sync_target(configured_audio_buffer_ms);
         func_override_install();
         if (!psx_mod_immediate_session_valid()) {

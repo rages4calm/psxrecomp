@@ -4268,6 +4268,20 @@ size_t g_mod_counter_count = 0;
 uint64_t g_mod_counter_overflow = 0;
 }  // namespace
 
+static std::vector<PSXModActivationCallback>& session_starts() {
+    static std::vector<PSXModActivationCallback> callbacks;
+    return callbacks;
+}
+extern "C" int psx_mod_register_session_start(PSXModActivationCallback callback) {
+    auto& all = session_starts();
+    if (!callback) return 0;
+    if (std::find(all.begin(), all.end(), callback) == all.end()) all.push_back(callback);
+    return 1;
+}
+extern "C" void mod_runtime_session_start(void) {
+    for (const auto callback : session_starts()) callback();
+}
+
 extern "C" int psx_mod_register_command(const char* name, PSXModCommandFn fn) {
     return psx::mod_command_registry().add(name, fn);
 }

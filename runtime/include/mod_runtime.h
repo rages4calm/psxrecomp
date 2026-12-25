@@ -150,6 +150,8 @@ void mod_runtime_activate_plugins(void);
 void mod_runtime_note_vsync_forced_off(void);
 /* NULL on success; a non-NULL arming failure requires refusing this launch. */
 const char* mod_runtime_activation_error(void);
+/* Runs the callbacks of psx_mod_register_session_start(). */
+void mod_runtime_session_start(void);
 void mod_runtime_on_vblank(void);
 /* Host VBlank query for the active title's optional disc-request provider. */
 int mod_runtime_disc_request(int *ready);

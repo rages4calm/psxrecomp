@@ -41,6 +41,12 @@ int psx_mod_register_activation_plugin(const char* id,
  * and without a current feature/resource context. Never mutate guest state. */
 int psx_mod_register_session_reset_plugin(const char* id,
                                           PSXModActivationCallback callback);
+/* For title code outside any package: runs at every session start, after the
+ * packages have activated and before the guest runs or a save state is checked.
+ * Take guest memory here: a state loads only where the same sizes are allocated.
+ * Unless the title sets PSX_MOD_SESSION_RESOURCES, allocations of an earlier
+ * session stay, so allocate only once. Registering twice counts once. */
+int psx_mod_register_session_start(PSXModActivationCallback callback);
 int psx_mod_register_vblank_plugin(const char* id,
                                    PSXModVBlankCallback callback);
 int psx_mod_register_pcm_plugin(const char* id, PSXModPCMCallback callback);

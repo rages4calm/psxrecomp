@@ -130,7 +130,10 @@ extern "C" void psx_write_word(uint32_t address, uint32_t value) {
     ram[offset + 3] = (uint8_t)(value >> 24);
 }
 
-/* Mod writes are host stores (memory.c psx_host_write_*). */
+/* Mod reads and writes are host accesses (memory.c psx_host_*). */
+extern "C" uint8_t psx_host_read_byte(uint32_t address) { return psx_read_byte(address); }
+extern "C" uint16_t psx_host_read_half(uint32_t address) { return psx_read_half(address); }
+extern "C" uint32_t psx_host_read_word(uint32_t address) { return psx_read_word(address); }
 extern "C" void psx_host_write_byte(uint32_t address, uint8_t value) {
     psx_write_byte(address, value);
 }
@@ -230,6 +233,7 @@ extern "C" int gpu_ws_gte_sxy_recent(int32_t, int32_t) { return 0; }
 extern "C" void gpu_ws_set_shutter_open(uint32_t) {}
 extern "C" uint32_t gpu_ws_shutter_open(void) { return 65536u; }
 extern "C" void gpu_ws_set_fixed_frame(int) {}
+extern "C" void gpu_ws_set_edge_stretch(int) {}
 extern "C" void gpu_ws_tag_world_primitive(uint32_t, int) {}
 extern "C" void gpu_ws_set_adaptive_backdrop_preload(int) {}
 extern "C" int gpu_ws_configured_x_reveal(void) { return 0; }
@@ -629,8 +633,25 @@ static void test_commands(void) {
           "overflow preserves existing owned registrations");
 }
 
+static std::string session_calls;
+static void session_first(void) { session_calls += "1"; }
+static void session_second(void) { session_calls += "2"; }
+/* Title code has no package, so its session start does not depend on one. */
+static void test_session_start(void) {
+    check(!psx_mod_register_session_start(nullptr) &&
+          psx_mod_register_session_start(session_first) &&
+          psx_mod_register_session_start(session_second) &&
+          psx_mod_register_session_start(session_first), "session start callbacks register");
+    check(session_calls.empty(), "registration runs nothing");
+    mod_runtime_session_start();
+    check(session_calls == "12", "each callback runs once, in registration order");
+    mod_runtime_session_start();
+    check(session_calls == "1212", "and again for the next session");
+}
+
 int main(int argc, char** argv) {
     test_commands();
+    test_session_start();
     if (argc > 1 && std::string(argv[1]) == "--commands-only") {
         std::cout << "mod command tests: " << failures << " failures\n";
         return failures ? 1 : 0;
