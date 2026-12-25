@@ -2826,6 +2826,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME host_span_ring_test COMMAND host_span_ring_test)
 
+    add_executable(crash_signal_test tests/test_crash_signal.c src/crash_signal.c)
+    target_include_directories(crash_signal_test PRIVATE include)
+    add_test(NAME crash_signal_test COMMAND crash_signal_test)
+
     # The compile results of a start reach the run report. A driver
     # that prints compile_overlays.py's own lines runs through the real spawn,
     # pipe and parser on every platform.

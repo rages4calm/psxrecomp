@@ -2,7 +2,7 @@
 /* crash_trace.c — unified crash diagnostic dump.
  *
  * Writes a single JSON report file (psx_last_run_report.json) on:
- *   - signal (SIGSEGV / SIGABRT)
+ *   - signal (SIGSEGV / SIGABRT; crash_signal.c outside Windows)
  *   - Windows SEH unhandled exception
  *   - atexit
  *   - fail-fast psx_unknown_dispatch
@@ -42,6 +42,7 @@
 #include "psx_memory.h"
 #include "psx_bss.h"
 #include "crash_trace.h"
+#include "crash_signal.h"
 #include "psx_segment_miss.h"
 #include "host_report_path.h"
 #include "start_refusal.h"
@@ -1102,7 +1103,7 @@ void psx_fatal_halt(const char *reason) {
 
 #include <signal.h>
 
-static void psx_signal_handler(int sig) {
+static void psx_signal_report(int sig) {
     static char reason[64];
     snprintf(reason, sizeof(reason), "signal_%d", sig);
     psx_crash_trace_dump(reason, NULL);
@@ -1111,10 +1112,16 @@ static void psx_signal_handler(int sig) {
      * guards against overwriting an earlier fatal dump. */
     if (!g_psx_fatal_reason) g_psx_fatal_reason = reason;
     freeze_heartbeat_fatal_dump(reason);
+}
+
+#ifdef _WIN32
+static void psx_signal_handler(int sig) {
+    psx_signal_report(sig);
     /* Reraise default handler so debugger / OS can also act. */
     signal(sig, SIG_DFL);
     raise(sig);
 }
+#endif
 
 /* Default SIGINT/SIGTERM terminate without running atexit, so GCC/LLVM
  * never flush PGO profiles (train scripts use kill). Route those through
@@ -1162,8 +1169,10 @@ static void psx_atexit_handler(void) {
 }
 
 void psx_crash_trace_install_handlers(void) {
-#ifndef _WIN32
-    signal(SIGSEGV, psx_signal_handler);
+#ifdef _WIN32
+    signal(SIGABRT, psx_signal_handler);
+#else
+    psx_crash_signals_install(psx_signal_report);
 #endif
     /* Soft-exit on all hosts (incl. MinGW): MSYS2 kill -TERM must flush PGO. */
     signal(SIGINT, psx_soft_exit_handler);
@@ -1171,7 +1180,6 @@ void psx_crash_trace_install_handlers(void) {
 #ifdef SIGUSR1
     signal(SIGUSR1, psx_soft_exit_handler);
 #endif
-    signal(SIGABRT, psx_signal_handler);
 #ifdef _WIN32
     /* Let access violations reach the SEH filter with their faulting CONTEXT.
      * MinGW's SIGSEGV bridge discards EXCEPTION_POINTERS, reducing the report

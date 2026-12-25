@@ -556,6 +556,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/cosim.c
     ${PSXRECOMP_ROOT}/runtime/src/traps.c
     ${PSXRECOMP_ROOT}/runtime/src/crash_trace.c
+    ${PSXRECOMP_ROOT}/runtime/src/crash_signal.c
     ${PSXRECOMP_ROOT}/runtime/src/execution_counts.c
     ${PSXRECOMP_ROOT}/runtime/src/interp_report.c
     ${PSXRECOMP_ROOT}/runtime/src/live_commands.c

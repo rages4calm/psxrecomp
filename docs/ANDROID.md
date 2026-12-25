@@ -52,6 +52,10 @@ library, as for a release ([COMPILING_OVERLAYS.md](COMPILING_OVERLAYS.md)).
 - **Controls.** The game reads SDL gamepads. Touch buttons can be a virtual one
   (`SDL_AttachVirtualJoystick`, type gamepad), attached at any time.
 - **Messages** go to logcat with the tag `psxrecomp`.
+- **Crashes.** The first line in the log is `psxrecomp: crash: signal .. pc
+  program+0x..`, with the place inside `libmain.so`. The run report
+  (`psx_last_run_report.json`) follows, and then Android's own crash record,
+  which the app can read with `ActivityManager.getHistoricalProcessExitReasons`.
 
 ## Leaving the game and coming back
 

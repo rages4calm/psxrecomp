@@ -1870,13 +1870,14 @@ int autocompile_status_json(char *out, int cap) {
  * The run report is also written from a crash handler and from atexit, so
  * this must not wait: it takes the output lock only if it is free. Without the
  * lock the copy can be torn (a line half replaced); it is still bounded and
- * terminated, and "consistent" says 0. */
+ * terminated, and "consistent" says 0. The big buffers are static because a
+ * crash handler can have as little as 32 KB of stack (Android). */
 int autocompile_report_json(char *out, int cap) {
     static const char *names[] = { "idle", "running", "done", "?" };
-    AcFailClass classes[AC_FAIL_CLASS_MAX];
-    char tail_raw[AC_REPORT_TAIL_MAX + 1];
-    char esc[AC_FAIL_TEXT_MAX * 6 + 16];
-    char tail_esc[AC_REPORT_TAIL_MAX * 6 + 16];
+    static AcFailClass classes[AC_FAIL_CLASS_MAX];
+    static char tail_raw[AC_REPORT_TAIL_MAX + 1];
+    static char esc[AC_FAIL_TEXT_MAX * 6 + 16];
+    static char tail_esc[AC_REPORT_TAIL_MAX * 6 + 16];
     unsigned class_count, fail_lines, unclassed, ok, failed, skipped, results;
     int tail_len = 0, locked = 0, o = 0;
     if (!out || cap < 3) return 0;
