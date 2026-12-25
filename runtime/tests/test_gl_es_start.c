@@ -1,7 +1,8 @@
 /* The renderer's start on OpenGL ES (gpu_gl_es.h), on a real, hidden context,
  * with drivers made poorer than the real one: every shader that asks for an
- * extension refused, a call missing, or a shader refused in every form. It
- * needs nothing beyond ES 3.0, or it fails and gl_renderer_failure() says why.
+ * extension refused, a call missing, a shader refused in every form, or a
+ * surface too big for the memory. It needs nothing beyond ES 3.0, or it fails
+ * and gl_renderer_failure() says why.
  * Original source-owned scene; no retail payload. */
 #define PSX_GL_ES 1
 #include "psx_sdl.h"
@@ -16,12 +17,19 @@
 static struct {
     const char *refuse;      /* shaders with this text do not compile */
     const char *missing;     /* this entry point does not exist */
+    int max_height;          /* a higher surface runs out of memory when it is cleared */
+    int bad_fbo;             /* framebuffers are incomplete from this one on */
 } driver;
 static int refused_now, asked_for_3_1, second_colour_used;
 static void (APIENTRY *real_source)(GLuint, GLsizei, const char *const *, const GLint *);
 static void (APIENTRY *real_shader_iv)(GLuint, GLenum, GLint *);
 static void (APIENTRY *real_log)(GLuint, GLsizei, GLsizei *, char *);
 static void (APIENTRY *real_blend)(GLenum, GLenum, GLenum, GLenum);
+static void (APIENTRY *real_storage)(GLenum, GLenum, GLsizei, GLsizei);
+static void (APIENTRY *real_clear)(GLbitfield);
+static GLenum (APIENTRY *real_error)(void);
+static GLenum (APIENTRY *real_status)(GLenum);
+static int height_now, no_memory, fbos;
 
 static void APIENTRY fake_source(GLuint s, GLsizei n, const char *const *text, const GLint *len) {
     refused_now = 0;
@@ -34,12 +42,25 @@ static void APIENTRY fake_shader_iv(GLuint s, GLenum what, GLint *v) {
     if (refused_now && what == 0x8B81 /* COMPILE_STATUS */) *v = 0;
 }
 static void APIENTRY fake_log(GLuint s, GLsizei cap, GLsizei *n, char *out) {
-    if (refused_now) snprintf(out, (size_t)cap, "0:2: refused by the test driver");
+    if (refused_now) snprintf(out, (size_t)cap, "\n0:2: refused by\n\tthe test driver");
     else real_log(s, cap, n, out);
 }
 static void APIENTRY fake_blend(GLenum a, GLenum b, GLenum c, GLenum d) {
     if (b == 0x8589 /* SRC1_ALPHA */ || d == 0x8589) second_colour_used = 1;
     real_blend(a, b, c, d);
+}
+static void APIENTRY fake_storage(GLenum t, GLenum f, GLsizei w, GLsizei h) { height_now = h; real_storage(t, f, w, h); }
+static void APIENTRY fake_clear(GLbitfield what) {
+    if (driver.max_height && height_now > driver.max_height) no_memory = 1;
+    real_clear(what);
+}
+static GLenum APIENTRY fake_error(void) {
+    if (no_memory) { no_memory = 0; return 0x0505 /* OUT_OF_MEMORY */; }
+    return real_error();
+}
+static GLenum APIENTRY fake_status(GLenum t) {
+    const GLenum status = real_status(t);
+    return driver.bad_fbo && ++fbos >= driver.bad_fbo ? 0x8CDD /* UNSUPPORTED */ : status;
 }
 static void *driver_proc(const char *name) {
     void *p = (void *)SDL_GL_GetProcAddress(name);
@@ -49,6 +70,10 @@ static void *driver_proc(const char *name) {
     if (!strcmp(name, "glGetShaderiv")) { real_shader_iv = p; return fake_shader_iv; }
     if (!strcmp(name, "glGetShaderInfoLog")) { real_log = p; return fake_log; }
     if (!strcmp(name, "glBlendFuncSeparate")) { real_blend = p; return fake_blend; }
+    if (!strcmp(name, "glRenderbufferStorage")) { real_storage = p; return fake_storage; }
+    if (!strcmp(name, "glClear")) { real_clear = p; return fake_clear; }
+    if (!strcmp(name, "glGetError")) { real_error = p; return fake_error; }
+    if (!strcmp(name, "glCheckFramebufferStatus")) { real_status = p; return fake_status; }
     return p;
 }
 #undef SDL_GL_GetProcAddress
@@ -95,11 +120,15 @@ static uint64_t starts(const char *what) {
     return picture;
 }
 static void fails(const char *what, const char *reason, int names_driver) {
+    fbos = 0;
     check(gl_renderer_init_context(win) == 0, what);
     const char *why = gl_renderer_failure();
     printf("%s: %s\n", what, why);
     check(strstr(why, reason) != NULL, "the reason is the first problem");
-    check(!names_driver || strstr(why, "OpenGL ES") != NULL, "the driver is named");
+    /* A message box shows one line and may cut it. */
+    check(!names_driver || (why[0] == '[' && strstr(why, "OpenGL ES") != NULL), "the driver is named first");
+    check(strlen(why) < 199, "the reason is short");
+    for (const char *p = why; *p; p++) check((unsigned char)*p >= 32, "the reason is one line");
     check(SDL_GL_GetCurrentContext() == NULL, "no context is left behind");
 }
 
@@ -127,15 +156,29 @@ int main(void) {
     check(starts("shaders with extensions refused") == full, "same picture");
     check(!second_colour_used, "no blending with a second colour");
     driver.refuse = "u_semimode";
-    fails("the textured shader refused", "refused by the test driver", 1);
+    fails("the textured shader refused", "refused by  the test driver", 1);
     driver.refuse = NULL;
     driver.missing = "glClearDepthf";
-    fails("a call of the ES part missing", "glClearDepthf is missing", 0);
+    fails("a call of the ES part missing", "glClearDepthf is missing", 1);
     driver.missing = "glBlitFramebuffer";
-    fails("a call missing", "glBlitFramebuffer is missing", 0);
+    fails("a call missing", "glBlitFramebuffer is missing", 1);
+    driver.missing = "glGetString";
+    fails("not even the driver's name", "glGetString is missing", 0);
     driver.missing = "glBlendColor";
     fails("a call of the renderer missing", "glBlendColor is missing", 1);
     driver.missing = NULL;
+    /* Memory runs out when a surface is first used, not when it is made. */
+    gr_set_scale(4);
+    driver.max_height = 512 * 2;
+    check(starts("no memory above 2x") == full && gr_scale() == 2, "it goes on at 2x");
+    gr_set_scale(4);
+    driver.bad_fbo = 5;      /* two at 4x, two at 3x; from 2x on none is complete */
+    fails("no memory, then no surface", "GL FBO incomplete (0x8CDD)", 1);
+    driver.bad_fbo = 0;
+    driver.max_height = 1;
+    fails("no memory at all", "GL surface 1024x512 refused (0x505)", 1);
+    driver.max_height = 0;
+    gr_set_scale(1);
     check(starts("the real driver again") == full, "same picture");
     check(!asked_for_3_1, "nothing beyond OpenGL ES 3.0 is asked for");
 

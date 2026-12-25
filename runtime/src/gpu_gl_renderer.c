@@ -406,8 +406,8 @@ enum { GL_DUAL_SOURCE = 0 };
 enum { GL_DUAL_SOURCE = 1 };
 #endif
 
-/* Why the last gl_renderer_init_context failed: its first problem, which the
- * later ones follow from. */
+/* Why the last gl_renderer_init_context failed: the first problem it could not
+ * go on from, in one line that starts with the driver. */
 static char s_failure[600];
 static int s_starting = 0;
 const char *gl_renderer_failure(void) { return s_failure; }
@@ -421,7 +421,17 @@ static void gl_note_failure(const char *fmt, ...) {
     vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
     fprintf(stdout, "psxrecomp: %s\n", text);
-    if (s_starting && !s_failure[0]) memcpy(s_failure, text, sizeof text);
+    if (s_starting && !s_failure[0])   /* a shader's log has line breaks */
+        for (size_t i = 0; i < sizeof text && (s_failure[i] = text[i]) != 0; i++)
+            if ((unsigned char)text[i] < 32) s_failure[i] = ' ';
+}
+/* The start goes on without what failed. */
+static void gl_failure_passed(void) { if (s_starting) s_failure[0] = '\0'; }
+/* In front, as a message may show only the first words. */
+static void gl_failure_names_driver(const char *gpu, const char *ver) {
+    char text[sizeof s_failure];
+    snprintf(text, sizeof text, "[%.48s; %.64s] %s", gpu ? gpu : "?", ver ? ver : "?", s_failure);
+    memcpy(s_failure, text, sizeof text);
 }
 
 static int load_modern_gl(void) {
@@ -6413,10 +6423,10 @@ static void free_hr_targets(void) {
     s_scratch_w = s_scratch_h = 0;
 }
 
-/* Allocate the authoritative hr surface at scale S. Returns 1 when every
- * target is complete and the driver reported no error (a too-large texture
- * surfaces as GL_INVALID_VALUE or GL_OUT_OF_MEMORY, not always as an
- * incomplete FBO). */
+/* Allocate the authoritative hr surface at scale S and clear it. Returns 1 when
+ * every target is complete and the driver reported no error (a too-large
+ * texture surfaces as GL_INVALID_VALUE or GL_OUT_OF_MEMORY, not always as an
+ * incomplete FBO, and with some drivers only once it is used). */
 static int alloc_hr_targets(int S) {
     while (glGetError() != GL_NO_ERROR) {}
     int hw = VRAM_W * S, hh = VRAM_H * S;
@@ -6434,10 +6444,23 @@ static int alloc_hr_targets(int S) {
     p_glBindRenderbuffer(PSXGL_RENDERBUFFER, s_hr_rb);
     p_glRenderbufferStorage(PSXGL_RENDERBUFFER, PSXGL_DEPTH24_STENCIL8, hw, hh);
     p_glBindRenderbuffer(PSXGL_RENDERBUFFER, 0);
-    int ok = glGetError() == GL_NO_ERROR;
+    GLenum err = glGetError();
+    int ok = err == GL_NO_ERROR;
     if (ok) ok = make_fbo(&s_hr_fbo, s_hr_tex, s_hr_rb);
     if (ok) ok = make_fbo(&s_scratch_fbo, s_scratch_tex, 0);
-    if (ok) ok = glGetError() == GL_NO_ERROR;
+    if (ok) {
+        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0, 0, 0, 0);
+        glClearStencil(0);
+        glClearDepth(1.0);
+        glStencilMask(0xFF);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+        ok = (err = glGetError()) == GL_NO_ERROR;
+    }
+    if (err != GL_NO_ERROR)
+        gl_note_failure("GL surface %dx%d refused (0x%X)", hw, hh, (unsigned)err);
     if (!ok) free_hr_targets();
     s_hr_alloc = ok ? S : 0;
     return ok;
@@ -6534,7 +6557,7 @@ static int init_gpu_raster(void) {
     if (!build_raster_programs()) return 0;
 
     s_conv = (uint32_t *)malloc((size_t)VRAM_W * VRAM_H * sizeof(uint32_t));
-    if (!s_conv) return 0;
+    if (!s_conv) { gl_note_failure("no memory for the picture"); return 0; }
 
     s_up_tex      = make_tex(GL_RGBA8, VRAM_W, VRAM_H, GL_RGBA, GL_UNSIGNED_BYTE);
     s_raw_tex     = make_tex(PSXGL_R16UI, VRAM_W, VRAM_H, PSXGL_RED_INTEGER, GL_UNSIGNED_SHORT);
@@ -6565,6 +6588,7 @@ static int init_gpu_raster(void) {
         s_hr_scale--;
         s_out_scale = s_hr_scale;
         s_scale_alloc_retries++;
+        gl_failure_passed();
     }
     if (!make_fbo(&s_raw_fbo, s_raw_tex, 0)) return 0;
     if (s_hiw) {
@@ -6578,6 +6602,7 @@ static int init_gpu_raster(void) {
             glDeleteTextures(1, &s_hiw_scratch_tex);
             s_hiw_scratch_tex = s_hiw_scratch_fbo = 0;
             s_hiw_scratch_w = s_hiw_scratch_h = 0;
+            gl_failure_passed();
         }
     }
 
@@ -6715,16 +6740,8 @@ static int init_gpu_raster(void) {
     p_glGenVertexArrays(1, &s_empty_vao);
     p_glBindVertexArray(0);
 
-    /* Clear the authoritative surface (color + stencil) and queue a full
-     * upload of whatever the CPU VRAM already holds (pre-context software
-     * draws, BIOS logo state, ...). */
-    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
-    glDisable(GL_SCISSOR_TEST);
-    glClearColor(0, 0, 0, 0);
-    glClearStencil(0);
-    glStencilMask(0xFF);
-    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    /* Queue a full upload of whatever the CPU VRAM already holds (pre-context
+     * software draws, BIOS logo state, ...). */
     rect_clear(&s_pack_dirty);
     rect_clear(&s_stencil_stale);
     s_up_nrects = 0;
@@ -6964,6 +6981,9 @@ static int init_context(SDL_Window *win) {
         const char *why = es_load();
         if (why) {
             gl_note_failure("%s", why);
+            if (es_GetString)
+                gl_failure_names_driver((const char *)glGetString(0x1F01 /* GL_RENDERER */),
+                                        (const char *)glGetString(GL_VERSION));
             SDL_GL_DeleteContext(s_ctx); s_ctx = NULL;
             return 0;
         }
@@ -7017,11 +7037,7 @@ static int init_context(SDL_Window *win) {
     if (ok) ok = init_gpu_raster();
     if (!ok) {
         if (!s_failure[0]) gl_note_failure("GL error 0x%X while starting", (unsigned)glGetError());
-        {   /* A report needs the driver too. */
-            const size_t used = strlen(s_failure);
-            snprintf(s_failure + used, sizeof s_failure - used, " [%s; %s]",
-                     gpu ? gpu : "?", ver ? ver : "?");
-        }
+        gl_failure_names_driver(gpu, ver);
         fprintf(stdout, "psxrecomp: GL pipeline init failed — falling back to software renderer\n");
         SDL_GL_DeleteContext(s_ctx); s_ctx = NULL;
         s_raster_ok = 0;
