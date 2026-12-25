@@ -12417,7 +12417,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         /* Smooth motion: before this VBlank's present, so a list drawn since
          * the last one can already be used by it. */
         const bool draw_list_motion = psx_draw_list_mode() == PSX_SMOOTH_MOTION_DISPLAY &&
-            psx_mod_draw_interpolation_active() && !di.depth24 && !mdec_recently_active(2);
+            psx_draw_list_active() && !di.depth24 && !mdec_recently_active(2);
         psx_draw_list_vblank(
             (manual_turbo_active || turbo_load_paced || di.depth24 || mdec_recently_active(2) ||
              psx_netplay_active() || psx_selfcheck_resim_active() ? PSX_DRAW_LIST_SUSPEND : 0u) |

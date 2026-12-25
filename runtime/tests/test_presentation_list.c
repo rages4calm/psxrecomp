@@ -285,6 +285,18 @@ static void taken_over(void) {
     provide = NULL; prepare = NULL;
 }
 
+/* A title that names its packets only while it is told that this is worth it. */
+static void asks_first(void) {
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
+    (void)vblank(0);
+    assert(psx_mod_draw_interpolation_active() && !psx_draw_list_active() && !cmd);
+    psx_mod_draw_owner_range(OT, OT + 16, 7, 0);
+    (void)vblank(0);
+    assert(psx_mod_draw_interpolation_active() && psx_draw_list_active() && cmd);
+    stop();
+    assert(!psx_mod_draw_interpolation_active() && !psx_draw_list_active());
+}
+
 int main(void) {
     char json[2048];
     enum { Z = PSX_PRESENTATION_DEPTH, T = Z | PSX_PRESENTATION_DEPTH_TEST, RUN = T | PSX_PRESENTATION_DEPTH_RUN,
@@ -297,6 +309,7 @@ int main(void) {
     psx_draw_list_vblank(0);
     assert(!cmd && !draw && !provide);
     assert(!strcmp(psx_mod_draw_interpolation_reason(), "not_named"));
+    asks_first();
 
     start();
     picture(10, 0); assert(!vblank(0));     /* no pair yet */
@@ -560,9 +573,11 @@ int main(void) {
     provide = titles_own;
     psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
     psx_draw_list_vblank(0);
+    assert(!psx_mod_draw_interpolation_active());
     assert(!cmd && !draw && provide == titles_own && !strcmp(psx_mod_draw_interpolation_reason(), "own_pictures"));
     provide = NULL; backend = GR_BACKEND_VULKAN;
     psx_draw_list_vblank(0);
     assert(!cmd && !draw && !provide && !strcmp(psx_mod_draw_interpolation_reason(), "not_opengl"));
+    assert(!psx_mod_draw_interpolation_active());
     return 0;
 }

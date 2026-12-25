@@ -1373,7 +1373,12 @@ void psx_mod_draw_interpolation_cut(void) {
     if (R.frame) R.frame->cut = 1;
     R.cut_next = 1;
 }
-int psx_mod_draw_interpolation_active(void) { return s_installed; }
+/* Also before anything is named: a title that asks first would never start. */
+int psx_mod_draw_interpolation_active(void) {
+    return s_installed || (s_mode != PSX_SMOOTH_MOTION_OFF && gr_backend() == GR_BACKEND_OPENGL &&
+                           !psx_presentation_gpu_has_provider());
+}
+int psx_draw_list_active(void) { return s_installed; }
 const char *psx_mod_draw_interpolation_reason(void) {
     if (s_mode == PSX_SMOOTH_MOTION_OFF) return "off";
     if (!s_supported) return "not_named";

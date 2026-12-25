@@ -15,6 +15,8 @@ extern "C" {
 enum { PSX_SMOOTH_MOTION_OFF = 0, PSX_SMOOTH_MOTION_60 = 1, PSX_SMOOTH_MOTION_DISPLAY = 2 };
 void psx_draw_list_set_mode(int mode);
 int  psx_draw_list_mode(void);
+/* Nonzero while draw lists are recorded: it is on and the title names its packets. */
+int  psx_draw_list_active(void);
 
 /* Emulation thread, once per host VBlank, before that VBlank's present. */
 enum {

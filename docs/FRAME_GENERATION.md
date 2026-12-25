@@ -120,7 +120,7 @@ longest move that is blended (48 native pixels by default), how many lists make 
 picture, and late submission; `psx_mod_draw_interpolation_cut()` starts over at a
 map change or camera cut. Savestate loads, rewind, fast-forward, movies and
 netplay need no call. `psx_mod_draw_interpolation_active()` tells a title whether
-the naming is worth doing.
+the naming is worth doing: the player has it on, with OpenGL. Ask every frame.
 
 When the title knows the movement itself, `psx_mod_draw_owner_moved(first, end, dx,
 dy)` gives it (new minus old place, 16.16 native pixels) and no partner is looked

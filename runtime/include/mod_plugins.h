@@ -1595,7 +1595,9 @@ void psx_mod_draw_interpolation_config(uint32_t max_move, uint32_t lists_per_fra
 /* The next picture does not continue this one: map change, battle start, a
  * camera cut. Savestate loads and rewind need no call. */
 void psx_mod_draw_interpolation_cut(void);
-/* Nonzero while the player has it on, so a title can skip naming otherwise. */
+/* Nonzero while the player has it on and it can work here (OpenGL, no pictures
+ * of the title's own), so a title can skip naming otherwise. Ask every frame:
+ * the player can change it. */
 int psx_mod_draw_interpolation_active(void);
 /* Why the newest picture has no in-between ones, for a title's own menu:
  * "none" when it has. Before any picture: "off", "not_named" (no call from the
