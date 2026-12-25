@@ -132,8 +132,9 @@ void mod_runtime_on_dispatch(uint32_t target);
 int mod_runtime_interpreted_pc_is_mod(uint32_t pc);
 /* A full-machine savestate restores guest RAM after the initial entry-point
  * application. Reapply the already-validated main-EXE plan so the current
- * enabled mod selection remains authoritative after the restore. */
-void mod_runtime_on_savestate_loaded(void);
+ * enabled mod selection remains authoritative after the restore. Returns 0
+ * when it does not fit the restored memory, which then has no mod in it. */
+int mod_runtime_on_savestate_loaded(void);
 /* Host-only heartbeat during long plugin disc reads; NULL clears it. */
 void mod_runtime_set_progress_hook(void (*hook)(void));
 /* Snapshot providers use the committed simulation plan, never pending UI

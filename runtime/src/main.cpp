@@ -1186,6 +1186,7 @@ static void post_load_probe_on_vblank(int turbo_active, int present_reached) {
  * longjmp). Clears present latches and forces the next vblank to show the
  * restored VRAM — including a blank if display was disabled in the snapshot. */
 static void savestate_input_guard_arm(void);
+static bool s_loaded_with_mods = true;
 extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) {
     char buf[64];
     const int disp = slot + 1;
@@ -1208,6 +1209,8 @@ extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) 
         else
             snprintf(buf, sizeof(buf), "Save failed slot %d", disp);
     }
+    if (is_load && ok && !s_loaded_with_mods)
+        snprintf(buf, sizeof(buf), "Loaded, but the mods do not fit this state");
     host_osd_push(buf, 2000);
 }
 
@@ -1229,7 +1232,7 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
     replay_session_on_state_restore();
     ++s_fmv_timeline_epoch;
     psx_local_mouse_reset();
-    mod_runtime_on_savestate_loaded();
+    s_loaded_with_mods = mod_runtime_on_savestate_loaded() != 0;
     dynres_note_savestate_loaded();
     psx_draw_list_reset();
 #ifndef PSX_NO_DEBUG_TOOLS

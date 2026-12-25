@@ -3311,10 +3311,10 @@ extern "C" int mod_runtime_snapshot_package_active(const char *package_id) {
     return 0;
 }
 
-extern "C" void mod_runtime_on_savestate_loaded(void) {
+extern "C" int mod_runtime_on_savestate_loaded(void) {
     using namespace PSXRecompV4;
     RuntimeMods& s = state();
-    if (!s.initialized || !s.plan.ok || s.netplay_view_plan) return;
+    if (!s.initialized || !s.plan.ok || s.netplay_view_plan) return 1;
 
     if (!s.main_applied) {
         uint32_t failed_at = 0;
@@ -3323,14 +3323,14 @@ extern "C" void mod_runtime_on_savestate_loaded(void) {
                 "psxrecomp: mod plan %s rejected after savestate restore at "
                 "0x%08X (expected-byte guard failed)\n",
                 s.plan.fingerprint.c_str(), (unsigned)failed_at);
-            return;
+            return 0;
         }
     }
 
     bool applied=false;
     for(const auto& write:s.plan.writes)if(write.target==ModPatchTarget::MainExe)applied=true;
     if(!apply_main_plan(s,true)) {
-        std::fprintf(stderr,"psxrecomp: restored mod transaction rejected: %s\n",s.error.c_str());return;
+        std::fprintf(stderr,"psxrecomp: restored mod transaction rejected: %s\n",s.error.c_str());return 0;
     }
     s.main_applied = true;
     for (const ModResolution::Plugin& plugin : s.plan.plugins) {
@@ -3342,6 +3342,7 @@ extern "C" void mod_runtime_on_savestate_loaded(void) {
         std::fprintf(stdout,
             "psxrecomp: reapplied mod plan %s after savestate restore\n",
             s.plan.fingerprint.c_str());
+    return 1;
 }
 
 extern "C" void mod_runtime_enable_disc_patches(void) {

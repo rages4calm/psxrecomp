@@ -1252,7 +1252,7 @@ int main(int argc, char** argv) {
     ram[0x1202] = 1; ram[0x1203] = 0x32;
     const int activation_before_restore = activation_calls;
     const int vblank_before_restore = plugin_calls;
-    mod_runtime_on_savestate_loaded();
+    check(mod_runtime_on_savestate_loaded() == 1, "the restored plan is in place");
     check(restore_calls == 1 && activation_calls == activation_before_restore &&
               plugin_calls == vblank_before_restore,
           "restore must rebind hooks without activation or a gameplay VBlank");
@@ -1357,7 +1357,11 @@ int main(int argc, char** argv) {
     ram[0x1102] = 1; ram[0x1103] = 0;
     ram[0x1200] = 2; ram[0x1201] = 0;
     ram[0x1202] = 1; ram[0x1203] = 0x32;
-    mod_runtime_on_savestate_loaded();
+    ram[0x1001] = 0x77;
+    check(mod_runtime_on_savestate_loaded() == 0 && ram[0x1000] == 1 && ram[0x1100] == 0,
+          "a state the plan does not fit is reported and left without mods");
+    ram[0x1001] = 2;
+    check(mod_runtime_on_savestate_loaded() == 1, "one it fits is reported as such");
     check(ram[0x1000] == 0xa1 && ram[0x1003] == 0xa4 &&
               ram[0x1100] == 42 && ram[0x1102] == 43 &&
               ram[0x1200] == 1 && ram[0x1201] == 0x42 &&
