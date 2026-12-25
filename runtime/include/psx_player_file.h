@@ -35,12 +35,17 @@ static inline int psx_player_file_again(int tried) {
 }
 
 /* Open for reading. NULL with *missing set when there is no such file, NULL
- * with it clear when the file cannot be opened now. */
+ * with it clear when the file cannot be opened or read now. */
 static inline FILE *psx_player_file_open(const char *path, int *missing) {
     for (int tried = 0;; ++tried) {
         errno = 0;
         FILE *f = fopen(path, "rb");
         *missing = !f && errno == ENOENT;
+        if (f) {   /* POSIX opens a folder too, and only reading it fails */
+            const int first = fgetc(f);
+            if (first != EOF) (void)ungetc(first, f);
+            else if (ferror(f)) { fclose(f); f = NULL; }
+        }
         if (f || *missing || !psx_player_file_again(tried)) return f;
     }
 }
