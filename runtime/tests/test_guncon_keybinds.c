@@ -6,6 +6,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#define make_dir(path) _mkdir(path)
+#define remove_dir(path) _rmdir(path)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define make_dir(path) mkdir(path, 0700)
+#define remove_dir(path) rmdir(path)
+#endif
 
 static int failures;
 
@@ -164,6 +174,23 @@ int main(int argc, char **argv) {
            "an explicit reset still restores the default keyboard map");
     expect(psx_keybinds_get_button(2, PSX_KB_CROSS) == SDL_SCANCODE_UNKNOWN,
            "resetting Player1 preserves Player2's unbound choice");
+    remove(ini);
+
+    /* There, but nothing could open it when it was read: the player's binds
+     * are not replaced, also not once it can be written again. */
+    make_dir(ini);
+    psx_keybinds_init(dir);
+    remove_dir(ini);
+    write_file(ini, "[player1]\ncross = K\n");
+    psx_keybinds_save();
+    expect(!file_contains(ini, "circle"), "binds that were not read are not replaced");
+    psx_keybinds_init(dir);
+    expect(psx_keybinds_get_button(1, PSX_KB_CROSS) == SDL_SCANCODE_K, "and are read the next time");
+    psx_keybinds_save();
+    expect(file_contains(ini, "circle") && file_contains(ini, "cross     = K"), "then they are saved again");
+    remove(ini);
+    psx_keybinds_init(dir);
+    expect(file_contains(ini, "[player1]"), "a missing file is written");
     remove(ini);
 
     if (failures) { fprintf(stderr, "guncon keybinds: %d failure(s)\n", failures); return 1; }

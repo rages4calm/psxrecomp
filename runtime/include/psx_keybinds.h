@@ -124,7 +124,8 @@ void         psx_keybinds_set_button_alt(int player, int button, SDL_Scancode sc
  * clear that player's alternate bindings. */
 void         psx_keybinds_reset_player(int player);
 /* Persist the current bindings to keybinds.ini (path resolved by
- * psx_keybinds_init; call that first). */
+ * psx_keybinds_init; call that first). Does nothing when init found the file
+ * but could not open it: the player's binds are still in there. */
 void         psx_keybinds_save(void);
 
 /* ── GunCon controls (PS1B-305) ────────────────────────────────────────────── */

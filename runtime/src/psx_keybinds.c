@@ -7,7 +7,9 @@
  * apply. See psx_keybinds.h for the API contract and the PSX pad-word bit layout.
  */
 #include "psx_keybinds.h"   /* pulls in psx_sdl.h (SDL2/SDL3 shim) */
+#include "psx_player_file.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -201,6 +203,7 @@ static const char *scancode_to_name(SDL_Scancode sc) {
 /* ── File I/O ─────────────────────────────────────────────────────────────── */
 
 static char s_ini_path[1024] = {0};
+static int s_ini_unread;   /* it is there, but could not be opened */
 
 static int path_is_directory(const char *path) {
 #ifdef _WIN32
@@ -247,26 +250,39 @@ static void derive_ini_path(const char *exe_path) {
     snprintf(s_ini_path, sizeof(s_ini_path), "%skeybinds.ini", dir);
 }
 
-static void write_player_section(FILE *f, const char *section,
+/* The text of the file: larger than any set of key names. */
+typedef struct IniText { size_t size; char text[32768]; } IniText;
+
+static void emit(IniText *out, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    const size_t room = sizeof(out->text) - out->size;
+    const int n = vsnprintf(out->text + out->size, room, format, args);
+    va_end(args);
+    out->size = n >= 0 && (size_t)n < room ? out->size + (size_t)n : sizeof(out->text);
+}
+
+static void write_player_section(IniText *f, const char *section,
                                  const PsxPlayerBinds *pb,
                                  const PsxPlayerBinds *alt) {
-    fprintf(f, "[%s]\n", section);
+    emit(f, "[%s]\n", section);
     for (int i = 0; i < PSXKB_N; i++) {
         SDL_Scancode sc = *(const SDL_Scancode *)((const char *)pb  + s_buttons[i].offset);
         SDL_Scancode al = *(const SDL_Scancode *)((const char *)alt + s_buttons[i].offset);
         if (al != SDL_SCANCODE_UNKNOWN)
-            fprintf(f, "%-9s = %s, %s\n", s_buttons[i].name,
+            emit(f, "%-9s = %s, %s\n", s_buttons[i].name,
                     scancode_to_name(sc), scancode_to_name(al));
         else
-            fprintf(f, "%-9s = %s\n", s_buttons[i].name, scancode_to_name(sc));
+            emit(f, "%-9s = %s\n", s_buttons[i].name, scancode_to_name(sc));
     }
-    fprintf(f, "\n");
+    emit(f, "\n");
 }
 
 static void write_ini(const char *path) {
-    FILE *f = fopen(path, "w");
-    if (!f) return;
-    fprintf(f,
+    static IniText text;
+    IniText *f = &text;
+    f->size = 0;
+    emit(f,
         "# PSXRecomp Keyboard Keybinds (keyboard -> DualShock).\n"
         "# Edit values and restart, or rebind live in the launcher's Controls page.\n"
         "# Use SDL key names. Common: A B C ... Z, 0-9, F1-F12, Up Down Left Right,\n"
@@ -292,7 +308,7 @@ static void write_ini(const char *path) {
     }
     /* The notes sit inside the section: a writer that keeps sections it does
      * not own (the launcher) keeps them with it. */
-    fprintf(f,
+    emit(f,
         "[guncon]\n"
         "# GunCon light gun (a player whose device is \"guncon\"). The pointer\n"
         "# aims. a / b are the gun's side buttons (A left side, B right side).\n"
@@ -300,19 +316,17 @@ static void write_ini(const char *path) {
         "# offscreen_shot: held, no light AND trigger (RE Survivor walks).\n");
     for (int c = 0; c < PSX_GC_COUNT; ++c) {
         if (s_guncon[c][1] != SDL_SCANCODE_UNKNOWN)
-            fprintf(f, "%-14s = %s, %s\n", s_guncon_names[c],
+            emit(f, "%-14s = %s, %s\n", s_guncon_names[c],
                     scancode_to_name(s_guncon[c][0]), scancode_to_name(s_guncon[c][1]));
         else
-            fprintf(f, "%-14s = %s\n", s_guncon_names[c], scancode_to_name(s_guncon[c][0]));
+            emit(f, "%-14s = %s\n", s_guncon_names[c], scancode_to_name(s_guncon[c][0]));
     }
-    fprintf(f, "\n");
-    fclose(f);
-    printf("[Keybinds] Wrote %s\n", path);
+    emit(f, "\n");
+    if (f->size < sizeof(f->text) && psx_player_file_store(path, f->text, f->size))
+        printf("[Keybinds] Wrote %s\n", path);
 }
 
-static void load_ini(const char *path) {
-    FILE *f = fopen(path, "r");
-    if (!f) return;
+static void load_ini(FILE *f, const char *path) {
     PsxPlayerBinds *current = NULL, *current_alt = NULL;
     int in_guncon = 0;
     /* A file without [guncon] means the defaults, whatever was loaded before. */
@@ -375,9 +389,11 @@ static void load_ini(const char *path) {
 
 void psx_keybinds_init(const char *exe_path) {
     derive_ini_path(exe_path);
-    FILE *test = fopen(s_ini_path, "r");
-    if (test) { fclose(test); load_ini(s_ini_path); }
-    else       write_ini(s_ini_path);
+    int missing;
+    FILE *f = psx_player_file_open(s_ini_path, &missing);
+    s_ini_unread = !f && !missing;
+    if (f)            load_ini(f, s_ini_path);
+    else if (missing) write_ini(s_ini_path);
 }
 
 const PsxKeyBinds *psx_keybinds_get(void) { return &s_binds; }
@@ -543,6 +559,7 @@ void psx_keybinds_reset_player(int player) {
 }
 
 void psx_keybinds_save(void) {
+    if (s_ini_unread) return;
     if (!s_ini_path[0]) strcpy(s_ini_path, "keybinds.ini");
     write_ini(s_ini_path);
 }
