@@ -82,6 +82,28 @@ static void replaced_surface(void) {
     check(memcmp(before, nat, sizeof before) == 0, "with everything drawn until then");
 }
 
+#if defined(PSX_GL_ES)
+/* A context lost on screen, on a driver that reads 16-bit integers back only as
+ * 32-bit ones: nothing is read, and the uploaded textures stay. */
+static void nothing_to_read(void) {
+    static uint16_t before[1024 * 512];
+    scene(1, 0);
+    gr_vram_transfer_out(0, 0, 1024, 512, before);
+    scene(1, 7);
+    s_es_read_u16 = 0;
+    SDL_GL_MakeCurrent(s_win, NULL);
+    window.stale = 1;
+    s_swap_failed = 1;
+    window.ms += 1000;
+    gl_renderer_repair_swap();
+    int changed = 0;
+    for (int y = 0; y < 512; y++)
+        for (int x = 512; x < 1024; x++) changed += vram[y * 1024 + x] != before[y * 1024 + x];
+    check(changed == 0, "a lost context leaves the uploaded textures alone");
+    printf("read without a context: %d texture words changed\n", changed);
+}
+#endif
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -156,6 +178,9 @@ int main(void) {
         check(same(a, b), "the scene draws the same");
     }
     replaced_surface();
+#if defined(PSX_GL_ES)
+    nothing_to_read();
+#endif
     gl_renderer_shutdown();
     SDL_DestroyWindow(win);
     SDL_Quit();

@@ -350,13 +350,15 @@ static void es_read_pixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format
     }
     {
         const size_t texel = u16 ? 16u : 4u;
-        uint8_t *tmp = (uint8_t *)malloc((size_t)w * (size_t)h * texel);
-        EsPack pack;
+        uint8_t *tmp = (uint8_t *)calloc((size_t)w * (size_t)h, texel);
+        EsPack pack = { 4, 0, 0, 0 };   /* a lost context fills in nothing */
         if (!tmp) return;
         es_pack_take(&pack);
         es_ReadPixels(x, y, w, h, u16 ? 0x8D99 /* RGBA_INTEGER */ : GL_RGBA,
                       u16 ? GL_UNSIGNED_INT : GL_UNSIGNED_BYTE, tmp);
         es_pack_put(&pack);
+        /* Alpha of an integer read is 1: 0 is a lost context, and the caller keeps what it has. */
+        if (u16 && !((const uint32_t *)(const void *)tmp)[3]) { free(tmp); return; }
         for (GLsizei row = 0; row < h; ++row) {
             const uint8_t *s = tmp + (size_t)row * (size_t)w * texel;
             uint8_t *d = es_pack_row(&pack, out, w, u16 ? 2u : format == GL_RGB ? 3u : 4u, row);
