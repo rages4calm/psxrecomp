@@ -51,6 +51,21 @@ int main() {
         std::fprintf(stderr, "valve pad classification failed\n");
         return 1;
     }
+    /* A dead zone of 0 must not make a stick at rest look held. */
+    for (const int at_rest : {0, -1, 40, 300, -3277})
+        if (psx_valve_pad_axis_held(at_rest, false, 0)) {
+            std::fprintf(stderr, "a stick at rest (%d) counts as held\n", at_rest);
+            return 1;
+        }
+    if (!psx_valve_pad_axis_held(20000, false, 0) ||
+        !psx_valve_pad_axis_held(-20000, false, 0) ||
+        psx_valve_pad_axis_held(8000, false, 9830) ||
+        !psx_valve_pad_axis_held(10000, false, 9830) ||
+        psx_valve_pad_axis_held(4096, true, 0) ||
+        !psx_valve_pad_axis_held(4097, true, 16384)) {
+        std::fprintf(stderr, "valve pad axis policy failed\n");
+        return 1;
+    }
     if (!psx_keyboard_seat_should_adopt_pad(0, 1, false, false) ||
         psx_keyboard_seat_should_adopt_pad(1, 1, false, false) ||
         psx_keyboard_seat_should_adopt_pad(0, 2, false, false) ||

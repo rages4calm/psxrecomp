@@ -70,6 +70,13 @@ assert MAIN.count("ls.assist_pad_bind[PSX_ASSIST_BIND_FAST_FORWARD_TOGGLE]") == 
 assert '"Fast-forward toggle",' in MAIN
 assert 'h.contains("fast_forward_toggle_pad")' in CFG
 assert 'f << "fast_forward_toggle_pad = "' in CFG
+# Hold and Toggle read the keyboard's key in one place, which leaves out the Tab
+# that Steam's desktop layout sends for a pad button.
+assert MAIN.count("host_keymap_down(HOST_KEYMAP_TURBO,") == 1
+TURBO_KEY = MAIN[MAIN.index("static bool turbo_key_down(void) {"):]
+TURBO_KEY = TURBO_KEY[:TURBO_KEY.index("\n}\n")]
+assert "host_keymap_down(HOST_KEYMAP_TURBO," in TURBO_KEY
+assert "!steam_desktop_echo_guard()" in TURBO_KEY
 KEYMAP_H = (ROOT / "runtime" / "include" / "host_keymap.h").read_text(encoding="utf-8")
 KEYMAP_C = (ROOT / "runtime" / "src" / "host_keymap.c").read_text(encoding="utf-8")
 assert "HOST_KEYMAP_TURBO_TOGGLE," in KEYMAP_H

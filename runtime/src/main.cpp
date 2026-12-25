@@ -7670,7 +7670,7 @@ static bool p1_valve_pad_input_held(SDL_GameController* h, int deadzone) {
         const int v = SDL_GameControllerGetAxis(h, (SDL_GameControllerAxis)a);
         const bool trig = a == SDL_CONTROLLER_AXIS_TRIGGERLEFT ||
                           a == SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
-        if (trig ? v > 4096 : (v > deadzone || v < -deadzone)) return true;
+        if (psx_valve_pad_axis_held(v, trig, deadzone)) return true;
     }
     return false;
 }
@@ -10083,14 +10083,20 @@ static void fast_forward_toggle_flip(void) {
     host_osd_push(msg, 900);
 }
 
+/* The keyboard's [KeyMap] Turbo key, for Hold and Toggle alike. */
+static bool turbo_key_down(void) {
+    uint8_t host_keys[SDL_NUM_SCANCODES];
+    psx_keybinds_host_keys(SDL_GetKeyboardState(NULL), host_keys);
+    return host_hotkey_input_focused() &&
+        host_keymap_down(HOST_KEYMAP_TURBO, host_keys, (int)SDL_GetModState()) &&
+        !steam_desktop_echo_guard();
+}
+
 static void fast_forward_toggle_poll_buttons(void) {
     static int was_down;
     int down = hotkey_shortcut_down(PSX_ASSIST_BIND_FAST_FORWARD_TOGGLE, g_hotkey_pad_fast_forward_toggle);
     static int primary_was_down;
-    uint8_t host_keys[SDL_NUM_SCANCODES];
-    psx_keybinds_host_keys(SDL_GetKeyboardState(NULL), host_keys);
-    int primary_down = (host_hotkey_input_focused() &&
-        host_keymap_down(HOST_KEYMAP_TURBO, host_keys, (int)SDL_GetModState())) ||
+    int primary_down = turbo_key_down() ||
         hotkey_shortcut_down(PSX_ASSIST_BIND_FAST_FORWARD, g_hotkey_pad_fast_forward);
     if (g_fast_forward_toggle_mode && primary_down && !primary_was_down && !down)
         fast_forward_toggle_flip();
@@ -12000,21 +12006,15 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
 
     bool manual_turbo_requested = false;
     {
-        const Uint8* keys = SDL_GetKeyboardState(NULL);
         /* Keyboard ([KeyMap] Turbo, default Tab) or the controller host
          * shortcut ([hotkeys] fast_forward_pad, default select+L1). Both are
          * follow the persisted Hold/Toggle mode; the pad chord goes through the same combo matcher as
          * Rewind / Save states so the launcher's binding editor covers it.
          * g_manual_turbo_latched is the press-to-lock twin (TurboToggle /
          * fast_forward_toggle_pad) and drives the same path. */
-        uint8_t host_keys[SDL_NUM_SCANCODES];
-        psx_keybinds_host_keys(keys, host_keys);
-        const bool kb_turbo = host_hotkey_input_focused() &&
-            host_keymap_down(HOST_KEYMAP_TURBO, host_keys, (int)SDL_GetModState()) &&
-            !steam_desktop_echo_guard();
         manual_turbo_requested = g_manual_turbo_latched || (!g_fast_forward_toggle_mode &&
-            (kb_turbo || hotkey_shortcut_down(PSX_ASSIST_BIND_FAST_FORWARD,
-                                             g_hotkey_pad_fast_forward)));
+            (turbo_key_down() || hotkey_shortcut_down(PSX_ASSIST_BIND_FAST_FORWARD,
+                                                     g_hotkey_pad_fast_forward)));
     }
 
 #ifdef PSX_SPEEDRUN

@@ -70,6 +70,15 @@ inline bool psx_keyboard_seat_should_adopt_pad(int seat, int seat_kind,
     return seat == 0 && seat_kind == 1 && !other_seat_has_pad && !netplay;
 }
 
+/* Whether a stick or trigger of a Valve pad counts as held for the guard below.
+ * A stick at rest rarely reads exactly 0, so a player's dead zone smaller than
+ * the default one (10%) does not count here. */
+inline bool psx_valve_pad_axis_held(int value, bool trigger, int deadzone) {
+    if (trigger) return value > 4096;
+    deadzone = std::max(deadzone, 3277);
+    return value > deadzone || value < -deadzone;
+}
+
 /* Steam desktop-layout echo guard: while P1's pad is a physical Valve pad
  * and it has input held (or released within the trailing window), keyboard
  * and mouse input is Steam's synthesized echo of that same press and must
