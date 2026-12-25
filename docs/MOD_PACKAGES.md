@@ -88,6 +88,11 @@ would succeed and then be undone by the next build. Remove it from the title's
 Only `bundled/` ships in a release. `installed/` and `state.toml` are the local
 machine's and are excluded by every packager.
 
+A `state.toml` that is there but cannot be opened, or is broken, stops the start
+with a message that names it: without the choices in it another game would run on
+the chosen mod's saves. It is never replaced. Moved away, every mod starts with
+its own default.
+
 **Migration.** A pre-split install has one `mods/packages/` tree holding both.
 The first scan moves each package the current build did not also stage into
 `installed/`, drops the rest as redundant build output, and removes the old

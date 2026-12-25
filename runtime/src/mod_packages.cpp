@@ -1,4 +1,5 @@
 #include "psx_path_utf8.h"
+#include "psx_player_file.h"
 #ifdef PSX_SPEEDRUN
 #include "speedrun_profile.h"
 #include "psx_sha256_file.h"
@@ -3146,9 +3147,17 @@ bool ModPackageManager::load_state(std::string* error) {
     quick_visibility_.clear();
     sources_.clear();
     const fs::path path = root_ / "state.toml";
-    if (!fs::exists(path)) return true;
+    std::string text;
+    const psx::PlayerFile file = psx::read_player_file(path, text);
+    state_unread_ = file != psx::PlayerFile::Missing;
+    if (!state_unread_) return true;
+    if (file == psx::PlayerFile::Unreadable) {
+        set_error(error, path.string() + ": the file could not be opened");
+        return false;
+    }
     try {
-        const toml::value cfg = toml::parse(path.string());
+        std::istringstream in(text);
+        const toml::value cfg = toml::parse(in, "state.toml");
         const int64_t version = toml::find<int64_t>(cfg, "format_version");
         if (version != 1 && version != 2)
             throw std::runtime_error("unsupported state format_version");
@@ -3229,6 +3238,7 @@ bool ModPackageManager::load_state(std::string* error) {
                     std::move(feature);
             }
         }
+        state_unread_ = false;
         return true;
     } catch (const std::exception& ex) {
         set_error(error, path.string() + ": " + ex.what());
@@ -3237,19 +3247,18 @@ bool ModPackageManager::load_state(std::string* error) {
 }
 
 bool ModPackageManager::save_state(std::string* error) const {
+    const fs::path path = root_ / "state.toml";
+    if (state_unread_) {
+        set_error(error, "the mod choices could not be read, so they are not replaced: " + path.string());
+        return false;
+    }
     std::error_code ec;
     fs::create_directories(root_, ec);
     if (ec) {
         set_error(error, "cannot create mods directory: " + ec.message());
         return false;
     }
-    const fs::path temp = root_ / "state.toml.tmp";
-    const fs::path final = root_ / "state.toml";
-    std::ofstream out(temp, std::ios::trunc);
-    if (!out) {
-        set_error(error, "cannot write " + temp.string());
-        return false;
-    }
+    std::ostringstream out;
     out << "format_version = 2\n";
     if (!quick_visibility_.empty()) {
         out << "\n[quick_mods]\n";
@@ -3258,8 +3267,8 @@ bool ModPackageManager::save_state(std::string* error) const {
     }
     if (!sources_.empty()) {
         out << "\n[sources]\n";
-        for (const auto& [id, path] : sources_)
-            out << quote_toml(id) << " = " << quote_toml(path.string()) << "\n";
+        for (const auto& [id, source] : sources_)
+            out << quote_toml(id) << " = " << quote_toml(source.string()) << "\n";
     }
     for (const auto& [id, selection] : selections_) {
         out << "\n[[package]]\n";
@@ -3305,19 +3314,8 @@ bool ModPackageManager::save_state(std::string* error) const {
             }
         }
     }
-    out.close();
-    if (!out) {
-        set_error(error, "cannot finish " + temp.string());
-        return false;
-    }
-    fs::rename(temp, final, ec);
-    if (ec) {
-        fs::remove(final, ec);
-        ec.clear();
-        fs::rename(temp, final, ec);
-    }
-    if (ec) {
-        set_error(error, "cannot publish state: " + ec.message());
+    if (!psx::write_player_file(path, out.str())) {
+        set_error(error, "cannot write " + path.string());
         return false;
     }
     return true;

@@ -156,6 +156,33 @@ int main() {
         again.set_root(own);
         again.set_shipped_root(own);
         check(again.bundled_root() == own / "bundled", "one folder must stay one folder");
+        /* Choices that could not be read are not replaced by the next one. */
+        const fs::path state = own / "state.toml";
+        const auto read_text = [](const fs::path& path) {
+            std::ifstream in(path, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        const auto put = [&](const std::string& text) { std::ofstream(state, std::ios::binary) << text; };
+        const std::string good = read_text(state) + "\n[[package]]\nid = \"other.mod\"\nversion = \"1.0.0\"\n";
+        for (const std::string& text : {std::string(), std::string(200, '\0'), good + "enabled = maybe\n"}) {
+            put(text);
+            ModPackageManager lost(own);
+            lost.set_shipped_root(shipped);
+            check(lost.scan(&error) && !lost.load_state(&error) && error.find("state.toml") != std::string::npos,
+                  "a broken state.toml must be reported");
+            check(lost.set_enabled("ship.mod", false, &error) && !lost.save_state(&error),
+                  "a choice must not replace a state.toml that was not read");
+            check(read_text(state) == text, "a state.toml that was not read must stay as it is");
+            put(good);
+            check(lost.load_state(&error) && lost.save_state(&error) &&
+                  read_text(state).find("other.mod") != std::string::npos,
+                  "a state.toml that can be read again must be saved again");
+        }
+        fs::remove(state);
+        fs::create_directory(state);    /* there, but nothing can open it */
+        ModPackageManager held(own);
+        check(held.scan(&error) && !held.load_state(&error) && !held.save_state(&error) && fs::is_directory(state),
+              "a state.toml that cannot be opened must be reported and kept");
         fs::remove_all(root / "program", ec);
         fs::remove_all(root / "data", ec);
     }

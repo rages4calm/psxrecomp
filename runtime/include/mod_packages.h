@@ -518,6 +518,9 @@ public:
     std::filesystem::path installed_root() const { return root_ / "installed"; }
 
     bool scan(std::string* error = nullptr);
+    /* False when state.toml is there but cannot be opened or is broken. The
+     * choices in it are then not known, and save_state() refuses to replace
+     * it until a load_state() succeeds. */
     bool load_state(std::string* error = nullptr);
     bool save_state(std::string* error = nullptr) const;
     /* Quick Mods card membership: the saved player choice, else the
@@ -663,6 +666,7 @@ private:
     std::map<std::string, ModSelection> selections_;
     std::map<std::string, bool> quick_visibility_;   /* "package/feature" */
     std::map<std::string, std::filesystem::path> sources_;
+    bool state_unread_ = false;
 };
 
 bool mod_register_builtin_resolver(const std::string& id, ModBuiltinResolver resolver);

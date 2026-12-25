@@ -22758,6 +22758,14 @@ int main(int argc, char** argv) {
 #ifdef PSX_SPEEDRUN
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Speedrun profile", mod_error.c_str(), nullptr);
             return 1;
+#else
+            /* Without them this is another game, on the chosen mod's saves. */
+            return refuse_start("mods", "Mod choices could not be read",
+                "The mods and what you chose for them could not be read, so the game "
+                "would start without them.\n\n" + mod_error +
+                "\n\nClose the program that is using the file and start again. A broken "
+                "file has to be corrected or moved away; without it every mod starts "
+                "with its own default.");
 #endif
         }
     }
