@@ -23479,10 +23479,6 @@ int main(int argc, char** argv) {
                 seed.has_multitap_analog = true;
                 multitap_analog = seed.multitap_analog;
                 sio_set_multitap_analog(multitap_analog ? 1 : 0);
-                if (game_config_path && game_config_path[0] && !g_force_digital_pads) {
-                    (void)PSXRecompV4::upsert_game_toml_controller_bool(
-                        game_config_path, "multitap_analog", multitap_analog);
-                }
 #endif
 #if defined(RECOMP_LAUNCHER_HAS_JOGCON_FORCE_FEEDBACK)
                 if ((ls.jogcon_force_feedback != 0) != (psx_jogcon_ffb_player_enabled() != 0) ||
@@ -26320,10 +26316,6 @@ soft_return_lobby:
                 us.has_multitap_analog = true;
                 g_lnch_multitap_analog = multitap_analog ? 1 : 0;
                 sio_set_multitap_analog(multitap_analog ? 1 : 0);
-                if (game_config_path && game_config_path[0]) {
-                    (void)PSXRecompV4::upsert_game_toml_controller_bool(
-                        game_config_path, "multitap_analog", multitap_analog);
-                }
 #endif
                 /* Memory-card slots: same fold as the first-boot exit path, so
                  * a card toggled or browsed in from the rematch launcher

@@ -4096,14 +4096,7 @@ bool upsert_game_toml_controller_bool(const std::filesystem::path& path,
 {
     if (!key || !key[0]) return false;
     std::string text;
-    {
-        std::ifstream in(path, std::ios::binary);
-        if (in) {
-            std::ostringstream ss;
-            ss << in.rdbuf();
-            text = ss.str();
-        }
-    }
+    if (psx::read_player_file(path, text) == psx::PlayerFile::Unreadable) return false;
     const std::string val = value ? "true" : "false";
     const std::string assign = toml::format_key(std::string(key)) + " = " + val;
     const std::string newline = text.find("\r\n") == std::string::npos ? "\n" : "\r\n";
@@ -4177,10 +4170,7 @@ bool upsert_game_toml_controller_bool(const std::filesystem::path& path,
         return false;
     }
 
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    f << text;
-    return f.good();
+    return psx::write_player_file(path, text);
 }
 
 } // namespace PSXRecompV4

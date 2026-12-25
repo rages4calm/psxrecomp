@@ -109,6 +109,23 @@ static void never_lost(const std::filesystem::path& path) {
                "settings that were not read do not replace the file");
     }
 
+    const std::string title = "[game]\nname = \"A game\"\n[controller]\nmultitap_analog = true\n";
+    const auto upsert = [&] { return PSXRecompV4::upsert_game_toml_controller_bool(path, "multitap_analog", false); };
+    put(path, title);
+    {
+        Held held(path, true);
+        expect(!upsert(), "a game.toml that cannot be written is reported");
+    }
+    expect(bytes(path) == title, "and keeps its text");
+    if (Held::works()) {
+        {
+            Held held(path, false);
+            expect(!upsert(), "a game.toml that cannot be read is not a missing one");
+        }
+        expect(bytes(path) == title, "and is not replaced");
+    }
+    expect(upsert() && bytes(path).find("multitap_analog = false") != std::string::npos, "then it is changed");
+
     const std::string broken = good + "renderer = \n";
     put(path, broken);
     prefs = PSXRecompV4::load_user_settings(path);

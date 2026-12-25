@@ -1906,7 +1906,8 @@ void set_user_settings_install_root(const std::filesystem::path& root);
 
 // Surgical upsert of `key = true|false` under [controller] in game.toml.
 // Preserves comments and unrelated keys. Creates [controller] if missing.
-// Used to persist launcher multitap_analog into the title game config.
+// Returns false, and leaves the file alone, when it cannot be read or written.
+// For tools: a player's choice belongs in settings.toml, which wins.
 bool upsert_game_toml_controller_bool(const std::filesystem::path& path,
                                       const char* key, bool value);
 
