@@ -165,6 +165,20 @@ int main() {
     EXPECT(in_use(), fs::path());
     EXPECT(psx_host_report_path("report.json", report, sizeof report), fs::path("report.json"));
 
+    // Asked about before it is made, as main() does for the program's folder.
+    for (const bool by_option : {true, false}) {
+        const fs::path later = temp / (by_option ? "later-option" : "later-variable");
+        set_neutral(nullptr);
+        set_data(later.c_str());
+        EXPECT(in_use(), fs::path());
+        skipped.clear();
+        check(__LINE__, psx_host_data_dir_settle(by_option ? later : fs::path(), &skipped),
+              "folder asked about too early");
+        EXPECT(skipped, fs::path());
+        EXPECT(in_use(), later);
+    }
+
+    set_neutral(nullptr);
     set_data(nullptr);
     std::error_code error;
     fs::permissions(blocked, fs::perms::owner_all, error);

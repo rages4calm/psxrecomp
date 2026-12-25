@@ -23,7 +23,8 @@
  * folder is used only when it is absolute, exists and can be written. */
 
 /* 1 when a file can be created in `folder`. Remembered per folder, so one run
- * does not change its mind half way. */
+ * does not change its mind half way. A folder that is not there yet is not
+ * remembered: settling the choice may make it. */
 inline bool psx_host_data_dir_usable(const std::filesystem::path& folder) {
     static std::mutex mutex;
     static std::map<std::filesystem::path, bool> known;
@@ -31,9 +32,9 @@ inline bool psx_host_data_dir_usable(const std::filesystem::path& folder) {
     std::lock_guard<std::mutex> lock(mutex);
     const auto found = known.find(folder);
     if (found != known.end()) return found->second;
-    bool& usable = known[folder];
     std::error_code error;
     if (!std::filesystem::is_directory(folder, error) || error) return false;
+    bool& usable = known[folder];
     const auto probe = folder / (".write-test-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
 #if defined(_WIN32)
