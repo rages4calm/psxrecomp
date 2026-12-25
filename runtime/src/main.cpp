@@ -10152,24 +10152,30 @@ static void fast_forward_toggle_flip(void) {
     host_osd_push(msg, 900);
 }
 
-/* The keyboard's [KeyMap] Turbo key, for Hold and Toggle alike. */
-static bool turbo_key_down(void) {
+/* The keyboard's [KeyMap] Turbo key, for Hold and Toggle alike. `held`: also
+ * while the guard leaves it out. */
+static bool turbo_key_down(bool* held = nullptr) {
     uint8_t host_keys[SDL_NUM_SCANCODES];
     psx_keybinds_host_keys(SDL_GetKeyboardState(NULL), host_keys);
-    return host_hotkey_input_focused() &&
-        host_keymap_down(HOST_KEYMAP_TURBO, host_keys, (int)SDL_GetModState()) &&
-        !steam_desktop_echo_guard();
+    const bool key = host_hotkey_input_focused() &&
+        host_keymap_down(HOST_KEYMAP_TURBO, host_keys, (int)SDL_GetModState());
+    if (held) *held = key;
+    return key && !steam_desktop_echo_guard();
 }
 
 static void fast_forward_toggle_poll_buttons(void) {
     static int was_down;
     int down = hotkey_shortcut_down(PSX_ASSIST_BIND_FAST_FORWARD_TOGGLE, g_hotkey_pad_fast_forward_toggle);
-    static int primary_was_down;
-    int primary_down = turbo_key_down() ||
-        hotkey_shortcut_down(PSX_ASSIST_BIND_FAST_FORWARD, g_hotkey_pad_fast_forward);
-    if (g_fast_forward_toggle_mode && primary_down && !primary_was_down && !down)
+    /* A key that stays down is one press, also when the guard comes and goes. */
+    static bool key_was_held, pad_was_down;
+    bool key_held;
+    const bool key_down = turbo_key_down(&key_held);
+    const bool pad_down = hotkey_shortcut_down(PSX_ASSIST_BIND_FAST_FORWARD, g_hotkey_pad_fast_forward);
+    if (g_fast_forward_toggle_mode && !down &&
+        ((key_down && !key_was_held) || (pad_down && !pad_was_down)))
         fast_forward_toggle_flip();
-    primary_was_down = primary_down;
+    key_was_held = key_held;
+    pad_was_down = pad_down;
     if (down && !was_down)
         fast_forward_toggle_flip();
     was_down = down;
@@ -20978,9 +20984,13 @@ static bool settle_player_dir(int argc, char** argv, std::string* problem) {
     if (!data.empty()) {
         std::fprintf(stdout, "psxrecomp: player files are kept in %s\n", data.string().c_str());
         std::filesystem::path before = exe_dir_from_argv(argv[0]);
-        if (const char* appimg = std::getenv("APPIMAGE"); appimg && appimg[0])
+        bool found = psx_host_old_player_files(before, data);
+        /* APPIMAGE may also be that of a front end which started this game. */
+        if (const char* appimg = std::getenv("APPIMAGE"); !found && appimg && appimg[0]) {
             before = std::filesystem::path(appimg).parent_path();
-        if (psx_host_old_player_files(before, data))
+            found = psx_host_old_player_files(before, data);
+        }
+        if (found)
             s_old_player_files = "This game now keeps its settings and saves in\n" + data.string() +
                 "\n\nYour earlier ones are still in\n" + before.string() +
                 "\n\nTo go on with them, close the game and copy settings.toml and your "

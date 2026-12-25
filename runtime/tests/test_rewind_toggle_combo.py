@@ -73,10 +73,13 @@ assert 'f << "fast_forward_toggle_pad = "' in CFG
 # Hold and Toggle read the keyboard's key in one place, which leaves out the Tab
 # that Steam's desktop layout sends for a pad button.
 assert MAIN.count("host_keymap_down(HOST_KEYMAP_TURBO,") == 1
-TURBO_KEY = MAIN[MAIN.index("static bool turbo_key_down(void) {"):]
+TURBO_KEY = MAIN[MAIN.index("static bool turbo_key_down(bool* held = nullptr) {"):]
 TURBO_KEY = TURBO_KEY[:TURBO_KEY.index("\n}\n")]
 assert "host_keymap_down(HOST_KEYMAP_TURBO," in TURBO_KEY
 assert "!steam_desktop_echo_guard()" in TURBO_KEY
+# Toggle counts a key that stays down once, also when the guard comes and goes.
+assert "(key_down && !key_was_held) || (pad_down && !pad_was_down)" in MAIN
+assert "key_was_held = key_held;" in MAIN
 KEYMAP_H = (ROOT / "runtime" / "include" / "host_keymap.h").read_text(encoding="utf-8")
 KEYMAP_C = (ROOT / "runtime" / "src" / "host_keymap.c").read_text(encoding="utf-8")
 assert "HOST_KEYMAP_TURBO_TOGGLE," in KEYMAP_H
@@ -100,5 +103,5 @@ assert "if (!direct_shortcut_active(i)) continue;" in MAIN
 assert "const int direct = direct_shortcut_active(shortcut);" in MAIN
 assert "psx_rewind_title_blocked());" in MAIN
 assert "    if (!psx_rewind_enabled() || s_open || psx_netplay_active() ||\n        s_title_blocked)\n        return;" in REW
-assert "!psx_netplay_active() && !s_title_blocked)\n        (void)do_capture" in REW
+assert "!psx_netplay_active() && !s_title_blocked &&\n        !sio_card_write_running())\n        (void)do_capture" in REW
 assert 'host_osd_push("Rewind is off in this mode", 1500);' in REW
