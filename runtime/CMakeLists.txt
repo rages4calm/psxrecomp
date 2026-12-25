@@ -1437,6 +1437,17 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
     target_link_libraries(host_keymap_test PRIVATE ${PSX_SDL_LIBRARIES})
 
+    # The Android host's part of leaving the app and coming back, on a computer.
+    if(PSX_SDL3 AND NOT MSVC)
+        find_package(Threads REQUIRED)
+        add_executable(host_android_test tests/test_host_android.c)
+        target_include_directories(host_android_test PRIVATE
+            tests/android_stubs include ${PSX_SDL_INCLUDE_DIRS})
+        target_compile_definitions(host_android_test PRIVATE SDL_MAIN_HANDLED PSX_SDL3=1)
+        target_link_libraries(host_android_test PRIVATE ${PSX_SDL_LIBRARIES} Threads::Threads)
+        add_test(NAME host_android_test COMMAND host_android_test)
+    endif()
+
     # One set of controller settings, applied before either launch path starts
     # SDL's gamepads.
     add_executable(host_controller_hints_test tests/test_host_controller_hints.c)

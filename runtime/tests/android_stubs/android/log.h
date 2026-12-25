@@ -1,0 +1,4 @@
+/* The system log of test_host_android.c. */
+#pragma once
+enum { ANDROID_LOG_INFO = 4, ANDROID_LOG_WARN = 5, ANDROID_LOG_ERROR = 6 };
+int __android_log_write(int level, const char *tag, const char *text);

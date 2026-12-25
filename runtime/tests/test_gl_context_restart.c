@@ -4,7 +4,30 @@
  * 1x / 4x / native-wide, a dynamic-resolution level and the picture a paused
  * game holds stay, with the render thread off and on, whether the old context
  * is healthy or gone. A title's HUD layer and the values its post effects read
- * go on too. Original source-owned scene; no retail payload. */
+ * go on too. And a window whose surface was replaced behind the context:
+ * pictures reach it again after gl_renderer_repair_swap. Original source-owned
+ * scene; no retail payload. */
+#include "psx_sdl.h"
+static struct {
+    int stale;       /* the context is still on the window's old surface */
+    int gone;        /* ... and cannot be made current any more */
+    int shown;       /* pictures that reached the window */
+    uint64_t ms;
+} window;
+static bool window_swap(SDL_Window *win) {
+    if (window.stale) return SDL_SetError("the surface is not the current one");
+    window.shown++;
+    return SDL_GL_SwapWindow(win);
+}
+static int window_make_current(SDL_Window *win, SDL_GLContext ctx) {
+    if (ctx && window.gone) return -1;
+    if (!ctx) window.stale = 0;
+    return SDL_GL_MakeCurrent(win, ctx);
+}
+#define SDL_GL_SwapWindow window_swap
+#undef SDL_GL_MakeCurrent
+#define SDL_GL_MakeCurrent window_make_current
+#define SDL_GetTicks() window.ms
 #define PSX_TEST_SCENE_ONLY
 #include "test_gl_dithering.c"
 
@@ -21,6 +44,43 @@ static uint64_t held(int *lit) {
 
 static int hud_draws;
 static void hud(int w, int h, void *ctx) { (void)w; (void)h; ++*(int *)ctx; }
+/* One more picture; how many reached the window. */
+static int show(int n) {
+    const int before = window.shown;
+    scene(1, n);
+    gl_renderer_present_vram(0, 0, DW, DH, 0, 0);
+    return window.shown - before;
+}
+
+static void replaced_surface(void) {
+    window.ms += 5000;
+    check(show(1) == 1, "a picture reaches the window");
+    check(gl_renderer_repair_swap() == 1, "nothing to repair");
+    window.stale = 1;
+    check(show(2) == 0 && show(3) == 0, "no picture reaches a replaced surface");
+    check(gl_renderer_repair_swap() == 1 && !window.stale, "the context is on the new surface");
+    check(show(4) == 1, "the next picture is seen");
+    window.stale = 1;
+    show(5);
+    window.ms += 500;
+    check(gl_renderer_repair_swap() == 1 && window.stale, "not more than once a second");
+    window.ms += 500;
+    check(gl_renderer_repair_swap() == 1 && !window.stale, "but then again");
+    check(show(6) == 1, "the next picture is seen again");
+
+    window.stale = window.gone = 1;
+    show(7);
+    window.ms += 1000;
+    check(gl_renderer_repair_swap() == 0, "a context that is gone is reported");
+    window.gone = 0;
+    check(gl_renderer_restart_context() == 1, "and made again");
+    gl_renderer_restage_vram_after_savestate();
+    static uint16_t before[1024 * 512];
+    gr_vram_transfer_out(0, 0, 1024, 512, before);
+    scene(1, 7);
+    gr_vram_transfer_out(0, 0, 1024, 512, nat);
+    check(memcmp(before, nat, sizeof before) == 0, "with everything drawn until then");
+}
 
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
@@ -95,6 +155,7 @@ int main(void) {
                what, diff, a.native == b.native, a.hires == b.hires, a.wide == b.wide, lit_a, lit_b);
         check(same(a, b), "the scene draws the same");
     }
+    replaced_surface();
     gl_renderer_shutdown();
     SDL_DestroyWindow(win);
     SDL_Quit();

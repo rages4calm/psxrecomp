@@ -42,8 +42,10 @@ int psx_android_run(int (*game)(int argc, char **argv), int argc, char **argv);
 void psx_android_log_start(void);
 
 /* Leaving the app and coming back. Both run on the thread that polls SDL's
- * events: `background` as the app leaves the screen; `foreground` when it is
- * back, with 1 when the graphics context did not survive. */
+ * events: `background` inside SDL, as the app leaves the screen; `foreground`
+ * after SDL has returned, when the app is back, with 1 when the graphics
+ * context did not survive. It is also called with 1 when the context is lost
+ * on the screen (gl_renderer_repair_swap). */
 void psx_android_lifecycle(void (*background)(void), void (*foreground)(int context_lost));
 /* SDL_PollEvent / SDL_PumpEvents for that thread. SDL returns once more after
  * it has put the picture away, for a last look at the events; these return

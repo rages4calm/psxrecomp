@@ -61,7 +61,8 @@ from the same moment.
 
 Android normally keeps the graphics context. If it does not, the renderer is
 made again and filled from the guest's video memory, which is complete in
-memory. Pictures that a title's own code uploaded (a native HUD, texture banks)
+memory. The same happens when pictures no longer reach the screen and binding the
+context to the window again (tried once a second) does not help. Pictures that a title's own code uploaded (a native HUD, texture banks)
 are not: such a title must upload them again. If no renderer can be made, the
 game asks for a restart.
 

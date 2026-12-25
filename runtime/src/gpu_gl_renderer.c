@@ -10132,10 +10132,19 @@ static void gl_swap_self_heal(Uint64 t0) {
     }
 }
 
+static _Atomic int s_swap_failed;
+
 static void gl_window_swap(void) {
     const Uint64 swap_t0 = SDL_GetPerformanceCounter();
 #if defined(PSX_SDL3)
-    psx_video_telemetry_present(SDL_GL_SwapWindow(s_win) ? 1 : 0);
+    const int shown = SDL_GL_SwapWindow(s_win) ? 1 : 0;
+    if (!shown) {
+        static _Atomic int said;
+        if (!atomic_exchange(&said, 1))
+            fprintf(stderr, "psxrecomp: a picture did not reach the window: %s\n", SDL_GetError());
+        s_swap_failed = 1;
+    }
+    psx_video_telemetry_present(shown);
 #else
     SDL_GL_SwapWindow(s_win);
     psx_video_telemetry_present(-1); // SDL2 exposes no swap result.
@@ -10153,6 +10162,25 @@ static void gl_window_swap(void) {
         }
         s_swap_last_tick = now;
     }
+}
+
+int gl_renderer_repair_swap(void) {
+    static uint64_t last = 0;
+    const uint64_t now = SDL_GetTicks();
+    if (!s_swap_failed || (last && now - last < 1000)) return 1;
+    last = now;
+    GL_RT_SYNC("repair_swap");
+    s_swap_failed = 0;
+    if (!s_ctx) return 1;
+    ensure_cpu();   /* what is only on the GPU, in case the context is gone */
+    gl_renderer_keep_picture();
+    /* SDL skips a context that it already holds for current. */
+    SDL_GL_MakeCurrent(s_win, NULL);
+    if (SDL_GL_MakeCurrent(s_win, s_ctx) != 0) return 0;
+    SDL_GL_SetSwapInterval(psx_present_vsync_disabled() ? 0 : s_swap_interval);
+    gl_renderer_invalidate_present();
+    gl_renderer_restore_picture();
+    return 1;
 }
 
 static void *pt_cb_present(void *user, int slot, void *ready) {

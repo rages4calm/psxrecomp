@@ -278,6 +278,13 @@ void gl_renderer_invalidate_present(void);
  * settings stay; the caller restages VRAM and reloads what it had uploaded.
  * 1 on success, else the renderer is shut down. */
 int  gl_renderer_restart_context(void);
+/* After a picture that did not reach the window (0 from SDL_GL_SwapWindow):
+ * bind the context to the window again. Its surface may have been replaced
+ * behind the context (Android), and then no later picture would be seen. Costs
+ * nothing when all pictures were shown; tries at most once a second. 0: the
+ * context is gone, call gl_renderer_restart_context. On the thread that polls
+ * events, right after polling. */
+int  gl_renderer_repair_swap(void);
 /* The picture a paused game keeps on screen (gl_renderer_present_hold_last):
  * keep copies it to memory while the context is there, restore puts it back
  * and frees the copy. A restart of a healthy context keeps it by itself. Call

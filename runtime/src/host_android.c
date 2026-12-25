@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#include "gpu_gl_renderer.h"
 #include "psx_fiber.h"
 
 #define LOG_TAG "psxrecomp"
@@ -103,26 +104,32 @@ void psx_android_log_start(void) {
 
 static void (*s_background)(void);
 static void (*s_foreground)(int);
-static atomic_int s_away, s_context_lost;
+static atomic_int s_away, s_returned, s_context_lost, s_ending;
+static int s_serving;
 
 /* SDL calls this inside SDL_PumpEvents, before it puts the GL context away
- * and after it has it back. */
+ * and after it has it back. It holds the lock that Android's own thread needs
+ * for every message, so the work of coming back waits for serve_return. */
 static bool SDLCALL lifecycle_event(void *user, SDL_Event *event) {
     (void)user;
     switch (event->type) {
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
-        if (s_background) s_background();
+        /* A new context that is not filled yet has nothing to save. */
+        if (s_background && !s_serving && !s_context_lost) s_background();
         s_away = 1;
         break;
     case SDL_EVENT_RENDER_DEVICE_RESET:
         s_context_lost = 1;
         break;
     case SDL_EVENT_DID_ENTER_FOREGROUND:
-        if (s_away && s_foreground) s_foreground(s_context_lost);
-        s_away = s_context_lost = 0;
+        if (s_away) s_returned = 1;
+        s_away = 0;
+        break;
+    case SDL_EVENT_TERMINATING:
+        s_ending = 1;
+        s_away = 0;
         break;
     case SDL_EVENT_QUIT:          /* closed while away */
-    case SDL_EVENT_TERMINATING:
         s_away = 0;
         break;
     default:
@@ -137,13 +144,24 @@ void psx_android_lifecycle(void (*background)(void), void (*foreground)(int cont
     SDL_AddEventWatch(lifecycle_event, NULL);
 }
 
+/* After SDL has returned. The player can leave and come back again meanwhile. */
+static void serve_return(void) {
+    if (s_serving || s_ending || !s_foreground) return;
+    s_serving = 1;
+    while (atomic_exchange(&s_returned, 0)) s_foreground(atomic_exchange(&s_context_lost, 0));
+    if (!gl_renderer_repair_swap()) s_foreground(1);
+    s_serving = 0;
+}
+
 void psx_android_pump_events(void) {
     do SDL_PumpEvents(); while (s_away);   /* waits in SDL, not here */
+    serve_return();
 }
 
 int psx_android_poll_event(SDL_Event *event) {
     const int got = SDL_PollEvent(event) ? 1 : 0;
     if (s_away) psx_android_pump_events();
+    else serve_return();
     return got;
 }
 
