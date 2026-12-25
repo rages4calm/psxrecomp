@@ -10,6 +10,7 @@
 #include "presentation_list.h"
 #include "gpu.h"
 #include "gpu_gl_renderer.h"
+#include "gpu_line_quad.h"
 #include "gpu_render.h"
 #include "gpu_uv.h"
 #include "mod_memory.h"
@@ -1042,24 +1043,16 @@ static void fill_color(uint32_t c, int accurate, float out[4]) {
     out[3] = 1;
 }
 
-/* The native renderer draws a line as a quad one native pixel thick
- * (line_to_quad in gpu_gl_renderer.c). */
-static void line_corners(const PsxPresentationDrawVertex end[2], PsxPresentationDrawVertex out[6]) {
-    const double x0 = end[0].x + 0.5, y0 = end[0].y + 0.5, x1 = end[1].x + 0.5, y1 = end[1].y + 0.5;
-    const double dx = x1 - x0, dy = y1 - y0;
-    double ex, ey, nx = 0, ny = 0;
-    if (fabs(dx) >= fabs(dy)) {
-        const double s = dx < 0 ? -0.5 : 0.5;
-        ex = s; ey = dx != 0 ? s * dy / dx : 0; ny = 0.5;
-    } else {
-        const double s = dy < 0 ? -0.5 : 0.5;
-        ey = s; ex = s * dx / dy; nx = 0.5;
-    }
-    static const int which[6] = { 0, 1, 0, 1, 0, 1 }, side[6] = { -1, -1, 1, -1, 1, 1 };
+/* A line as the native renderer draws it (gpu_line_quad.h). */
+static void line_corners(const PsxPresentationDrawVertex end[2], int whole, PsxPresentationDrawVertex out[6]) {
+    float x[4], y[4], t[4];
+    psx_line_quad(end[0].x, end[0].y, end[1].x, end[1].y, 1.0f / 64.0f, 1.0f / 256.0f, whole, x, y, t);
     for (int i = 0; i < 6; ++i) {
-        out[i] = end[which[i]];
-        out[i].x = (which[i] ? x1 + ex : x0 - ex) + side[i] * nx;
-        out[i].y = (which[i] ? y1 + ey : y0 - ey) + side[i] * ny;
+        const int k = i < 3 ? i : i - 2;
+        out[i] = end[0];
+        out[i].x = x[k];
+        out[i].y = y[k];
+        for (int e = 0; e < 4; ++e) out[i].color[e] += t[k] * (end[1].color[e] - end[0].color[e]);
     }
 }
 
@@ -1163,13 +1156,9 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
     if (n == 3) {
         memcpy(t->vertices, v, sizeof v);
         ++out->triangles;
-    } else if (out->grid == 1) {
-        t->flags |= PSX_PRESENTATION_LINE;
-        memcpy(t->vertices, v, sizeof v);
-        ++out->triangles;
     } else {
         PsxPresentationDrawVertex q[6];
-        line_corners(v, q);
+        line_corners(v, out->grid != 1, q);
         t[1].resource = t->resource; t[1].flags = t->flags;
         memcpy(t[0].vertices, q, 3 * sizeof *q);
         memcpy(t[1].vertices, q + 3, 3 * sizeof *q);

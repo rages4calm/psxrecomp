@@ -899,9 +899,7 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             p_glBufferData(PSXGL_ARRAY_BUFFER,sizeof vertices,vertices,PSXGL_STREAM_DRAW);
             if(m->semi<0)glDisable(GL_BLEND);else apply_psx_blend(m->semi);
             mask_stencil_ex(mask,check);
-            if((tri[i].flags&PSX_PRESENTATION_LINE) && s_pgpu_scale==1) {
-                glLineWidth(1);glDrawArrays(GL_LINES,0,2);
-            } else glDrawArrays(GL_TRIANGLES,0,3);
+            glDrawArrays(GL_TRIANGLES,0,3);
         }
     }
     if(s_pgpu_output_fence && p_glDeleteSync)p_glDeleteSync(s_pgpu_output_fence);

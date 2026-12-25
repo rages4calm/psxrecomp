@@ -11,9 +11,6 @@ enum {
     PSX_PRESENTATION_DITHER = 16,
     PSX_PRESENTATION_PLACED = 32 /* OpenGL: place_x, scale_x and center_x below */
 };
-/* Triangle flag beside PSX_PRESENTATION_AFFINE_UV: vertices 0 and 1 are a line,
- * drawn as the native renderer draws one at internal resolution 1. OpenGL. */
-enum { PSX_PRESENTATION_LINE = 8 };
 /* PGXP depth for a triangle from the game's own list, OpenGL. DEPTH: color[3]
  * of each vertex is its GTE SZ, not an alpha. DEPTH_TEST (opaque, with DEPTH):
  * the depth buffer tests it as the native renderer would, with the player's

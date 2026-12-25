@@ -55,9 +55,9 @@
  * diagnostic.
  *
  * Known divergences from the software rasterizer (accepted, documented):
- *   - GL triangle/line coverage rules differ from the PS1 DDA by ±1px on
- *     edges; lines use GL_LINES at 1x and, above 1x, a quad one native pixel
- *     thick that covers both endpoints (line_to_quad) instead of Bresenham.
+ *   - GL triangle coverage differs from the PS1 DDA by ±1px on edges. Lines
+ *     are quads (gpu_line_quad.h) with the console's pixels at 1x; long ones
+ *     can be a pixel off across where the console is close to a tie.
  *   - No dithering (the software path doesn't dither either).
  *   - Both interpolate Gouraud colours from the 8-bit vertex colours, but
  *     undithered Gouraud pixels keep 8 bits here (smoother gradients;
@@ -79,6 +79,7 @@
 #include "gpu.h"
 #include "gpu_render.h"
 #include "gl_scale_limits.h"
+#include "gpu_line_quad.h"
 #include "gpu_sw_renderer.h"
 #include "gpu_fmv_hd.h"
 #include "gpu_gl_renderer.h"
@@ -887,9 +888,10 @@ static GLint  s_uBhSrcOff = -1, s_uBhShift = -1, s_uBhXoff = -1, s_uBhXhalf = -1
  * 1/16 pixel (GL_SUBPIXEL_BITS 4, many phones), which would round 1/64 away.
  * There positions move back by `snap` more (native px), and the textured
  * program reads its texel `snap_px` internal pixels back, where it would have
- * been. Both are 0 where the grid is 1/64 pixel or finer. One per scale: the
- * hr surface at s_hr_scale, the hi window and the wide surfaces at s_out_scale. */
-typedef struct { float nominal, snap, snap_px; } SampleGrid;
+ * been. Both are 0 where the grid is 1/64 pixel or finer. step: the grid in
+ * native px. One per scale: the hr surface at s_hr_scale, the hi window and
+ * the wide surfaces at s_out_scale. */
+typedef struct { float nominal, snap, snap_px, step; } SampleGrid;
 static SampleGrid s_grid_hr, s_grid_hi;
 static GLint  s_subpixel_bits = 8;
 static GLint  s_geo_uShift = -1, s_tex_uShift = -1, s_tex_uSnap = -1;
@@ -901,6 +903,7 @@ static SampleGrid sample_grid(int scale) {
     g.snap_px = ceilf(margin / step) * step - margin;
     g.snap = g.snap_px / (float)scale;
     g.nominal = 0.5f / (float)scale - 1.0f / 64.0f;
+    g.step = step / (float)scale;
     return g;
 }
 /* For the program in use. */
@@ -4389,8 +4392,7 @@ static int mirror_batch_center_only(int nverts) {
  * switch to a wide surface and back ended two render passes over surfaces
  * 4270x5120 (wide) and 10240x5120 (hr) and held a 16:9 R4 race to ~47
  * frames/s; queued, the mirrors land in one pass per wide surface at the same
- * sync points. Lines drawn as GL_LINES (1x) are not queued; they flush the
- * queue and mirror at once. PSX_GL_WIDE_QUEUE=0 turns the queue off. */
+ * sync points. PSX_GL_WIDE_QUEUE=0 turns the queue off. */
 enum { HQ_TEX = 1, HQ_GEO = 2 };
 typedef struct {
     uint8_t kind;
@@ -4751,26 +4753,18 @@ static void flush_tex_batch_impl(void) {
  * GP0(68h) 1x1 dots; each was two immediate gpu_triangle draws (BufferData +
  * DrawArrays each). Coalesce opaque/semi-uniform tris into one draw. */
 #define FLATBATCH_MAXV 8190                 /* multiple of 3 */
-#define FLATBATCH_MAXL (FLATBATCH_MAXV / 6)   /* line quads the batch can hold */
-/* The batch, then room for its windowed lines' GL_LINES vertices (s_fbl),
- * which flush_flat_batch uploads right after it. */
-static float s_fb[(FLATBATCH_MAXV + 2 * FLATBATCH_MAXL) * 6];
+static float s_fb[FLATBATCH_MAXV * 6];
 static int   s_fb_n = 0;
 static int   s_fb_semi = -2;
 static int   s_fb_depth = 0;                /* PGXP depth mode (batch key) */
 static int   s_fb_b3d = 0;                  /* bloom on: 3D (bloom source) batch (key) */
 static int   s_fb_mask = -1;
-/* GL_TRIANGLES, or GL_LINES for a batch of native-wide lines (gpu_geometry). */
-static GLenum s_fb_mode = GL_TRIANGLES;
-/* Windowed high-resolution mode (s_hiw): the hr surface is the 1x
- * authoritative VRAM, where a line stays GL_LINES, while the window and the
- * wide surfaces draw its one-native-pixel quad. A batched line therefore
- * carries two vertex sets: its quad in s_fb with the triangles (everything
- * the S surfaces draw) and its two GL_LINES vertices in s_fbl, s_fbl_at[i]
- * being the s_fb vertex line i's quad starts at, so the 1x draw
- * (flat_batch_draw_hr_lines) keeps painter order. Empty outside windowed
- * mode. */
-static float s_fbl[FLATBATCH_MAXL * 2 * 6];
+/* Windowed high-resolution mode (s_hiw): the hr surface draws a line at 1x, the
+ * window and the wide surfaces at s_out_scale, where its quad is a different
+ * one. s_fb has the first; s_fbl the second, for the quad at vertex
+ * s_fbl_at[i], put in its place once the hr surface is drawn. */
+#define FLATBATCH_MAXL (FLATBATCH_MAXV / 6)
+static float s_fbl[FLATBATCH_MAXL * 6 * 6];
 static int   s_fbl_at[FLATBATCH_MAXL];
 static int   s_fbl_n = 0;
 static int   s_fb_gate = 0;
@@ -4784,23 +4778,6 @@ static int mirror_flat_batch_center_only(int nverts) {
     }
     /* floor/ceil rather than a truncating cast — see mirror_batch_center_only. */
     return mirror_x_center_only((int)floorf(flo), (int)ceilf(fhi));
-}
-
-/* A batch holding windowed lines (nl > 0) on the 1x hr surface, in painter
- * order as runs: triangles from s_fb, lines as GL_LINES from the s_fbl copy
- * uploaded after the batch's nverts vertices. */
-static void flat_batch_draw_hr_lines(int nverts, int nl) {
-    glLineWidth((float)s_hr_scale);
-    int pos = 0;
-    for (int i = 0; i < nl;) {
-        int j = i + 1;   /* lines i..j-1 are back to back in the batch */
-        while (j < nl && s_fbl_at[j] == s_fbl_at[j - 1] + 6) j++;
-        if (s_fbl_at[i] > pos) glDrawArrays(GL_TRIANGLES, pos, s_fbl_at[i] - pos);
-        glDrawArrays(GL_LINES, nverts + 2 * i, 2 * (j - i));
-        pos = s_fbl_at[j - 1] + 6;
-        i = j;
-    }
-    if (nverts > pos) glDrawArrays(GL_TRIANGLES, pos, nverts - pos);
 }
 
 #define BATCH_SITE_CAP 128
@@ -4828,29 +4805,25 @@ int gl_renderer_batch_sites(int kind, int *lines, uint64_t *counts, int cap) {
 static void flush_flat_batch_impl(void) {
     if (s_fb_n == 0) return;
     wide_stencil_ready();   /* before any of this batch's GL state */
-    if (s_fb_mode != GL_TRIANGLES && !hiw_on())
-        hiw_flush_queue();  /* GL_LINES mirror at once: queued mirrors first */
     int nverts = s_fb_n, semi = s_fb_semi, mask = s_fb_mask, nl = s_fbl_n;
-    const int b3d = nl ? -1 : s_fb_b3d;   /* lines in the batch: mixed */
+    const int b3d = s_fb_b3d;
     int dmode = s_fb_depth;
-    GLenum fmode = s_fb_mode;
+    const ptrdiff_t bytes = (ptrdiff_t)(nverts * 6 * sizeof(float));
     s_fb_n = 0;
     s_fbl_n = 0;
 
     hr_begin(1);
     if (semi >= 0) apply_psx_blend(semi); else glDisable(GL_BLEND);
     mask_stencil(mask);
-    if (fmode == GL_LINES) glLineWidth((float)s_hr_scale);
     p_glUseProgram(s_geo_prog);
     p_glBindVertexArray(s_geo_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_geo_vbo);
-    if (nl) memcpy(&s_fb[nverts * 6], s_fbl, (size_t)nl * 2 * 6 * sizeof(float));
-    p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((nverts + 2 * nl) * 6 * sizeof(float)),
-                   s_fb, PSXGL_STREAM_DRAW);
+    p_glBufferData(PSXGL_ARRAY_BUFFER, bytes, s_fb, PSXGL_STREAM_DRAW);
     depth_apply_ex(dmode, 0);
-    BCLS_DRAW(semi, dmode, mask, s_mask_check, b3d, if (nl) flat_batch_draw_hr_lines(nverts, nl);
-                       else glDrawArrays(fmode, 0, nverts));
+    BCLS_DRAW(semi, dmode, mask, s_mask_check, b3d, glDrawArrays(GL_TRIANGLES, 0, nverts));
     depth_restore_ex(dmode, 0, nverts);
+    for (int i = 0; i < nl; i++)   /* windowed: from here on the lines at S */
+        memcpy(&s_fb[s_fbl_at[i] * 6], &s_fbl[i * 36], 36 * sizeof(float));
     int mirror = g_wide_cur && !s_wide_suppress && s_ws_ablate != 1 &&
                  !(!g_ws_bd_stretch_on && mirror_flat_batch_center_only(nverts));
     if (mirror) {
@@ -4859,7 +4832,7 @@ static void flush_flat_batch_impl(void) {
         wst_note_draw(g_wide_cur, s_fb, nverts, 6, wide_dx(), sc, ce, s_mask_check);
     }
     s_hq_depth_cur = dmode;
-    if ((hiw_on() || (mirror && fmode == GL_TRIANGLES && wide_queue_live())) &&
+    if ((hiw_on() || (mirror && wide_queue_live())) &&
         hiw_enqueue_geo(s_fb, nverts, semi, mask, mirror, s_fb_gate)) mirror = 0;
     s_hq_depth_cur = 0;
 
@@ -4867,10 +4840,11 @@ static void flush_flat_batch_impl(void) {
         int dx = wide_dx();
         s_bd_gate = s_fb_gate;
         gl_perf_mirror_begin();
+        if (nl) p_glBufferData(PSXGL_ARRAY_BUFFER, bytes, s_fb, PSXGL_STREAM_DRAW);
         wide_target_begin(dx, s_geo_uXoff, s_geo_uXhalf);
         wide_set_bd_scale(s_geo_uXscale, s_geo_uXcenter);
         depth_apply_ex(dmode, 0);
-        if (s_ws_ablate != 2) BCLS_DRAW(semi, dmode, mask, s_mask_check, b3d, glDrawArrays(fmode, 0, nverts));
+        if (s_ws_ablate != 2) BCLS_DRAW(semi, dmode, mask, s_mask_check, b3d, glDrawArrays(GL_TRIANGLES, 0, nverts));
         depth_restore_ex(dmode, 0, nverts);
         wide_clear_bd_scale(s_geo_uXscale, s_geo_uXcenter);
         wide_target_end(s_geo_uXoff, s_geo_uXhalf);
@@ -4878,47 +4852,6 @@ static void flush_flat_batch_impl(void) {
     }
     hr_end();
 }
-
-/* A PS1 line as a quad one NATIVE pixel thick (used at S > 1).
- *
- * glLineWidth(S) was the old way to keep a line's thickness at internal scale,
- * but core-profile contexts only guarantee width 1 (macOS reports
- * GL_ALIASED_LINE_WIDTH_RANGE 1..1 and rejects anything wider), so every line
- * came out one HR pixel thick: 1/9 of native at S=9. The quad follows the PS1
- * rule instead: one pixel per step along the major axis, one pixel across the
- * minor axis. It spans pixel centres p0..p1 extended half a pixel along the
- * major axis at both ends (so both endpoint pixels are covered) and offset
- * +-0.5 px across the minor axis. Positions are native VRAM px, the space the
- * GEO shader already takes. v = two (x, y, r, g, b, a) vertices; q = six. */
-static void line_to_quad(const float *v, float *q) {
-    float x0 = v[0] + 0.5f, y0 = v[1] + 0.5f;
-    float x1 = v[6] + 0.5f, y1 = v[7] + 0.5f;
-    float dx = x1 - x0, dy = y1 - y0;
-    float ax = fabsf(dx), ay = fabsf(dy);
-    float ex, ey, nx, ny;      /* half-pixel extension along, offset across */
-    if (ax >= ay) {            /* X-major (also the single-pixel case) */
-        float sx = dx < 0.0f ? -1.0f : 1.0f;
-        ex = 0.5f * sx; ey = ax > 0.0f ? 0.5f * sx * dy / dx : 0.0f;
-        nx = 0.0f; ny = 0.5f;
-    } else {                   /* Y-major */
-        float sy = dy < 0.0f ? -1.0f : 1.0f;
-        ey = 0.5f * sy; ex = 0.5f * sy * dx / dy;
-        nx = 0.5f; ny = 0.0f;
-    }
-    const float a[2] = { x0 - ex, y0 - ey }, b[2] = { x1 + ex, y1 + ey };
-    /* corners: a-, b-, a+ / b-, a+, b+ ; colour follows the nearer endpoint */
-    const float cx[6] = { a[0]-nx, b[0]-nx, a[0]+nx, b[0]-nx, a[0]+nx, b[0]+nx };
-    const float cy[6] = { a[1]-ny, b[1]-ny, a[1]+ny, b[1]-ny, a[1]+ny, b[1]+ny };
-    const int   end[6] = { 0, 1, 0, 1, 0, 1 };
-    for (int i = 0; i < 6; i++) {
-        const float *src = v + end[i] * 6;
-        q[i*6+0] = cx[i]; q[i*6+1] = cy[i];
-        q[i*6+2] = src[2]; q[i*6+3] = src[3]; q[i*6+4] = src[4]; q[i*6+5] = src[5];
-    }
-}
-
-/* Flat / gouraud triangles and lines share the GEO program. mode: GL_TRIANGLES
- * or GL_LINES; verts are (x, y, r, g, b, a) tuples with colors as 1555. */
 
 /* ---- PGXP depth buffer, perspective colour, seam expansion (G1.14) -------
  * A triangle is "3D" here when gpu.c proved all three vertices from GTE
@@ -5005,7 +4938,7 @@ static void depth_clear_now(void) {
     const float x0 = (float)s_area_x1 - 1024.0f, x1 = (float)s_area_x2 + 1.0f + 1024.0f;
     const float y0 = (float)s_area_y1, y1 = (float)s_area_y2 + 1.0f;
     const float q[6][2] = { {x0, y0}, {x1, y0}, {x0, y1}, {x1, y0}, {x1, y1}, {x0, y1} };
-    s_fb_mode = GL_TRIANGLES; s_fb_semi = -1; s_fb_mask = (int)s_mask_set;
+    s_fb_semi = -1; s_fb_mask = (int)s_mask_set;
     s_fb_gate = 0; s_fb_depth = 2;
     for (int i = 0; i < 6; i++) {
         float *v = &s_fb[i * 6];
@@ -5181,193 +5114,46 @@ static uint32_t rgb555_to_888(uint16_t c) {
            ((uint32_t)((c >> 10) & 0x1F) << 19);
 }
 
-static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
-                         const uint32_t *cs, int n, int semi) {
-    flush_tex_batch();   /* flat prim: drain textured draws first (order + program) */
-    flush_cpu_upload();  /* also drains flat batch if an upload was pending */
-    mark_prim_dirty(xs, ys, n, 0 /* flat */);
-    /* Sub-pixel positions only describe a 3-vertex projected triangle. */
-    const int precise = s_pc_valid && mode == GL_TRIANGLES && n == 3;
-
-    /* Native-wide: while the wide mirror is live (g_wide_cur), a line joins
-     * the flat batch as a GL_LINES batch: same vertices, program, line width
-     * and painter order, keyed on mode, semi and mask-set, and drained by
-     * flush_line_batch() before the mask-check, mirror-suppress or wide
-     * target changes, so every line is drawn and mirrored under the state it
-     * arrived with. Drawn one by one, every line flushed the textured batch
-     * and rebound the hr and wide surfaces for its mirror; R4 draws hundreds
-     * of lines per race frame, which held its 21:9 race at 1x to about 53
-     * frames/s. A line the backdrop-stretch gate would widen keeps the
-     * immediate path (the flat batch mirrors unstretched). With no live
-     * mirror (native-wide off, back at 4:3, or an offscreen draw) nothing
-     * changes. 1x only: above 1x a line is drawn as its own shape (the
-     * internal-resolution work draws it as a one-native-pixel quad and
-     * batches that itself), so it is left to that path. */
-    if (mode == GL_LINES && n == 2 && s_hr_scale == 1 && !s_hiw && g_wide_cur &&
-        !bd_prim_gate(xs, n, 0)) {
-        if (s_fb_n > 0 && (s_fb_mode != GL_LINES || s_fb_semi != semi ||
-                           s_fb_mask != (int)s_mask_set || s_fb_gate != 0 || s_fb_depth != 0))
-            flush_flat_batch();
-        if (s_fb_n + 2 > FLATBATCH_MAXV)
-            flush_flat_batch();
-        s_fb_mode = GL_LINES;
-        s_fb_gate = 0;
-        s_fb_depth = 0;   /* lines are 2D: never depth-tested (G1.14) */
-        s_fb_semi = semi;
-        s_fb_mask = (int)s_mask_set;
-        float mask_a = (s_mask_set ? 1.0f : 0.0f) + geo_dither_code();
-        for (int i = 0; i < 2; i++) {
-            float *v = &s_fb[s_fb_n * 6];
-            v[0] = (float)xs[i];
-            v[1] = (float)ys[i];
-            geo_color(cs[i], &v[2]);
-            v[5] = mask_a;
-            s_fb_n++;
-        }
-        return;
-    }
-    /* Above 1x a line is a quad of two triangles (line_to_quad), so it joins
-     * the flat batch like any gouraud triangle: same vertices, same program,
-     * same painter order and batch keys, so the same pixels. Drawn one by
-     * one, every line flushed the textured batch and, with native-wide,
-     * rebound the hr and wide surfaces twice; R4 draws hundreds of lines per
-     * race frame, and at 9x those render-pass switches held its 21:9 race to
-     * 22-30 frames/s (at 8K in windowed mode, ~10). In windowed mode the 1x
-     * hr surface still draws the line as GL_LINES, from the second vertex
-     * set kept in s_fbl; the window and the wide surfaces take the quad. A
-     * line the backdrop-stretch gate would widen keeps the immediate path
-     * (the flat batch mirrors unstretched). 1x lines take the GL_LINES
-     * batch above. */
-    if (mode == GL_LINES && n == 2 && s_out_scale > 1 && !bd_prim_gate(xs, n, 0)) {
-        float lv[2 * 6], quad[6 * 6];
-        float mask_a = (s_mask_set ? 1.0f : 0.0f) + geo_dither_code();
-        for (int i = 0; i < 2; i++) {
-            lv[i*6+0] = (float)xs[i];
-            lv[i*6+1] = (float)ys[i];
-            geo_color(cs[i], &lv[i*6+2]);
-            lv[i*6+5] = mask_a;
-        }
-        line_to_quad(lv, quad);
-        if (s_fb_n > 0 && (s_fb_mode != GL_TRIANGLES || s_fb_semi != semi ||
-                           s_fb_mask != (int)s_mask_set || s_fb_gate != 0 || s_fb_depth != 0))
-            flush_flat_batch();
-        if (s_fb_n + 6 > FLATBATCH_MAXV)
-            flush_flat_batch();
-        s_fb_mode = GL_TRIANGLES;
-        /* The expanded line is still world geometry. A previous backdrop
-         * batch may have left its stretch key set even after being flushed. */
-        s_fb_gate = 0;
-        s_fb_semi = semi;
-        s_fb_mask = (int)s_mask_set;
-        s_fb_depth = 0;   /* lines are 2D: never depth-tested (G1.14) */
-        if (s_hiw) {   /* the 1x hr surface draws the line itself */
-            s_fbl_at[s_fbl_n] = s_fb_n;
-            memcpy(&s_fbl[s_fbl_n * 2 * 6], lv, sizeof lv);
-            s_fbl_n++;
-        }
-        memcpy(&s_fb[s_fb_n * 6], quad, sizeof quad);
-        s_fb_n += 6;
-        return;
-    }
-    /* Backdrop-stretched lines and 1x lines with no live mirror stay
-     * immediate; tris batch for MotK 0x68 starfields. */
-    if (mode != GL_TRIANGLES || n < 3) {
+/* Room for n more vertices in the flat batch, which is drawn first if this
+ * primitive does not go with it. */
+static float *flat_batch_room(int n, int semi, int gate, int dmode, int b3d) {
+    if (s_fb_n > 0 && (s_fb_semi != semi || s_fb_mask != (int)s_mask_set ||
+                       s_fb_gate != gate || s_fb_depth != dmode || s_fb_b3d != b3d ||
+                       s_fb_n + n > FLATBATCH_MAXV))
         flush_flat_batch();
-        float verts[3 * 6];
-        float mask_a = (s_mask_set ? 1.0f : 0.0f) + geo_dither_code();
-        for (int i = 0; i < n; i++) {
-            verts[i*6+0] = precise ? s_pc_x[i] : (float)xs[i];
-            verts[i*6+1] = precise ? s_pc_y[i] : (float)ys[i];
-            geo_color(cs[i], &verts[i*6+2]);
-            verts[i*6+5] = mask_a;
-        }
-        /* S > 1: a line becomes a one-native-pixel quad (see line_to_quad);
-         * native keeps GL_LINES exactly as before. The hr surface draws at
-         * s_hr_scale; the presentation surfaces (the high-resolution window,
-         * the wide surfaces) at s_out_scale, which differ only in windowed mode. */
-        float quad[6 * 6];
-        const int is_line = (mode == GL_LINES && n == 2);
-        if (is_line && s_out_scale > 1) line_to_quad(verts, quad);
-        GLenum draw_mode = mode;
-        const float *draw_verts = verts;
-        int draw_n = n;
-        if (is_line && s_hr_scale > 1) {
-            draw_mode = GL_TRIANGLES; draw_verts = quad; draw_n = 6;
-        }
-        wide_stencil_ready();   /* before any of this draw's GL state */
-        if (draw_mode != GL_TRIANGLES && !hiw_on())
-            hiw_flush_queue();  /* GL_LINES mirror at once: queued mirrors first */
-        hr_begin(1);
-        if (semi >= 0) apply_psx_blend(semi); else glDisable(GL_BLEND);
-        mask_stencil(s_mask_set);
-        if (draw_mode == GL_LINES) glLineWidth((float)s_hr_scale);
-        p_glUseProgram(s_geo_prog);
-        p_glBindVertexArray(s_geo_vao);
-        p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_geo_vbo);
-        p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)(draw_n * 6 * sizeof(float)),
-                       draw_verts, PSXGL_STREAM_DRAW);
-        BCLS_DRAW(semi, 0, (int)s_mask_set, s_mask_check, -1, glDrawArrays(draw_mode, 0, draw_n));
-        if (is_line && s_out_scale > 1 && draw_mode == GL_LINES) {
-            /* windowed: hr drew a 1x line; the S surfaces take the quad */
-            p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)(6 * 6 * sizeof(float)),
-                           quad, PSXGL_STREAM_DRAW);
-            draw_mode = GL_TRIANGLES; draw_n = 6;
-        }
-        int mirror = g_wide_cur && !s_wide_suppress && s_ws_ablate != 1 &&
-                     !(!g_ws_bd_stretch_on && mirror_geo_center_only(xs, n));
-        if (mirror) {
-            float sc, ce;
-            wide_bd_scale(bd_prim_gate(xs, n, 0), &sc, &ce);
-            wst_note_draw(g_wide_cur, verts, n, 6, wide_dx(), sc, ce, s_mask_check);
-        }
-        if ((hiw_on() || (mirror && draw_mode == GL_TRIANGLES && wide_queue_live())) &&
-            hiw_enqueue_geo(draw_mode == GL_TRIANGLES && is_line ? quad : verts,
-                            draw_n, semi, s_mask_set, mirror, bd_prim_gate(xs, n, 0)))
-            mirror = 0;
-        if (mirror) {
-            int dx = wide_dx();
-            s_bd_gate = bd_prim_gate(xs, n, 0);
-            gl_perf_mirror_begin();
-            wide_target_begin(dx, s_geo_uXoff, s_geo_uXhalf);
-            wide_set_bd_scale(s_geo_uXscale, s_geo_uXcenter);
-            if (s_ws_ablate != 2) BCLS_DRAW(semi, 0, (int)s_mask_set, s_mask_check, -1, glDrawArrays(draw_mode, 0, draw_n));
-            wide_clear_bd_scale(s_geo_uXscale, s_geo_uXcenter);
-            wide_target_end(s_geo_uXoff, s_geo_uXhalf);
-            gl_perf_mirror_end();
-        }
-        hr_end();
-        return;
-    }
-
-    int gate = bd_prim_gate(xs, n, 0);
-    const int dmode = n == 3 ? pgxp_tri_depth_mode(semi) : 0;
-    if (dmode) depth_before_tri();
-    /* Bloom on: 3D sources and the rest never share a batch (BCLS_DRAW). */
-    const int b3d = s_bcls_on && n == 3 && pgxp_tri_is_3d();
-    if (s_fb_n > 0 && (s_fb_mode != GL_TRIANGLES || s_fb_semi != semi ||
-                       s_fb_mask != (int)s_mask_set || s_fb_gate != gate ||
-                       s_fb_depth != dmode || s_fb_b3d != b3d))
-        flush_flat_batch();
-    if (s_fb_n + n > FLATBATCH_MAXV)
-        flush_flat_batch();
-    s_fb_mode = GL_TRIANGLES;
     s_fb_semi = semi;
     s_fb_mask = (int)s_mask_set;
     s_fb_gate = gate;
     s_fb_depth = dmode;
     s_fb_b3d = b3d;
+    s_fb_n += n;
+    return &s_fb[(s_fb_n - n) * 6];
+}
 
+/* Flat and Gouraud triangles. cs: 24-bit 0x00BBGGRR (geo_color). */
+static void gpu_triangle(int x0,int y0,uint32_t c0, int x1,int y1,uint32_t c1,
+                         int x2,int y2,uint32_t c2, int semi) {
+    const int xs[3] = {x0, x1, x2}, ys[3] = {y0, y1, y2};
+    const uint32_t cs[3] = {c0, c1, c2};
+    flush_tex_batch();   /* flat prim: drain textured draws first (order + program) */
+    flush_cpu_upload();  /* also drains flat batch if an upload was pending */
+    mark_prim_dirty(xs, ys, 3, 0 /* flat */);
+
+    int gate = bd_prim_gate(xs, 3, 0);
+    const int dmode = pgxp_tri_depth_mode(semi);
+    if (dmode) depth_before_tri();
+    /* Bloom on: 3D sources and the rest never share a batch (BCLS_DRAW). */
+    const int b3d = s_bcls_on && pgxp_tri_is_3d();
     float mask_a = (s_mask_set ? 1.0f : 0.0f) + geo_dither_code();
-    float *v0 = &s_fb[s_fb_n * 6];
-    for (int i = 0; i < n; i++) {
-        float *v = &s_fb[s_fb_n * 6];
-        v[0] = precise ? s_pc_x[i] : (float)xs[i];
-        v[1] = precise ? s_pc_y[i] : (float)ys[i];
+    float *v0 = flat_batch_room(3, semi, gate, dmode, b3d);
+    for (int i = 0; i < 3; i++) {
+        float *v = v0 + i * 6;
+        v[0] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
+        v[1] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
         geo_color(cs[i], &v[2]);
         v[5] = mask_a;
-        s_fb_n++;
     }
-    if (n == 3 && pgxp_tri_is_3d()) {
+    if (pgxp_tri_is_3d()) {
         float z[3] = { s_pz[0], s_pz[1], s_pz[2] };
         /* The depth shares a float with the mask bit, which would take on a
          * widened corner's fraction: whole SZ here, as the GTE gives.
@@ -5380,31 +5166,38 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
                 ? -pgxp_far_vertex_code(z[i], ((int)mask_a & 1), mask_a >= GPU_GEO_DITHER_CODE)
                 : mask_a + 2.0f * pgxp_vertex_code(floorf(z[i] + 0.5f));
     }
-    if (n == 3) pgxp_tri_log_tri('G', dmode, semi, v0, 6);
+    pgxp_tri_log_tri('G', dmode, semi, v0, 6);
 }
 
-/* Drain a pending native-wide line batch (gpu_geometry). flush_flat_batch()
- * reads the mask-check, mirror-suppress and wide-target state when it runs,
- * not when a primitive was queued, so a line batch is drained before any of
- * them changes: each line is then drawn and mirrored under the state it
- * arrived with, as on the immediate path. A pending triangle batch keeps its
- * existing behaviour at these points. */
-static void flush_line_batch(void) {
-    if (s_fb_n > 0 && s_fb_mode == GL_LINES) flush_flat_batch();
-}
-
-/* Colours: 24-bit 0x00BBGGRR (geo_color). */
-static void gpu_triangle(int x0,int y0,uint32_t c0, int x1,int y1,uint32_t c1,
-                         int x2,int y2,uint32_t c2, int semi) {
-    int xs[3] = {x0, x1, x2}, ys[3] = {y0, y1, y2};
-    uint32_t cs[3] = {c0, c1, c2};
-    gpu_geometry(GL_TRIANGLES, xs, ys, cs, 3, semi);
-}
-
+/* A line is two triangles of the flat batch (gpu_line_quad.h): 2D, never
+ * depth-tested, and never stretched with a backdrop (bd_prim_gate). */
 static void gpu_line(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1,int semi) {
-    int xs[2] = {x0, x1}, ys[2] = {y0, y1};
-    uint32_t cs[2] = {c0, c1};
-    gpu_geometry(GL_LINES, xs, ys, cs, 2, semi);
+    const int xs[2] = {x0, x1}, ys[2] = {y0, y1};
+    float c[2][3];
+    flush_tex_batch();
+    flush_cpu_upload();
+    mark_prim_dirty(xs, ys, 2, 0 /* flat */);
+    geo_color(c0, c[0]);
+    geo_color(c1, c[1]);
+    const float mask_a = (s_mask_set ? 1.0f : 0.0f) + geo_dither_code();
+    float *v = flat_batch_room(6, semi, 0, 0, 0);
+    for (int pass = 0; pass < (s_hiw ? 2 : 1); pass++) {
+        const SampleGrid *g = pass ? &s_grid_hi : &s_grid_hr;
+        float x[4], y[4], t[4];
+        psx_line_quad((float)x0, (float)y0, (float)x1, (float)y1, 1.0f / 64.0f + g->snap,
+                      g->step, (pass ? s_out_scale : s_hr_scale) > 1, x, y, t);
+        if (pass) {
+            v = &s_fbl[s_fbl_n * 36];
+            s_fbl_at[s_fbl_n++] = s_fb_n - 6;
+        }
+        for (int i = 0; i < 6; i++, v += 6) {
+            const int k = i < 3 ? i : i - 2;
+            v[0] = x[k];
+            v[1] = y[k];
+            for (int e = 0; e < 3; e++) v[2 + e] = c[0][e] + t[k] * (c[1][e] - c[0][e]);
+            v[5] = mask_a;
+        }
+    }
 }
 
 /* Shared PS1 uv-sampling model (limits + mirrored-2D compensation) — one
@@ -5610,7 +5403,7 @@ static void gpu_flat_rect(int x,int y,int w,int h,uint16_t c555,int semi) {
      * (x - base) must cover [0, native_w). When it does, the two canonical
      * triangles are drawn WITHOUT the per-triangle wide mirror (suppressed) and
      * a single full-width rect is drawn into the wide surface instead; every
-     * other rect mirrors 1:1 via the generic gpu_geometry path. Only runs in
+     * other rect mirrors 1:1 via the generic gpu_triangle path. Only runs in
      * native-wide (g_wide_cur != 0), so 4:3 is unaffected. */
     int overlay = 0;
     if (g_wide_cur) {
@@ -5618,7 +5411,6 @@ static void gpu_flat_rect(int x,int y,int w,int h,uint16_t c555,int semi) {
         overlay = psx_presentation_wide_flat_cover(x, w, g_wide_cur_base, native_w);
     }
     if (overlay) {
-        flush_line_batch();  /* queued lines mirror as they arrived */
         /* Earlier world geometry still needs its ordinary wide mirror. Drain
          * it before suppressing only this overlay's canonical triangles. */
         flush_flat_batch();
@@ -7924,7 +7716,7 @@ static void glb_wide_set_view(int enabled, int shift, int pad_left, int pad_righ
 static void glb_wide_configure(int wide_w, int offset) {
     if (!s_raster_ok) return;
     double t0 = cw_ms(); s_cw_wide_cfgs++;
-    flush_line_batch();
+    flush_flat_batch();
     flush_tex_batch();   /* a queued batch's wide mirror targets the CURRENT surfaces */
     hiw_flush_queue();   /* ...and so does a windowed-mode queued one */
     s_direct_split_width = rth_replaying() ? s_rths_split_width
@@ -7957,6 +7749,7 @@ static void glb_wide_disable_target(void) { flush_flat_batch(); flush_tex_batch(
 static void glb_wide_clear(int base_x, int y, int h, uint16_t color) {
     if (!s_raster_ok || s_ws_ablate == 1) return;
     double t0 = cw_ms(); s_cw_wide_clears++;
+    flush_flat_batch();
     flush_tex_batch();
     hiw_flush_queue();   /* queued wide mirrors land before the clear */
     GLuint fbo = wide_fbo_for(base_x);
@@ -8234,6 +8027,7 @@ static int glb_wide_dump_full(uint32_t *out, int cap_pixels, int *ow, int *oh,
     for (int i = 0; i < WIDE_MAX_SURF; i++)
         if (s_wide_fbo[i] && s_wide_base[i] == base_x) { fbo = s_wide_fbo[i]; break; }
     if (!fbo) return 0;
+    flush_flat_batch();
     flush_tex_batch();
     flush_cpu_upload();
     hiw_flush_queue();   /* windowed: queued wide mirrors */

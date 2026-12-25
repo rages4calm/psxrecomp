@@ -46,7 +46,6 @@
     X(const GLubyte *, GetString, (GLenum)) \
     X(void, GetTexParameteriv, (GLenum, GLenum, GLint *)) \
     X(GLboolean, IsEnabled, (GLenum)) \
-    X(void, LineWidth, (GLfloat)) \
     X(void, PixelStorei, (GLenum, GLint)) \
     X(void, ReadBuffer, (GLenum)) \
     X(void, ReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *)) \
@@ -301,7 +300,6 @@ static void *APIENTRY es_map_buffer(GLenum target, GLenum access) {
 #define glGetTexLevelParameteriv es_needs_3_1
 #define glGetTexParameteriv      es_GetTexParameteriv
 #define glIsEnabled              es_is_enabled
-#define glLineWidth              es_LineWidth
 #define glPixelStorei            es_PixelStorei
 #define glReadBuffer             es_ReadBuffer
 #define glReadPixels             es_read_pixels

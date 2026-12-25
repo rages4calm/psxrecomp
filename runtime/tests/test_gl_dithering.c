@@ -195,11 +195,8 @@ int main(void) {
             check(gl_renderer_step_internal_scale_now(1) == 1, "step to 1x");
             scene(1, 0); Shot one = shot();
             (void)one;
-            /* Lines are drawn as one-native-pixel quads above 1x (see
-             * test_gl_scale_invariance.c), so they are not compared. */
             int inv = 1;
-            for (int r = 0; r < R_N; r++)
-                if (r != R_SHADED_LINE && r != R_FLAT_LINE) inv &= region_equal(dith, nat, r);
+            for (int r = 0; r < R_N; r++) inv &= region_equal(dith, nat, r);
             check(inv, "default dithering: native VRAM at 4x equals 1x");
             check(gl_renderer_step_internal_scale_now(k_test_scale) == 1, "back to 4x");
         }

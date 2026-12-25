@@ -1,0 +1,271 @@
+/* Which pixels a line covers and which texel a pixel takes, on a real, hidden
+ * OpenGL context.
+ *
+ * Lines: at internal resolution 1 exactly the console's pixels and colours,
+ * end points included, for every direction, also in the native-wide margins.
+ * Long ones may be one pixel off across, never short or broken. Above 1x a
+ * line is one native pixel thick and reads back the same where it is level or
+ * upright.
+ *
+ * Texels: OpenGL lets a GPU round vertices to 1/16 pixel. Drawn as for such a
+ * GPU, a sprite (turned round either way or not) has the same pixels.
+ * Original source-owned scene; no retail payload. */
+#define main rt_fixture_main
+#include "test_gl_render_thread.c"
+#undef main
+
+static uint16_t nat[1024 * 512], want[1024 * 512];
+static uint32_t seed = 1;
+static int pick(int n) { seed = seed * 1103515245u + 12345u; return (int)((seed >> 16) % (unsigned)n); }
+
+/* The console's own line, one pixel a step: 32 fraction bits, steps rounded
+ * away from zero, from half a pixel in (a hair less where a tie goes down). */
+typedef struct { int x, y, c[3]; } Dot;
+static int64_t line_step(int d, int k) {
+    int64_t v = (int64_t)d * ((int64_t)1 << 32);
+    return (v + (v > 0 ? k - 1 : v < 0 ? 1 - k : 0)) / k;
+}
+static int console_line(int x0, int y0, uint32_t a, int x1, int y1, uint32_t b, Dot *out) {
+    const int dx = abs(x1 - x0), dy = abs(y1 - y0), k = dx > dy ? dx : dy;
+    if (k && x0 >= x1) {
+        int t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t;
+        uint32_t c = a; a = b; b = c;
+    }
+    const int64_t half = (int64_t)1 << 31, one = (int64_t)1 << 32;
+    const int64_t sx = k ? line_step(x1 - x0, k) : 0, sy = k ? line_step(y1 - y0, k) : 0;
+    int64_t x = x0 * one + half - 1024, y = y0 * one + half - (sy < 0 ? 1024 : 0);
+    for (int i = 0; i <= k; ++i, x += sx, y += sy) {
+        out[i].x = (int)(x >> 32);
+        out[i].y = (int)(y >> 32);
+        for (int e = 0; e < 3; ++e) {
+            const int ca = (int)(a >> (8 * e) & 255u), cb = (int)(b >> (8 * e) & 255u);
+            out[i].c[e] = ((ca << 12) + 2048 + (k ? i * (((cb - ca) * 4096) / k) : 0)) >> 12;
+        }
+    }
+    return k + 1;
+}
+/* A colour halfway between two values may be rounded either way. */
+static int dot_ok(uint16_t v, const Dot *d) {
+    for (int e = 0; e < 3; ++e) {
+        const int got = v >> (5 * e) & 31, c = d->c[e];
+        if (got != c >> 3 && got != (c > 0 ? c - 1 : 0) >> 3 && got != (c < 255 ? c + 1 : 255) >> 3) return 0;
+    }
+    return 1;
+}
+static uint32_t bright(void) {      /* no channel black: a missing pixel shows */
+    return (uint32_t)(40 + pick(200)) | (uint32_t)(40 + pick(200)) << 8 | (uint32_t)(40 + pick(200)) << 16;
+}
+static void clear_all(void) {
+    gr_set_draw_area(0, 0, 1023, 511);
+    gr_set_draw_offset(0, 0);
+    gr_set_semi_transparency(0, 0);
+    gr_fill_rect(0, 0, 1024, 512, 0);
+    memset(want, 0, sizeof want);
+}
+
+/* Every line from the middle of a cell to a place at most REACH away. */
+#define REACH 24
+#define CELL (2 * REACH + 2)
+static void short_lines(void) {
+    static Dot dots[REACH + 1];
+    long wrong = 0, lines = 0, places = 0;
+    int cell = 0;
+    const int across = 1024 / CELL, cells = across * (512 / CELL);
+    typedef struct { int x0, y0, x1, y1; uint32_t a, b; } Line;
+    static Line L[512];
+    for (int dy = -REACH; dy <= REACH; ++dy)
+        for (int dx = -REACH; dx <= REACH; ++dx) {
+            if (!cell) clear_all();
+            Line *l = &L[cell];
+            l->x0 = cell % across * CELL + REACH; l->y0 = cell / across * CELL + REACH;
+            l->x1 = l->x0 + dx; l->y1 = l->y0 + dy;
+            l->a = bright(); l->b = bright();
+            gr_draw_shaded_line(l->x0, l->y0, l->a, l->x1, l->y1, l->b);
+            if (++cell < cells && !(dx == REACH && dy == REACH)) continue;
+            gr_vram_transfer_out(0, 0, 1024, 512, nat);
+            for (int i = 0; i < cell; ++i) {
+                const int n = console_line(L[i].x0, L[i].y0, L[i].a, L[i].x1, L[i].y1, L[i].b, dots);
+                long bad = 0;
+                for (int j = 0; j < n; ++j) {
+                    uint16_t *p = &nat[dots[j].y * 1024 + dots[j].x];
+                    if (!dot_ok(*p, &dots[j])) ++bad;
+                    *p = 0;
+                }
+                for (int y = i / across * CELL; y < (i / across + 1) * CELL - 1; ++y)
+                    for (int x = i % across * CELL; x < (i % across + 1) * CELL - 1; ++x) bad += nat[y * 1024 + x] != 0;
+                places += bad; wrong += bad != 0; ++lines;
+            }
+            cell = 0;
+        }
+    printf("lines up to %d long: %ld, not the console's: %ld (%ld pixels)\n", REACH, lines, wrong, places);
+    check(wrong == 0, "short lines are the console's, pixel for pixel");
+}
+
+/* Long lines: one pixel for every step, both ends, at most one off across. */
+static void long_lines(void) {
+    static Dot dots[1024];
+    long off = 0, all = 0, broken = 0;
+    for (int i = 0; i < 160; ++i) {
+        clear_all();
+        int x0 = 2 + pick(1020), y0 = 2 + pick(508), x1 = 2 + pick(1020), y1 = 2 + pick(508);
+        gr_draw_shaded_line(x0, y0, 0x808080, x1, y1, 0x808080);
+        gr_vram_transfer_out(0, 0, 1024, 512, nat);
+        const int n = console_line(x0, y0, 0x808080, x1, y1, 0x808080, dots), steep = abs(y1 - y0) > abs(x1 - x0);
+        for (int j = 0; j < n; ++j) {
+            int hits = 0, at = 0;
+            for (int d = -2; d <= 2; ++d) {
+                const int x = dots[j].x + (steep ? d : 0), y = dots[j].y + (steep ? 0 : d);
+                if (x >= 0 && y >= 0 && x < 1024 && y < 512 && nat[y * 1024 + x]) { ++hits; at = d; nat[y * 1024 + x] = 0; }
+            }
+            broken += hits != 1 || at < -1 || at > 1 || (at && (j == 0 || j == n - 1));
+            off += at != 0; ++all;
+        }
+        for (int j = 0; j < 1024 * 512; ++j) broken += nat[j] != 0;
+    }
+    printf("long lines: %ld pixels, one off across: %ld, missing or extra: %ld\n", all, off, broken);
+    check(broken == 0, "long lines are whole");
+    check(off * (s_subpixel_bits >= 8 ? 50 : 10) < all, "long lines are nearly always on the console's pixel");
+}
+
+/* The margins of native-wide show what the frame shows further in. */
+static void wide_lines(void) {
+    static uint32_t wide[426 * 512];
+    int w = 0, h = 0;
+    gr_wide_configure(426, 53);
+    gr_wide_set_target(0);
+    clear_all();
+    gr_wide_clear(0, 0, 512, 0);
+    gr_set_draw_area(0, 0, 319, 239);
+    for (int k = 0; k < 2; ++k) {           /* in the left margin, then 53 further in */
+        seed = 77;
+        for (int i = 0; i < 60; ++i) {
+            const int x0 = -50 + pick(46), y0 = 4 + pick(230), x1 = -50 + pick(46), y1 = 4 + pick(230);
+            const uint32_t a = bright(), b = bright();
+            gr_draw_shaded_line(x0 + k * 53, y0, a, x1 + k * 53, y1, b);
+        }
+    }
+    const int n = gr_wide_dump_full(wide, 426 * 512, &w, &h, 0);
+    check(n == 426 * 512, "native-wide surface read");
+    long differ = 0, lit = 0;
+    if (n == 426 * 512)
+        for (int y = 0; y < 240; ++y)
+            for (int x = 0; x < 53; ++x) {
+                const uint32_t a = wide[y * w + x] & 0xffffff, b = wide[y * w + x + 53] & 0xffffff;
+                differ += a != b; lit += a != 0;
+            }
+    printf("native-wide margin: %ld pixels lit, %ld differ\n", lit, differ);
+    check(lit > 1000 && differ == 0, "lines in a margin are those of the frame");
+    gr_wide_disable_target();
+    gr_wide_configure(0, 0);
+}
+
+/* Above 1x: whole native pixels, and the console's memory reads the same. */
+static void thick_lines(int scale) {
+    static uint32_t img[320 * 4 * 240 * 4];
+    static Dot dots[256];
+    static const int L[4][4] = { {20, 30, 120, 30}, {140, 40, 140, 100}, {120, 60, 20, 60}, {160, 100, 160, 40} };
+    clear_all();
+    for (int i = 0; i < 4; ++i) gr_draw_shaded_line(L[i][0], L[i][1], 0x4080c0, L[i][2], L[i][3], 0xf02040);
+    gr_vram_transfer_out(0, 0, 1024, 512, nat);
+    int ow = 0, oh = 0;
+    const int n = gl_renderer_read_display_hires(0, 0, 320, 240, img, 320 * 4 * 240 * 4, &ow, &oh);
+    check(n == 320 * scale * 240 * scale, "frame read at the internal resolution");
+    long bad = 0, thin = 0;
+    for (int i = 0; i < 4; ++i) {
+        const int c = console_line(L[i][0], L[i][1], 0x4080c0, L[i][2], L[i][3], 0xf02040, dots);
+        for (int j = 0; j < c; ++j) {
+            bad += !dot_ok(nat[dots[j].y * 1024 + dots[j].x], &dots[j]);
+            nat[dots[j].y * 1024 + dots[j].x] = 0;
+            for (int y = 0; y < scale; ++y)
+                for (int x = 0; x < scale; ++x)
+                    thin += !(img[(dots[j].y * scale + y) * ow + dots[j].x * scale + x] & 0xffffff);
+        }
+    }
+    for (int j = 0; j < 1024 * 512; ++j) bad += nat[j] != 0;
+    printf("at %dx: read back wrong %ld, holes %ld\n", scale, bad, thin);
+    check(bad == 0, "level and upright lines read back as at 1x");
+    check(thin == 0, "a line is one native pixel thick");
+}
+
+/* The sprite at a place, drawn as two triangles, turned round or not. */
+static void sprite(int x, int y, int w, int h, int flip_x, int flip_y) {
+    const int u0 = flip_x ? 63 : 0, u1 = flip_x ? 0 : 63, v0 = flip_y ? 63 : 0, v1 = flip_y ? 0 : 63;
+    gr_draw_shaded_textured_triangle(x, y, u0, v0, 0x808080, x + w, y, u1, v0, 0x808080, x, y + h, u0, v1, 0x808080,
+                                     0, 0, 0x0108, 1);
+    gr_draw_shaded_textured_triangle(x + w, y, u1, v0, 0x808080, x + w, y + h, u1, v1, 0x808080, x, y + h, u0, v1, 0x808080,
+                                     0, 0, 0x0108, 1);
+}
+static void vertex_grid(int bits, int scale) {
+    gl_renderer_sync_cpu();
+    s_subpixel_bits = bits;
+    s_grid_hr = s_grid_hi = sample_grid(scale);
+    p_glUseProgram(s_geo_prog); geo_grid(&s_grid_hr);
+    p_glUseProgram(s_tex_prog); tex_grid(&s_grid_hr);
+    p_glUseProgram(0);
+}
+static void sprites(uint16_t *out) {
+    static uint16_t tex[64 * 64];
+    for (int i = 0; i < 64 * 64; ++i) tex[i] = (uint16_t)(0x8000 | (i % 64) | (i / 64) << 6 | 0x2020);
+    clear_all();
+    gr_vram_transfer_in(512, 0, 64, 64, tex);
+    for (int f = 0; f < 4; ++f) {
+        sprite(4 + f * 80, 4, 63, 63, f & 1, f >> 1);           /* one texel a pixel */
+        sprite(4 + f * 80, 80, 31, 31, f & 1, f >> 1);          /* half the size */
+        sprite(40 + f * 80, 80, 40, 57, f & 1, f >> 1);
+        gr_draw_flat_rect(4 + f * 80, 150, 9 + f, 11, 0x7fff);
+        gr_draw_flat_triangle(20 + f * 80, 150, 50 + f * 80, 150, 20 + f * 80, 180, 0x03ff);
+    }
+    gr_vram_transfer_out(0, 0, 1024, 512, out);
+}
+
+int main(void) {
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
+#if defined(PSX_GL_ES)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+#else
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
+#if defined(__APPLE__)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+#endif
+    SDL_Window *win = SDL_CreateWindow("Pixel rules hidden test", 0, 0, 320, 240,
+                                       SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if (!win) { fprintf(stderr, "SKIP no window\n"); return 77; }
+    gr_set_backend(GR_BACKEND_OPENGL);
+    gr_init(vram);
+    gr_set_scale(4);
+    gl_renderer_set_dynamic_resolution(1);
+    gl_renderer_set_swap_interval(0);
+    if (!gl_renderer_init_context(win)) { fprintf(stderr, "SKIP no GL context\n"); return 77; }
+    gl_renderer_set_dithering(0);
+    const int bits = s_subpixel_bits;
+    printf("the GPU rounds vertices to 1/%d pixel\n", 1 << bits);
+
+    for (int scale = 4; scale >= 1; scale /= 2) {
+        check(gl_renderer_step_internal_scale_now(scale) == 1 || gr_scale() == scale, "internal resolution set");
+        if (bits >= 6) {
+            static uint16_t fine[1024 * 512];
+            sprites(fine);
+            vertex_grid(4, scale);
+            sprites(nat);
+            long differ = 0, lit = 0;
+            for (int i = 0; i < 1024 * 512; ++i) { differ += fine[i] != nat[i]; lit += fine[i] != 0; }
+            printf("at %dx: sprites with vertices on 1/16 pixel: %ld of %ld pixels differ\n", scale, differ, lit);
+            check(lit > 20000 && differ == 0, "a coarse vertex grid shows the same texels");
+            if (scale > 1) thick_lines(scale);
+            vertex_grid(bits, scale);
+        }
+        if (scale > 1) thick_lines(scale);
+    }
+    if (bits >= 8) short_lines();
+    long_lines();
+    wide_lines();
+    check(glGetError() == GL_NO_ERROR, "GL errors");
+    printf("checks=%d failures=%d\n", checks, failures);
+    gl_renderer_shutdown(); SDL_DestroyWindow(win); SDL_Quit();
+    return failures ? 1 : 0;
+}

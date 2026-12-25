@@ -1028,6 +1028,19 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-dithering-results")
         set_tests_properties(gl_dithering_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
+        # Lines light the console's pixels (its own steps, computed in C), and
+        # sprites at coarse vertex positions the ones their edges cover, at 1x,
+        # 2x and 4x, for the vertex grid the driver has.
+        add_test(NAME gl_pixel_rules_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_render_thread.py" --single
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_pixel_rules.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "${_gl_scale_sdl_inc}"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-pixel-rules-results")
+        set_tests_properties(gl_pixel_rules_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
         # The app left the screen and the driver dropped the GL context: VRAM,
         # scale and native-wide survive and the scene draws the same again.
         add_test(NAME gl_context_restart_test

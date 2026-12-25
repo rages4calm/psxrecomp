@@ -15,8 +15,8 @@ simulated 8192 limit, PSX_GL_MAX_DIM, and 18x on a 16384 GPU); copies 1000 px
 wide are staged in chunks the limit allows.
 Line runs (mode lines) batch lines with triangles over native-wide: the window
 runs' native frame must equal the 1x run's (the 1x authoritative surface draws
-its lines as GL_LINES, in painter order), and their frame and wide surface at S
-the full-VRAM run's at the same scale.
+its lines at 1x, in painter order), and their frame and wide surface at S the
+full-VRAM run's at the same scale.
 Capture runs (mode capture) check the native hold-last
 captures: at the source scale outside the window mode, at the presented
 (letterbox) size in it.

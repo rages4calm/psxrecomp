@@ -6,8 +6,8 @@ byte-identical and keep a large scale from costing the GL backend:
   - no local 4x cap in the GL backend; the ceiling lives in gpu_render.h;
   - init queries the driver limits and clamps, and only a 1x allocation
     failure can drop the backend to software;
-  - line quads, the area resolve and the half-texel inset change are all
-    gated on a scale above 1;
+  - the area resolve and the half-texel inset change are gated on a scale
+    above 1;
   - the dual-raster re-arm and the offline clamp no longer cap GL at the
     software mirror's 4x.
 Also unit-tests the invariance runner's result parsing.
@@ -60,9 +60,6 @@ class GlScaleGuards(unittest.TestCase):
         self.assertRegex(init, r"while \(!alloc_hr_targets\(s_hr_scale\)\) \{\s*if \(s_hr_scale <= 1\) return 0;")
 
     def test_s1_paths_unchanged(self):
-        geo = body(GL, "static void gpu_geometry(")
-        self.assertIn("if (is_line && s_hr_scale > 1) {", geo)
-        self.assertIn("if (draw_mode == GL_LINES) glLineWidth((float)s_hr_scale);", geo)
         quad = body(GL, "static void present_target_quad(GLuint tex, float tex_w, float tex_h,\n"
                         "                                int x, int y, int w, int h, int linear,\n"
                         "                                int lx, int ly, int lw, int lh, int v_flip,\n"
@@ -72,44 +69,27 @@ class GlScaleGuards(unittest.TestCase):
         stencil = body(GL, "static void rebuild_mask_stencils(void)")
         self.assertIn("if (s_out_scale <= 1) {", stencil)
 
-    def test_lines_batch_above_1x(self):
-        # Above 1x a line quad joins the flat batch (one draw, one wide mirror
-        # per batch instead of two surface switches per line), windowed mode
-        # included; 1x and backdrop-stretched lines keep the immediate path.
-        # The invariance runner's line bands and lines runs prove the pixels
-        # are unchanged.
-        geo = body(GL, "static void gpu_geometry(")
-        self.assertIn("if (mode == GL_LINES && n == 2 && s_out_scale > 1 && "
-                      "!bd_prim_gate(xs, n, 0)) {", geo)
-        batched = geo[geo.index("line_to_quad(lv, quad);"):]
-        batched = batched[:batched.index("return;")]
-        self.assertIn("s_fb_n += 6;", batched)
-        self.assertNotIn("glDrawArrays", batched)
-        # Windowed: the 1x hr surface keeps the line's GL_LINES vertices.
-        self.assertIn("if (s_hiw) {", batched)
-        self.assertIn("s_fbl_at[s_fbl_n] = s_fb_n;", batched)
+    def test_lines_join_the_flat_batch(self):
+        # A line is a quad at every scale (gpu_line_quad.h) and joins the flat
+        # batch: one draw and one wide mirror per batch, no GL_LINES, whose
+        # last pixel OpenGL leaves out. test_gl_pixel_rules.c and the
+        # invariance runner's line runs prove the pixels.
+        line = body(GL, "static void gpu_line(")
+        self.assertIn("flat_batch_room(6, semi, 0, 0, 0)", line)
+        self.assertNotIn("glDrawArrays", line)
+        self.assertNotIn("GL_LINES", GL)
 
     def test_windowed_lines_two_vertex_sets(self):
-        # A batch with windowed lines draws on the hr surface (1x in windowed
-        # mode) through flat_batch_draw_hr_lines, lines as GL_LINES from the
-        # copy uploaded after the batch; any other batch keeps its one draw.
-        # The window and the wide surface draw only the batch's nverts
-        # vertices (triangles and line quads). (A GL_LINES batch at 1x, where
-        # one exists, draws with its own mode in both places.)
-        flush = body(GL, "static void flush_flat_batch(void)")
-        self.assertIn("s_fbl_n = 0;", flush)
-        self.assertIn("memcpy(&s_fb[nverts * 6], s_fbl,", flush)
-        self.assertIn("(nverts + 2 * nl) * 6 * sizeof(float)", flush)
-        self.assertRegex(flush, r"if \(nl\) flat_batch_draw_hr_lines\(nverts, nl\);\n"
-                                r"\s*else glDrawArrays\((GL_TRIANGLES|fmode), 0, nverts\);")
-        self.assertIn("hiw_enqueue_geo(s_fb, nverts, semi, mask, mirror, s_fb_gate)", flush)
-        wide = flush[flush.index("wide_target_begin("):]
-        self.assertRegex(wide, r"glDrawArrays\((GL_TRIANGLES|fmode), 0, nverts\);")
-        hr = body(GL, "static void flat_batch_draw_hr_lines(int nverts, int nl)")
-        self.assertIn("glDrawArrays(GL_LINES, nverts + 2 * i, 2 * (j - i));", hr)
-        # Room for the copy: every line takes six batch vertices.
+        # Windowed mode: the hr surface draws a line's 1x quad, the window and
+        # the wide surfaces the one at S, put in the batch in between.
+        line = body(GL, "static void gpu_line(")
+        self.assertIn("pass < (s_hiw ? 2 : 1)", line)
+        flush = body(GL, "static void flush_flat_batch_impl(void)")
+        put = flush.index("memcpy(&s_fb[s_fbl_at[i] * 6], &s_fbl[i * 36], 36 * sizeof(float));")
+        self.assertLess(flush.index("glDrawArrays(GL_TRIANGLES, 0, nverts)"), put)
+        self.assertLess(put, flush.index("hiw_enqueue_geo(s_fb, nverts, semi, mask, mirror, s_fb_gate)"))
+        self.assertIn("if (nl) p_glBufferData(", flush[flush.index("if (mirror) {\n        int dx"):])
         self.assertIn("#define FLATBATCH_MAXL (FLATBATCH_MAXV / 6)", GL)
-        self.assertIn("static float s_fb[(FLATBATCH_MAXV + 2 * FLATBATCH_MAXL) * 6];", GL)
 
     def test_main_does_not_cap_gl_at_software_limit(self):
         self.assertNotIn("if (want > SW_MAX_INTERNAL_SCALE) want = SW_MAX_INTERNAL_SCALE;", MAIN)

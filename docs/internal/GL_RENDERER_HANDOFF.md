@@ -115,7 +115,7 @@ after broad visual validation.
    handles mirrors with a +1 uv offset (`off_u/off_v` in
    gpu_polygon_sub.cpp) — adopt if a mirrored sprite ever shows it.
 4. Dirty-sub-rect readbacks (ensure_cpu is a full 1 MB read), dither (SW
-   lacks it too), GL_LINES vs Bresenham edge cases.
+   lacks it too).
 5. S=4 unvalidated (S=2 verified this session).
 
 ## Audio fade (shipped with this branch, main.cpp)

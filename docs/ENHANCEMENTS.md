@@ -1412,13 +1412,15 @@ logs the clamp, and steps down instead of failing (a failure used to drop the
 whole backend to software). Measured on an Apple M4 (`4.1 Metal - 91.7`): all
 three limits are 16384, so the full-VRAM surface stops at 16x.
 
+**Lines** are quads one native pixel thick that include both endpoints, at
+every scale (`gpu_line_quad.h`): OpenGL's own lines leave out the last pixel,
+and `glLineWidth(S)` is capped at 1 on core profiles (macOS reports
+`GL_ALIASED_LINE_WIDTH_RANGE` 1..1). At 1x every line up to 24 pixels long
+lights the console's pixels, and nearly all of a longer one.
+
 **Fixes that only bite above 1x** (all gated on S > 1, so native is
 byte-identical):
 
-- Lines: `glLineWidth(S)` is capped at 1 on core profiles (macOS reports
-  `GL_ALIASED_LINE_WIDTH_RANGE` 1..1), so every line was one hr pixel thick.
-  Lines are now quads one native pixel thick that include both endpoints, like
-  the software rasterizer.
 - Present: a supersampled source more than 1.25x the output is area-resolved
   (bilinear taps over the pixel's footprint) instead of one tap, and the UV
   inset is half a texel, not half a native pixel (which cropped (S-1)/2 texels

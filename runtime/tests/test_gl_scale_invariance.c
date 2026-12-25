@@ -26,10 +26,10 @@
  *     or coverage by a subpixel along it, so that band is only checked for
  *     being rendered at S (not an upscaled 1x image), not digested.
  *   - mode "lines" (with or without the window): lines interleaved with
- *     triangles that overlap them, over native-wide. Above 1x they share one
- *     flat batch (checked); in windowed mode each batched line also keeps its
- *     GL_LINES vertices for the 1x authoritative surface, and the batches'
- *     native-wide mirrors wait in the window's queue (checked). The runner checks
+ *     triangles that overlap them, over native-wide. They share one flat
+ *     batch (checked); in windowed mode each line also has a second quad for
+ *     the surfaces at S (checked), the batch's own being the 1x one, and the
+ *     batches' native-wide mirrors wait in the queue (checked). The runner checks
  *     the window runs' native frame (lband) against the 1x run's, so the 1x
  *     surface draws exactly what 1x draws, in painter order, and their frame
  *     and wide surface at S against the full-VRAM run at the same scale.
@@ -333,12 +333,10 @@ static int lines_main(int scale, int window) {
     glb_draw_flat_triangle(50, 25, 150, 25, 100, 80, 0x7c00);
     glb_draw_shaded_line(90, 22, 0x0000f8, 110, 110, 0xf800f8);
     glb_draw_line(-40, 60, 360, 70, 0x5ef7);
-    if (scale > 1) {
-        if (s_fb_n != 4 * 6 + 3 || s_fbl_n != (window ? 4 : 0))
-            fprintf(stderr, "batch verts=%d lines=%d\n", s_fb_n, s_fbl_n);
-        check(s_fb_n == 4 * 6 + 3, "lines and the triangle share one flat batch");
-        check(s_fbl_n == (window ? 4 : 0), "a windowed line keeps its GL_LINES vertices");
-    }
+    if (s_fb_n != 4 * 6 + 3 || s_fbl_n != (window ? 4 : 0))
+        fprintf(stderr, "batch verts=%d lines=%d\n", s_fb_n, s_fbl_n);
+    check(s_fb_n == 4 * 6 + 3, "lines and the triangle share one flat batch");
+    check(s_fbl_n == (window ? 4 : 0), "a windowed line has its quad at S too");
     /* A key change (semi-transparent), then lines around a triangle. */
     glb_set_semi_transparency(1, 1);
     glb_draw_line(30, 100, 290, 100, 0x7fff);
@@ -353,15 +351,13 @@ static int lines_main(int scale, int window) {
     {
         /* The batches' native-wide mirrors wait in the queue (replayed in
          * one pass per surface at the next sync point): in the window mode,
-         * and above 1x on the full-VRAM surface unless PSX_GL_WIDE_QUEUE=0
-         * (at 1x lines mirror as GL_LINES, at once). */
+         * and on the full-VRAM surface unless PSX_GL_WIDE_QUEUE=0. */
         int wq = 0;
         const char *qe = getenv("PSX_GL_WIDE_QUEUE");
         int qoff = !window && qe && qe[0] == '0';
         for (int i = 0; i < s_hq_n; i++) wq += s_hq[i].wfbo != 0;
-        if ((window || scale > 1) && !qoff && wq < 3) fprintf(stderr, "queued wide mirrors=%d\n", wq);
-        if (window || scale > 1)
-            check(qoff ? s_hq_n == 0 : wq >= 3, "native-wide mirrors queued");
+        if (!qoff && wq < 3) fprintf(stderr, "queued wide mirrors=%d\n", wq);
+        check(qoff ? s_hq_n == 0 : wq >= 3, "native-wide mirrors queued");
     }
     gl_renderer_sync_cpu();
     check(gl_renderer_fbo_peek(0, 0, 1024, 512, peek), "native peek");
