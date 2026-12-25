@@ -5,6 +5,7 @@
 #include "boot_state.h"
 #include "capture_ring.h"
 #include "cdrom.h"
+#include "fntrace.h"
 #include "gpu.h"
 #include "gpu_hd_textures.h"
 #include "host_keymap.h"
@@ -655,7 +656,10 @@ static int do_load(CPUState *cpu, uint32_t tick)
     psx_cycles_resync_after_restore(cpu);
     interrupts_resync_after_restore();
     cdrom_accelerate_after_savestate();
-    if (!psx_netplay_active() && !g_input_replay_on) sio_keep_host_pads();
+    if (!psx_netplay_active() && !g_input_replay_on) {
+        sio_keep_host_pads();
+        cdrom_keep_session_speed(fntrace_is_game_started());
+    }
     psx_frontend_on_savestate_loaded();
     /* The frontend's VRAM restage clears draw tracking. Restore only after
      * it finishes; the existing API validates both pack and restored VRAM. */

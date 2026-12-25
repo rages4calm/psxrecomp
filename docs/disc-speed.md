@@ -30,6 +30,9 @@ speed = "instant"   # "1x" | "2x" | "4x" | "instant"
 - `"instant"` — no timing delays. Data arrives as fast as the host ISO read. Recommended for
   development and testing.
 
+A save state carries the speed it was made with. A player's own load and a rewind step go on with
+the speed of the running session; netplay, input replays and checkpoints take the state's.
+
 ---
 
 ## Risk

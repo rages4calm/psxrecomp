@@ -371,6 +371,45 @@ static void snapshot_keeps_the_pickup(void) {
     free(wire);
 }
 
+/* A state carries the disc speed of the session it was made in. A player's own
+ * load goes on with the speed of this one. */
+static void session_speed_outlives_a_load(void) {
+    setup();
+    cdrom_set_game_speed(0);
+    cdrom_set_instant_rate(64);
+    cdrom_notify_game_started();
+    const uint32_t size = cdrom_snapshot_bytes();
+    uint8_t *instant = malloc(size), *boot = malloc(size);
+    CHECK(instant != NULL && boot != NULL);
+    cdrom_snapshot_write(instant);
+    cdrom_set_speed(1);
+    cdrom_snapshot_write(boot);
+
+    cdrom_set_game_speed(2);
+    cdrom_set_instant_rate(8);
+    cdrom_set_speed(2);
+    CHECK(cdrom_snapshot_read(instant, size));
+    CHECK(cdrom_get_speed() == 0 && cdrom_get_game_speed() == 0 && cdrom_get_instant_rate() == 64);
+    cdrom_keep_session_speed(1);
+    CHECK(cdrom_get_speed() == 2 && cdrom_get_game_speed() == 2 && cdrom_get_instant_rate() == 8);
+    CHECK(cdrom_snapshot_read(instant, size));         /* the second load too */
+    cdrom_keep_session_speed(1);
+    CHECK(cdrom_get_speed() == 2 && cdrom_get_instant_rate() == 8);
+
+    /* A state made inside the BIOS runs at 1x until the game starts. */
+    CHECK(cdrom_snapshot_read(boot, size));
+    cdrom_keep_session_speed(0);
+    CHECK(cdrom_get_speed() == 1);
+    cdrom_notify_game_started();
+    CHECK(cdrom_get_speed() == 2);
+
+    cdrom_set_game_speed(1);
+    cdrom_set_instant_rate(CDROM_INSTANT_MAX_PER_FRAME_DEFAULT);
+    cdrom_set_speed(1);
+    free(instant);
+    free(boot);
+}
+
 /* SetLoc accepts 00:00:00, so a seek into the pregap leaves the pickup below
  * LBA 0; the machine's own state must still load. */
 static void snapshot_keeps_a_pregap_pickup(void) {
@@ -438,6 +477,7 @@ int main(void) {
     init_resets_the_pickup();
     snapshot_keeps_the_pickup();
     snapshot_keeps_a_pregap_pickup();
+    session_speed_outlives_a_load();
     if (failures) { fprintf(stderr, "FAILED (%d)\n", failures); return 1; }
     puts("PASS: CD read seek time follows the drive model and spreads");
     return 0;

@@ -343,6 +343,8 @@ static uint64_t cdda_sectors_played;
 static int g_disc_speed_divisor = 1;
 /* Configured target speed — applied post-BIOS. */
 static int g_game_divisor = 1;
+/* The same as this session set it, whatever a state brings back. */
+static int s_session_game_divisor = 1;
 
 void cdrom_set_speed(int divisor) {
     g_disc_speed_divisor = divisor;
@@ -353,7 +355,7 @@ int cdrom_get_game_speed(void) { return g_game_divisor; }
 
 /* Store the configured speed for post-BIOS application. Boot stays at 1x. */
 void cdrom_set_game_speed(int divisor) {
-    g_game_divisor = divisor;
+    g_game_divisor = s_session_game_divisor = divisor;
 }
 
 /* Called by fntrace_record on first game-range dispatch. */
@@ -445,6 +447,7 @@ uint32_t g_cd_overwrite_last_frame = 0;
  * turbo-through-loads predicate. Period floors at CDROM_MIN_DELAY, so the
  * effective ceiling is VBLANK_CYCLES_NTSC/CDROM_MIN_DELAY ≈ 1128/frame. */
 static int g_instant_max_per_frame = CDROM_INSTANT_MAX_PER_FRAME_DEFAULT;
+static int s_session_instant_rate = CDROM_INSTANT_MAX_PER_FRAME_DEFAULT;
 
 /* Config-driven, game-specific warm-load routes. These deliberately change
  * only non-XA read cadence: the normal command, seek/motor timing, IRQ,
@@ -600,7 +603,12 @@ static void warm_route_on_setloc(int lba) {
 void cdrom_set_instant_rate(int per_frame) {
     if (per_frame < 1)    per_frame = 1;
     if (per_frame > 4096) per_frame = 4096;
-    g_instant_max_per_frame = per_frame;
+    g_instant_max_per_frame = s_session_instant_rate = per_frame;
+}
+void cdrom_keep_session_speed(int game_started) {
+    g_game_divisor = s_session_game_divisor;
+    g_instant_max_per_frame = s_session_instant_rate;
+    g_disc_speed_divisor = game_started ? g_game_divisor : 1;
 }
 int cdrom_get_instant_rate(void) { return g_instant_max_per_frame; }
 

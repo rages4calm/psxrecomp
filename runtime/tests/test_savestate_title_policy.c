@@ -40,6 +40,8 @@ void interrupts_resync_after_restore(void) { assert(0); }
 void psx_cycles_resync_after_restore(struct CPUState* cpu) { (void)cpu; assert(0); }
 void cdrom_accelerate_after_savestate(void) { assert(0); }
 void sio_keep_host_pads(void) { assert(0); }
+int fntrace_is_game_started(void) { assert(0); return 0; }
+void cdrom_keep_session_speed(int game_started) { (void)game_started; assert(0); }
 int cdrom_disc_restore_begin(int disc) { (void)disc; assert(0); return 0; }
 void cdrom_disc_restore_end(int keep) { (void)keep; assert(0); }
 uint32_t psx_rewind_discard_history(void) { assert(0); return 0; }

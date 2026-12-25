@@ -33,6 +33,10 @@ void cdrom_set_game_speed(int divisor);
 /* The divisors set by the two calls above. */
 int cdrom_get_speed(void);
 int cdrom_get_game_speed(void);
+/* After a player's own state load or rewind step, which brings back the disc
+ * speed and instant rate of the session it was made in: go on with the ones
+ * last set above. game_started: the restored machine is past the BIOS. */
+void cdrom_keep_session_speed(int game_started);
 /* Asked at each seek for data: 1 while a mod shortens this session's loads.
  * The seek then takes no disc time. NULL: never. */
 void cdrom_set_loading_mod_query(int (*query)(void));

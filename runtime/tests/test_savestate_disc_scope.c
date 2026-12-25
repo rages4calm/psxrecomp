@@ -12,8 +12,8 @@
  *     mounted, when the state is refused after the mount, or when its header
  *     is not this build's. Only a load that changed the machine is undone;
  *   - netplay, and a recorded input replay, see only the mounted disc;
- *   - a player's own load keeps the controllers that are plugged in; a load
- *     for netplay or a replay takes the ones of the state;
+ *   - a player's own load keeps the controllers that are plugged in and the
+ *     disc speed; a load for netplay or a replay takes those of the state;
  *   - only a player's own load takes a state from another build, and the slot
  *     check gives the same answer;
  *   - the BIOS folder is named after the booted image, and its old states
@@ -134,7 +134,9 @@ void cdrom_disc_restore_end(int keep) {
     if (keep) s_mounted = s_mount_disc;
 }
 void cdrom_accelerate_after_savestate(void) {}
-static int s_pads_kept;
+static int s_pads_kept, s_speed_kept;
+int fntrace_is_game_started(void) { return 1; }
+void cdrom_keep_session_speed(int game_started) { s_speed_kept += game_started; }
 void sio_keep_host_pads(void) { s_pads_kept++; }
 
 /* ---- stub machine and frontend ------------------------------------------- */
@@ -311,7 +313,7 @@ static void host_side_of_a_load(CPUState* cpu) {
     const uint8_t* blob = (const uint8_t*)kExternalState;
     plant(0, 3, T_NEW);
     launch(1, 1);
-    s_pads_kept = 0;
+    s_pads_kept = s_speed_kept = 0;
     CHECK(load(cpu, 3) && s_pads_kept == 1);
     s_load_result = 0;
     CHECK(!load(cpu, 3) && s_pads_kept == 1);
@@ -327,7 +329,7 @@ static void host_side_of_a_load(CPUState* cpu) {
     cpu->pc = 0x80010000u;
     CHECK(savestate_request_load_blob_protocol(blob, sizeof(kExternalState) - 1));
     savestate_poll(cpu, cpu->pc);
-    CHECK(cpu->pc == RESUME_PC && s_pads_kept == 2);
+    CHECK(cpu->pc == RESUME_PC && s_pads_kept == 2 && s_speed_kept == 2);
     unplant(0, 3);
 }
 
