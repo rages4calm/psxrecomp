@@ -44,7 +44,7 @@ int memcard_read_sector(int slot, int sector, uint8_t *buf) {
 int memcard_write_sector(int slot, int sector, const uint8_t *buf) {
     (void)slot; (void)sector; (void)buf; return 0;
 }
-void memcard_flush(int slot) { (void)slot; }
+int memcard_publish_sector(int slot) { (void)slot; return 0; }
 
 static void check(const char *name, int ok) {
     checks++; if (!ok) failures++;
@@ -97,4 +97,3 @@ int main(int argc, char **argv) {
 int g_psx_render_pass_active;
 
 /* Match the current SIO flush-status query in this no-file fixture. */
-int memcard_last_flush_result(int card) { (void)card;return 0; }

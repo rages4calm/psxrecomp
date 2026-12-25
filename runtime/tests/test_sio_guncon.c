@@ -12,7 +12,6 @@ int sio_snapshot_read(const uint8_t *p, uint32_t len);
 
 uint32_t i_stat = 0;
 int g_psx_render_pass_active;
-int memcard_last_flush_result(int card) { (void)card; return 0; }
 uint32_t i_mask = 0;
 uint32_t g_debug_current_func_addr = 0;
 uint32_t g_debug_last_store_pc = 0;
@@ -55,7 +54,7 @@ int memcard_read_sector(int card, int sector, uint8_t *buf) {
 int memcard_write_sector(int card, int sector, const uint8_t *buf) {
     (void)card; (void)sector; (void)buf; return -1;
 }
-void memcard_flush(int card) { (void)card; }
+int memcard_publish_sector(int card) { (void)card; return 0; }
 
 static unsigned checks;
 static int restore_mid_poll;

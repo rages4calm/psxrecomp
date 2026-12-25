@@ -2374,8 +2374,7 @@ static void mc_process_byte(uint8_t tx_byte) {
                 const int file_backed = path && *path;
                 const uint64_t start_us = latency_ring_now_us();
 #endif
-                memcard_flush(mc_slot);
-                const int result = memcard_last_flush_result(mc_slot);
+                const int result = memcard_publish_sector(mc_slot);
 #if PSX_RECORD_GUEST_LATENCY
                 if (file_backed) {
                     const uint64_t elapsed_us = latency_ring_now_us() - start_us;

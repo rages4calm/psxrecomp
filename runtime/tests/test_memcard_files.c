@@ -6,13 +6,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int refused_opens;
+static int refused_opens, stores;
 static FILE *test_fopen(const char *path, const char *mode) {
     if (mode[0] == 'r' && refused_opens > 0) { --refused_opens; errno = EACCES; return NULL; }
     return fopen(path, mode);
 }
+#include <recomp_persistence/atomic_file.h>
+static int test_store(const char *path, const void *data, size_t size) {
+    ++stores;
+    return recomp_atomic_file_store(path, data, size);
+}
 #define fopen test_fopen
+#define recomp_atomic_file_store test_store
 #include "../src/memcard.c"
+#undef recomp_atomic_file_store
 #undef fopen
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -164,6 +171,89 @@ static void test_a_failed_write_is_told(void) {
     memcard_set_write_failed(NULL);
 }
 
+static uint8_t fill;
+static void guest_writes(int sector, int expected) {
+    uint8_t data[MEMCARD_SECTOR_SIZE];
+    memset(data, ++fill, sizeof data);
+    CHECK(memcard_write_sector(0, sector, data) == 0);
+    CHECK(memcard_publish_sector(0) == expected);
+}
+static int on_file(int sector) {
+    CHECK(read_file(CARD1, image) == MEMCARD_SIZE);
+    return !memcmp(image + sector * MEMCARD_SECTOR_SIZE, cards[0].data + sector * MEMCARD_SECTOR_SIZE,
+                   MEMCARD_SECTOR_SIZE);
+}
+
+/* A save of many sectors replaces the file twice, not once per sector. */
+static void test_a_save_is_written_once(void) {
+    uint64_t now = 1000;
+    write_file(CARD1, before, MEMCARD_SIZE);
+    memcard_init("cards");
+
+    /* A host without a clock: every sector. */
+    stores = 0;
+    for (int i = 0; i < 3; ++i) guest_writes(64 + i, 0);
+    CHECK(stores == 3 && on_file(66));
+
+    memcard_tick(now);
+    stores = 0;
+    for (int i = 0; i < 65; ++i) {
+        guest_writes(64 + i, 0);
+        CHECK(stores == 1);
+        memcard_tick(now += 33);
+    }
+    CHECK(on_file(64) && !on_file(65) && !on_file(128));
+    memcard_tick(now += MEMCARD_QUIET_MS - 34);
+    CHECK(stores == 1);
+    memcard_tick(now += 34);
+    CHECK(stores == 2 && on_file(65) && on_file(128));
+    for (int i = 0; i < 100; ++i) memcard_tick(now += 100);
+    CHECK(stores == 2);
+
+    /* A long one reaches the file on the way. */
+    stores = 0;
+    for (uint64_t end = now + 2 * MEMCARD_WAIT_MAX_MS + 100; now < end; memcard_tick(now += 33)) guest_writes(200, 0);
+    CHECK(stores == 3);
+
+    /* Whatever uses or changes the files gets the save first. */
+    guest_writes(201, 0);
+    CHECK(!on_file(201));
+    memcard_settle();
+    CHECK(on_file(201));
+    guest_writes(202, 0); guest_writes(203, 0);
+    CHECK(!on_file(203) && memcard_rebind_path(0, "cards/match.mcd") == 0 && on_file(203));
+    CHECK(memcard_rebind_path(0, CARD1) == 0);
+    guest_writes(204, 0); guest_writes(205, 0);
+    CHECK(!on_file(205) && memcard_reload_bound() == 0 && on_file(205));
+    guest_writes(206, 0); guest_writes(207, 0);
+    CHECK(!on_file(207));
+    memcard_flush_all();
+    CHECK(on_file(207));
+    guest_writes(208, 0); guest_writes(209, 0);
+    CHECK(!on_file(209));
+    memcard_init("cards");
+    CHECK(on_file(209));
+
+    /* The guest hears of a file that cannot be written: at once when it is so
+     * from the start, else with the next sector after the attempt. */
+    told = 0;
+    memcard_set_write_failed(write_failed_told);
+    CHECK(memcard_rebind_paths("a-file/saves/card1.mcd", NULL) == 0);
+    guest_writes(210, -1); guest_writes(211, -1);
+    CHECK(told == 1);
+    CHECK(memcard_rebind_paths(CARD1, NULL) == 0);
+    guest_writes(212, 0); guest_writes(213, 0);
+    CHECK(on_file(210) && !on_file(213));
+    strcpy(cards[0].filepath, "a-file/saves/card1.mcd");   /* the disk goes away */
+    memcard_tick(now += 1); memcard_tick(now += MEMCARD_QUIET_MS);
+    CHECK(told == 2);
+    guest_writes(214, -1);
+    CHECK(memcard_rebind_paths(CARD1, NULL) == 0);
+    memcard_flush_all();
+    CHECK(on_file(213) && on_file(214));
+    memcard_set_write_failed(NULL);
+}
+
 int main(void) {
     remove(CARD1);
     remove("cards/card2.mcd");
@@ -172,6 +262,7 @@ int main(void) {
     test_a_card_that_cannot_be_made();
     test_long_folder_names();
     test_a_failed_write_is_told();
+    test_a_save_is_written_once();
     printf("memory card files: PASS\n");
     return 0;
 }

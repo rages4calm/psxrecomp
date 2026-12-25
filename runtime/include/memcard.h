@@ -105,6 +105,22 @@ int memcard_store_block_file(int card, const uint8_t name[20], const uint8_t *da
 void memcard_flush(int card);
 void memcard_flush_all(void);
 
+/* The controller port's flush after each sector the guest writes. A flush
+ * replaces the whole file, so a save of many sectors is not flushed at each:
+ * the first one is (a file that cannot be written still fails the guest's
+ * write), the rest once no sector came for MEMCARD_QUIET_MS, or every
+ * MEMCARD_WAIT_MAX_MS of a long one. After a failure, with an extension codec,
+ * or in a host without memcard_tick, every sector is flushed.
+ * Returns what the guest is told: 0 success, as memcard_last_flush_result. */
+#define MEMCARD_QUIET_MS 500
+#define MEMCARD_WAIT_MAX_MS 5000
+int memcard_publish_sector(int card);
+/* The host's clock, once per guest frame. */
+void memcard_tick(uint64_t now_ms);
+/* Flush what memcard_publish_sector still holds back: before a pause, a save
+ * state, or anything else that uses or changes the files. */
+void memcard_settle(void);
+
 /* Check if card is present */
 int memcard_is_present(int card);
 

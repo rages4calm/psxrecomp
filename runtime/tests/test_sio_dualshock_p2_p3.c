@@ -27,7 +27,7 @@ void card_data_writes_arm(uint8_t a,uint16_t b,uint8_t c,uint8_t d) { (void)a;(v
 int memcard_is_present(int slot) { (void)slot;return 0; }
 int memcard_read_sector(int slot,int sector,uint8_t *buf) { (void)slot;(void)sector;memset(buf,0,128);return 0; }
 int memcard_write_sector(int slot,int sector,const uint8_t *buf) { (void)slot;(void)sector;(void)buf;return 0; }
-void memcard_flush(int slot) { (void)slot; }
+int memcard_publish_sector(int slot) { (void)slot; return 0; }
 
 typedef struct { uint8_t tx, rx; int ack; } PByte;
 typedef struct { int n; PByte b[9]; } PTxn;
@@ -159,4 +159,3 @@ int main(void) {
 }
 
 /* The fixture card flush succeeds. */
-int memcard_last_flush_result(int slot) { (void)slot; return 0; }

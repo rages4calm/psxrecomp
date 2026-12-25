@@ -57,7 +57,7 @@ int memcard_read_sector(int card, int sector, uint8_t *buf) {
 int memcard_write_sector(int card, int sector, const uint8_t *buf) {
     (void)card; (void)sector; (void)buf; return -1;
 }
-void memcard_flush(int card) { (void)card; }
+int memcard_publish_sector(int card) { (void)card; return 0; }
 
 
 #define DATA 0x1F801040u
@@ -161,4 +161,3 @@ int main(void) {
 int g_psx_render_pass_active;
 
 /* Match the current SIO flush-status query in this no-file fixture. */
-int memcard_last_flush_result(int card) { (void)card;return 0; }

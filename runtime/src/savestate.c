@@ -1363,6 +1363,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                  * the block leader the interrupt path would resume at). */
                 CPUState snap = *cpu;
                 snap.pc = pc;
+                memcard_settle();   /* the state and the card file agree */
                 uint64_t cards[2];
                 savestate_cards_now(cards);
                 const int players = !psx_netplay_active() && !g_input_replay_on;

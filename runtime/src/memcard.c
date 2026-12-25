@@ -48,6 +48,10 @@ typedef struct {
     uint64_t content_id; /* 0 = to be computed; memcard_content_id */
     MemcardProblem problem;
     int failure_told;    /* memcard_set_write_failed */
+    /* memcard_publish_sector: the guest is writing, and `dirty` waits. */
+    int saving;
+    int wrote;           /* since the last tick */
+    uint64_t started_ms, wrote_ms;
 } MemCard;
 
 static MemCard cards[MAX_CARDS];
@@ -56,12 +60,15 @@ static MemcardExtensionSave extension_save;
 /* Replay playback: the player's cards, put back by memcard_replay_end. */
 static MemCard player_cards[MAX_CARDS];
 static int replay_active;
+static int ticking;
+static uint64_t tick_ms;
 static MemcardWriteFailed write_failed;
 
 void memcard_set_write_failed(MemcardWriteFailed told) { write_failed = told; }
 
 void memcard_set_extension_codec(MemcardExtensionLoad load,
                                 MemcardExtensionSave save) {
+    memcard_settle();
     extension_load = load && save ? load : NULL;
     extension_save = load && save ? save : NULL;
     /* A newly selected codec has not validated any currently mounted card.
@@ -281,6 +288,7 @@ static FILE* open_card(const char* path, int* missing) {
 
 void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
     if (replay_active) return;
+    memcard_settle();
     for (int i = 0; i < MAX_CARDS; ++i) discard_extension(&cards[i]);
     memset(cards, 0, sizeof(cards));
     memcard_ensure_dir(dir);
@@ -448,6 +456,43 @@ void memcard_flush(int card) {
     }
 }
 
+int memcard_publish_sector(int card) {
+    if (card < 0 || card >= MAX_CARDS) return -1;
+    MemCard* c = &cards[card];
+    if (!c->saving || !ticking || c->flush_result || extension_save) {
+        memcard_flush(card);
+        c->saving = ticking && !c->flush_result && !extension_save && c->filepath[0];
+        c->started_ms = tick_ms;
+    }
+    c->wrote = 1;
+    c->wrote_ms = tick_ms;
+    return c->flush_result;
+}
+
+void memcard_tick(uint64_t now_ms) {
+    ticking = 1;
+    tick_ms = now_ms;
+    for (int i = 0; i < MAX_CARDS; ++i) {
+        MemCard* c = &cards[i];
+        if (!c->saving) continue;
+        if (c->wrote) { c->wrote = 0; c->wrote_ms = now_ms; }
+        if (now_ms - c->wrote_ms >= MEMCARD_QUIET_MS) {
+            c->saving = 0;
+            memcard_flush(i);
+        } else if (now_ms - c->started_ms >= MEMCARD_WAIT_MAX_MS) {
+            c->started_ms = now_ms;
+            memcard_flush(i);
+        }
+    }
+}
+
+void memcard_settle(void) {
+    for (int i = 0; i < MAX_CARDS; ++i) {
+        if (cards[i].saving) memcard_flush(i);
+        cards[i].saving = 0;
+    }
+}
+
 int memcard_block_files_supported(int card) {
     if (card < 0 || card >= MAX_CARDS || !cards[card].present) return 0;
     const uint8_t *base = cards[card].data;
@@ -495,6 +540,7 @@ int memcard_read_block_file(int card, const uint8_t name[20], uint8_t *dst, uint
 int memcard_store_block_file(int card, const uint8_t name[20], const uint8_t *data) {
     if (!data || !name || !name[0] || !memcard_block_files_supported(card)) return -1;
     MemCard *c = &cards[card];
+    memcard_settle();
     if (!replay_active && (!c->filepath[0] || c->dirty || c->extension_read_failed ||
                            c->extension_codec_failed)) return -1;
     int block = find_block_file(c->data, name, 1);
@@ -587,6 +633,7 @@ int memcard_import_raw(int card, const uint8_t *src) {
     if (cards[card].filepath[0] == '\0') return -1;
     /* The slot is empty because its file could not be used: leave the file. */
     if (cards[card].problem != MEMCARD_PROBLEM_NONE) return -1;
+    memcard_settle();
     memcpy(cards[card].data, src, MEMCARD_SIZE);
     cards[card].content_id = 0;
     discard_extension(&cards[card]);
@@ -601,6 +648,7 @@ int memcard_rebind_dir(const char *dir) {
     int i;
     int result = 0;
     if (!dir || !dir[0] || replay_active) return -1;
+    memcard_settle();
     memcard_ensure_dir(dir);
     for (i = 0; i < MAX_CARDS; i++) {
         if (!cards[i].present && cards[i].filepath[0] == '\0')
@@ -617,6 +665,7 @@ int memcard_rebind_dir(const char *dir) {
 int memcard_rebind_paths(const char *path0, const char *path1) {
     int result = 0;
     if (replay_active) return -1;
+    memcard_settle();
     if (path0 && path0[0] && bind_file(&cards[0], path0, NULL) != 0) result = -1;
     if (path1 && path1[0] && bind_file(&cards[1], path1, NULL) != 0) result = -1;
     return result;
@@ -624,6 +673,7 @@ int memcard_rebind_paths(const char *path0, const char *path1) {
 
 int memcard_rebind_path(int card, const char *path) {
     if (card < 0 || card >= MAX_CARDS || replay_active) return -1;
+    memcard_settle();
     const int named = path && path[0];
     if (named && bind_file(&cards[card], path, NULL) == 0) {
         /* The first flush must not fail on a missing directory (the host's
@@ -650,6 +700,7 @@ int memcard_rebind_path(int card, const char *path) {
 int memcard_reload_bound(void) {
     int i;
     if (replay_active) return 0;
+    memcard_settle();
     for (i = 0; i < MAX_CARDS; i++) {
         FILE *f;
         int missing;
@@ -692,6 +743,7 @@ int memcard_replay_begin(const uint8_t *images, uint32_t mask) {
     if (!images || mask > 3u || !memcard_replay_supported()) return -1;
     if (!replay_active) {
         /* The player's pending saves reach their files before the swap. */
+        memcard_settle();
         memcard_flush_all();
         memcpy(player_cards, cards, sizeof cards);
         replay_active = 1;

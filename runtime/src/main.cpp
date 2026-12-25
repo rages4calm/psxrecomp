@@ -10607,6 +10607,7 @@ static void runtime_menu_host_loop(void) {
     psx_local_mouse_begin(sdl_window, false);
     psx_local_mouse_reset();
     freeze_heartbeat_set_paused(1);
+    memcard_settle();
     psx_sdl_audio_set_paused(sdl_audio_device, 1);
     const int buttons[] = { SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_DPAD_UP,
         SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT,
@@ -10685,6 +10686,7 @@ static void rewind_host_pause_loop(void) {
     psx_local_mouse_begin(sdl_window, false);
     psx_local_mouse_reset();
     freeze_heartbeat_set_paused(1);
+    memcard_settle();
     while (psx_rewind_is_open()) {
 #ifndef PSX_NO_DEBUG_TOOLS
         /* The guest is frozen; keep the debug endpoint live so injected
@@ -10760,6 +10762,7 @@ static void host_pause_loop(void) {
     psx_local_mouse_begin(sdl_window, false);
     psx_local_mouse_reset();
     freeze_heartbeat_set_paused(1);
+    memcard_settle();
     psx_sdl_audio_set_paused(sdl_audio_device, 1);
     while (psx_host_pause_depth() > 0) {
         /* Keep pause-pop and quit serviceable in shipping builds too.
@@ -10887,6 +10890,7 @@ static void savestate_menu_host_pause_loop(void) {
     psx_local_mouse_begin(sdl_window, false);
     psx_local_mouse_reset();
     freeze_heartbeat_set_paused(1);
+    memcard_settle();
     while (savestate_menu_is_open()) {
 #ifndef PSX_NO_DEBUG_TOOLS
         /* The guest is paused here; keep loopback host controls and overlay
@@ -11926,6 +11930,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     RuntimePerfFrameScope runtime_perf_frame_scope;
     runtime_perf_diag_tick();
     audio_buffer_diagnostics_tick();
+    memcard_tick(SDL_GetTicks64());
 
     /* Lightweight frontend telemetry from PR #13. Count simulated vblanks rather
      * than presents so turbo and skipped-frame modes still report game speed.
