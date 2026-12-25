@@ -86,6 +86,7 @@ static int      s_status_last_load = 0;
 static int      s_status_last_slot = -1;
 static int      s_save_failed = 0;
 static uint32_t s_last_save_pc = 0;
+static int      s_card_wait_told;      /* the player knows why the request waits */
 static int      s_save_defer_slot = -1;
 static double   s_save_defer_t0 = 0.0;
 static uint8_t *s_load_blob = NULL;   /* optional in-memory .pst for netplay */
@@ -966,6 +967,7 @@ static int request_save_inner(int slot) {
     s_last_save_pc = 0; /* block netplay transfer until this write stamps a PC */
     s_save_defer_slot = -1;
     s_save_pending = slot;
+    s_card_wait_told = 0;
     s_status_polls = 0;
     s_status_wait = "boundary";
     g_psx_savestate_pending = 1;
@@ -995,6 +997,7 @@ static int request_load_inner(int slot) {
     s_load_completed = 0;
     s_load_any_build = 0;
     s_load_pending = slot;
+    s_card_wait_told = 0;
     s_status_polls = 0;
     s_status_wait = "boundary";
     g_psx_savestate_pending = 1;
@@ -1188,6 +1191,13 @@ static void savestate_poll_checkpoint(CPUState* cpu, uint32_t resume_pc) {
     fn(&snap, s_bios_checksum, s_entry_pc);
 }
 
+/* A player's own save or load is staged. Netplay, recordings and replay
+ * anchors keep their exact moment. */
+static int player_request_pending(void) {
+    if (psx_netplay_active() || g_input_replay_on || s_anchor_pending || s_load_blob) return 0;
+    return savestate_pending();
+}
+
 void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
     if (s_save_pending < 0 && s_load_pending < 0 && !s_checkpoint_fn)
         return;   /* hot path: nothing staged */
@@ -1209,6 +1219,17 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
     s_status_wait = "resume_pc";
 
     if (s_checkpoint_fn && cpu) savestate_poll_checkpoint(cpu, resume_pc);
+
+    if (player_request_pending() && sio_card_write_running()) {
+        s_status_wait = "card_write";
+        if (!s_card_wait_told) {
+            s_card_wait_told = 1;
+            psx_frontend_on_savestate_waiting(s_save_pending < 0,
+                s_save_pending < 0 ? s_load_pending : s_save_pending,
+                "Waiting for the game to finish saving");
+        }
+        return;
+    }
 
     if (s_save_pending >= 0) {
         int slot = s_save_pending;
