@@ -268,6 +268,31 @@ static void drew_on_texels(void) {
     stop();
 }
 
+/* A drawing area larger than the picture: tiles that end where the texels
+ * begin have not drawn over them. */
+static void ends_at_texels(void) {
+    const uint32_t c[3] = { 0x808080u, 0x808080u, 0x808080u };
+    start();
+    for (int i = 0; i < 3; ++i) {
+        flip(); begin_list();
+        state.area[1] = 0; state.area[2] = 1023; state.area[3] = 511;
+        psx_mod_draw_owner_range(OT, OT + 512, 9, 0);
+        sprite(OT + 4, 10 + i * 10, 50, 0);
+        for (int k = 0; k < 8; ++k) {
+            const int y = back_y() + k * 16, v = k * 16;
+            const int px[4] = { 304, 320, 304, 320 }, py[4] = { y, y, y + 16, y + 16 };
+            const int tu[4] = { 0, 15, 0, 15 }, tv[4] = { v, v, v + 15, v + 15 };
+            cmd->command(OT + 64 + (uint32_t)k * 40, 0x2C);
+            for (int t = 0; t < 2; ++t) draw->triangle(&state, px + t, py + t, tu + t, tv + t, c, 0, 0, 500, 5, 0);
+        }
+        cmd->list(0);
+        (void)vblank(0);
+        assert(vblank(0) == (i > 0));
+    }
+    assert(left(1) == 25.0f);
+    stop();
+}
+
 static int titles_own(void *user, int x, int y, int w, int h, int repeated, int crop[4]) {
     (void)user; (void)x; (void)y; (void)w; (void)h; (void)repeated; (void)crop;
     return 0;
@@ -598,6 +623,7 @@ int main(void) {
     drew_on_shown(0);
     drew_on_shown(PSX_MOD_DRAW_INTERPOLATION_LATE);
     drew_on_texels();
+    ends_at_texels();
 
     /* Display rate: places between the native ones. */
     start();

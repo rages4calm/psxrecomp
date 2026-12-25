@@ -502,6 +502,8 @@ void psx_presentation_gpu_set_area(int x,int y,int width,int height) {
     if(width<=0 || height<=0 || x<0 || y<0 || x>VRAM_W-width || y>VRAM_H-height) {
         x=y=0;width=VRAM_W;height=VRAM_H;
     }
+    /* Fine dither counts the target's pixels in fours, natively VRAM's. */
+    width+=x&3;height+=y&3;x&=~3;y&=~3;
     if(width!=s_pgpu_area[2] || height!=s_pgpu_area[3])atomic_store(&s_pgpu_refused,0);
     s_pgpu_area[0]=x;s_pgpu_area[1]=y;s_pgpu_area[2]=width;s_pgpu_area[3]=height;
 }

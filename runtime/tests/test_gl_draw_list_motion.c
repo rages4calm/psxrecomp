@@ -25,9 +25,10 @@ enum { W = 320, H = 240, WIDE = 426, OFF = 53, OT_BASE = 0x80010000 };
 static int s_on, s_res, s_buf, s_wide_on, s_packet;
 static int s_deep;                      /* a scene for the depth buffer */
 static int s_post;                      /* a post effect reads mask and depth */
+static int s_down;                      /* the first buffer starts at this line */
 static int s_below;                     /* buffers one above the other, else side by side */
 #define BX(b) (s_below ? 0 : (b) * W)
-#define BY(b) (s_below ? (b) * 256 : 0)
+#define BY(b) ((s_below ? (b) * 256 : 0) + s_down)
 
 static void cmd(int opcode, int named) {
     const uint32_t at = OT_BASE + 64u * (uint32_t)s_packet++;
@@ -158,11 +159,19 @@ static void flip(void) {
     s_buf ^= 1;
     if (cmd_tap) cmd_tap->flip(BX(s_buf), BY(s_buf), W, H);
 }
+static int s_late;                          /* leave the present in the queue */
+static _Atomic int s_go;
+static void wait_here(void *user, uint64_t version) {
+    (void)user;
+    if (version) psx_presentation_gpu_release(version);
+    while (!atomic_load(&s_go)) SDL_Delay(1);
+}
 static void vblank(void) {
     psx_draw_list_vblank(gl_renderer_accurate_blending() ? PSX_DRAW_LIST_ACCURATE : 0);
     if (!s_wide_on || !gl_renderer_present_wide_fbo_shutter(BX(s_buf), BY(s_buf), H, 0, WS_SHUTTER_OPEN_FULL))
         gl_renderer_present_vram(BX(s_buf), BY(s_buf), W, H, 0, 0);
     gl_renderer_render_thread_frame_boundary();
+    if (s_late) return;
     if (gl_renderer_render_thread_active()) rt_drain();   /* a busy one may skip pictures */
 }
 
@@ -205,7 +214,7 @@ static void check_target_size(int w) {
     p_glBindRenderbuffer(PSXGL_RENDERBUFFER, s_pgpu_stencil);
     p_glGetRenderbufferParameteriv(PSXGL_RENDERBUFFER, 0x8D42 /* WIDTH */, &tw);
     p_glGetRenderbufferParameteriv(PSXGL_RENDERBUFFER, 0x8D43 /* HEIGHT */, &th);
-    check(tw >= w * s_res && tw <= WIDE * s_res && th == H * s_res, "the private target is as large as the picture");
+    check(tw >= w * s_res && tw <= WIDE * s_res && th >= H * s_res && th <= (H + 3) * s_res, "the private target is as large as the picture");
 }
 /* A displayed picture as the post effects see it: 255 where it may glow, or
  * its depth, first of four values a pixel (all that OpenGL ES reads back).
@@ -347,7 +356,11 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
             rt_drain();                     /* room for the next one's snapshots */
             if (m < 80) flip();
         }
-        vblank(); vblank();
+        /* Both presents are recorded before the render thread shows the first. */
+        check(psx_presentation_gpu_snapshot_async(wait_here, NULL) == 1, "the render thread waits");
+        s_late = 1; vblank(); vblank(); s_late = 0;
+        atomic_store(&s_go, 1); rt_drain();
+        atomic_store(&s_go, 0);
         if (on) check_shown(2, (double[2]){ 80, 85 }, shift);
     }
     psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF);
@@ -413,6 +426,12 @@ int main(void) {
             for (int scale = 1; scale <= 4; scale += 3)
                 for (int threaded = 0; threaded < 2; ++threaded) both(wide, scale, threaded);
     }
+    /* Buffers that do not start at a multiple of four: the same dither pattern. */
+    gl_renderer_set_dithering(2);
+    s_below = s_down = 1;
+    both(0, 1, 0); both(0, 3, 0);
+    s_down = 0;
+    gl_renderer_set_dithering(1);
     no_room();
     const int max_dim = s_gl_max_dim;
     s_gl_max_dim = 2048;                    /* less than all of VRAM at 4x */

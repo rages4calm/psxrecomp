@@ -495,7 +495,9 @@ static int material_texture(const GrDrawState *s, PsxPresentationMaterial *m, ui
     return 1;
 }
 
-static Rect bounds_of(const int *x, const int *y, int n) {
+/* `past`: pixels beyond the last corner. A polygon at whole pixels does not draw
+ * its right and bottom edge (-1), one at an exact place may touch one more. */
+static Rect bounds_of(const int *x, const int *y, int n, int past) {
     int x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
     for (int i = 1; i < n; ++i) {
         if (x[i] < x0) x0 = x[i];
@@ -503,7 +505,7 @@ static Rect bounds_of(const int *x, const int *y, int n) {
         if (y[i] < y0) y0 = y[i];
         if (y[i] > y1) y1 = y[i];
     }
-    return rect_of(x0, y0, x1 + 1, y1 + 1);
+    return rect_of(x0, y0, x1 + past, y1 + past);
 }
 
 /* Whether the depth buffer tests this triangle, what it has been cleared of,
@@ -543,7 +545,7 @@ static void tap_triangle(const GrDrawState *s, const int x[3], const int y[3], c
     Draw d;
     PsxPresentationMaterial m;
     memset(&d, 0, sizeof d);
-    const int recorded = begin_draw(s, bounds_of(x, y, 3), 0);
+    const int recorded = begin_draw(s, bounds_of(x, y, 3, s->precise ? 1 : -1), 0);
     depth_state(s, u != NULL, &d);
     if (!recorded) return;
     wide_state(s, &d);
@@ -614,7 +616,7 @@ static void tap_line(const GrDrawState *s, int x0, int y0, uint32_t c0, int x1, 
                      int gouraud) {
     const int x[2] = { x0, x1 }, y[2] = { y0, y1 };
     R.run_open = 0;
-    if (!begin_draw(s, bounds_of(x, y, 2), 0)) return;
+    if (!begin_draw(s, bounds_of(x, y, 2, 1), 0)) return;
     Draw d;
     PsxPresentationMaterial m;
     memset(&d, 0, sizeof d);
