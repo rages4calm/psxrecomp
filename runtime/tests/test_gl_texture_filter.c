@@ -257,6 +257,69 @@ static void next_tile(void) {
     }
     gl_renderer_set_pgxp_seam(0);
 }
+/* A picture turned to face the other way is the mirror image of itself in every
+ * filter, enlarged or not, and a filter keeps the outline of the nearest one. */
+static uint32_t tile_pixel[4][192*192];
+static void tile(uint32_t *out,int filter,int zoom,int flip,int rect,int scale) {
+    const int size=16*zoom, n=192/scale;
+    const int u0=flip&1?79:64, u1=flip&1?63:80, v0=flip&2?79:64, v1=flip&2?63:80;
+    glb_set_texture_filter(filter);
+    glb_set_draw_area(0,0,319,239); glb_set_draw_offset(0,0);
+    glb_set_mask_bits(0,0); glb_set_semi_transparency(0,0);
+    glb_set_color_modulation(128,128,128,1);
+    glb_fill_rect(0,0,n,n,0);
+    if(rect) glb_draw_textured_rect_scaled(0,0,size,size,u0,v0,u1,v1,512,256,8|(2<<7));
+    else for(int half=0;half<2;++half) {
+        int x[3],y[3],u[3],v[3];
+        for(int i=0;i<3;++i) {
+            const int k=i+half;
+            x[i]=(k&1)*size; y[i]=(k>>1)*size; u[i]=k&1?u1:u0; v[i]=k>>1?v1:v0;
+        }
+        glb_set_precise_triangle(1,x[0]<<16,y[0]<<16,x[1]<<16,y[1]<<16,x[2]<<16,y[2]<<16);
+        glb_draw_textured_triangle(x[0],y[0],u[0],v[0],x[1],y[1],u[1],v[1],x[2],y[2],u[2],v[2],512,256,8|(2<<7));
+    }
+    int w=0,h=0;
+    check(gl_renderer_read_display_hires(0,0,n,n,out,192*192,&w,&h)==192*192,"mirrored tile readback");
+}
+static int far_apart(uint32_t a,uint32_t b) {
+    for(int c=0;c<24;c+=8) if(abs((int)((a>>c)&255)-(int)((b>>c)&255))>1) return 1;
+    return 0;
+}
+static void mirrored(void) {
+    uint16_t page[256*256]={0};
+    uint32_t seed=1;
+    for(int y=64;y<80;++y) for(int x=64;x<80;++x) {
+        seed=seed*1664525u+1013904223u;
+        /* No colour is darker than 8, so a black pixel is a hole. */
+        page[y*256+x]=(seed>>29)==0 ? 0 : (uint16_t)(((seed>>16)&0x5ad6)|0x2108);
+    }
+    glb_vram_transfer_in(512,0,256,256,page);
+    for(int scale=1;scale<=4;scale+=3) {
+        check(gl_renderer_set_internal_scale_live(scale)==scale,"scale is active");
+        for(int rect=0;rect<2;++rect) for(int zoom=1;zoom<=3;zoom+=2) for(int filter=0;filter<3;++filter) {
+            const int size=16*zoom*scale;
+            tile(tile_pixel[0],filter,zoom,0,rect,scale);
+            tile(tile_pixel[2],0,zoom,0,rect,scale);
+            int outline=0,moved=0;
+            for(int y=0;y<size;++y) for(int x=0;x<size;++x) {
+                const uint32_t a=tile_pixel[0][y*192+x]&0xffffff, b=tile_pixel[2][y*192+x]&0xffffff;
+                outline+=!a!=!b; moved+=scale==1 && zoom==1 && a!=b;
+            }
+            check(outline==0,"a filter keeps the picture's outline");
+            check(moved==0,"a filter leaves a picture at its own size alone");
+            for(int flip=1;flip<4;++flip) {
+                tile(tile_pixel[1],filter,zoom,flip,rect,scale);
+                int off=0;
+                for(int y=0;y<size;++y) for(int x=0;x<size;++x)
+                    off+=far_apart(tile_pixel[1][y*192+x],
+                        tile_pixel[0][(flip&2?size-1-y:y)*192+(flip&1?size-1-x:x)]);
+                printf("mirrored scale=%d zoom=%d rect=%d filter=%d flip=%d: %d of %d pixels differ, outline %d\n",
+                    scale,zoom,rect,filter,flip,off,size*size,outline);
+                check(off==0,"a mirrored picture is the picture mirrored");
+            }
+        }
+    }
+}
 /* Compare mixed sampling modes with the original filter-boundary
  * submission. Include overlap, STP masking, perspective, native-wide margins
  * and scaled pixels: a lower batch count is useful only if all stay identical. */
@@ -382,6 +445,7 @@ int main(void) {
     check(gl_renderer_set_internal_scale_live(4)==4,"4x for the seam widths"); gl_renderer_set_pgxp_depth(1);
     for(int depth=0;depth<3;++depth) seam_edges(depth);
     next_tile();
+    mirrored();
     gl_renderer_set_pgxp_depth(0); (void)gl_renderer_set_internal_scale_live(1);
     check(glGetError()==GL_NO_ERROR,"GL errors");
     printf("checks=%d failures=%d\n",checks,failures);

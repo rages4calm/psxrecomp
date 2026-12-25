@@ -2538,10 +2538,13 @@ static const char *TEX_FS =
     "  float a = clamp((l.x + l.y - 1.5) / w + 0.5, 0.0, 1.0);\n"
     "  return mix(xbr_c(E), xbr_c(px), a);\n"
     "}\n"
-    /* From the PS1's top-left sample point to the filter footprint, never past
-     * the end of the triangle's own coordinates (psx_uv_tri_open_ends). */
-    "vec2 recentre(vec2 uv){\n"
-    "  vec2 to = uv + vec2(u_shift), end = max(floor(uv) + 1.0, vec2(v_limits.zw)) - 1.0/64.0;\n"
+    /* From the PS1's top-left sample point to the middle of the pixel, whichever
+     * way the texture runs (move: its change per pixel, right + down), but never
+     * out of the triangle's own coordinates (psx_uv_tri_open_ends). */
+    "vec2 recentre(vec2 uv, vec2 move){\n"
+    "  vec2 to = uv + move * (0.5 * u_shift / (u_shift + 1.0/64.0));   /* u_shift = 0.5/S - 1/64 */\n"
+    "  vec2 end = max(floor(uv) + 1.0, vec2(v_limits.zw)) - 1.0/64.0;\n"
+    "  to = max(to, min(floor(uv), vec2(v_limits.xy)));\n"
     "  if ((v_filter & 32) != 0) to.x = min(to.x, end.x);\n"
     "  if ((v_filter & 64) != 0) to.y = min(to.y, end.y);\n"
     "  return to;\n"
@@ -2614,7 +2617,7 @@ static const char *TEX_FS =
     "    stp = (raw >> 15) & 1;\n"
     "    rgb = xbr_sample(uv, raw, abs(dx) + abs(dy));\n"
     "  } else if (fmode == 2) {\n"
-    "    uv=recentre(uv); int raw=stable_texel(ivec2(floor(uv)));\n"
+    "    uv=recentre(uv,dx+dy); int raw=stable_texel(ivec2(floor(uv)));\n"
     "    if(raw==0) discard; stp=(raw>>15)&1;\n"
     "    float lx=length(dx), ly=length(dy);\n"
     "    dx*=min(1.0,8.0/max(lx,0.001)); dy*=min(1.0,8.0/max(ly,0.001));\n"
@@ -2634,7 +2637,7 @@ static const char *TEX_FS =
     "     * cutout borders keep their colour instead of dissolving into the\n"
     "     * transparent (black) neighbour and discarding whole edge columns.\n"
     "     * Recenter from PS1 top-left point sampling to the bilinear footprint. */\n"
-    "    uv = recentre(uv);\n"
+    "    uv = recentre(uv, dx + dy);\n"
     "    int iu = int(floor(uv.x)), iv = int(floor(uv.y));\n"
     "    float fx = uv.x - float(iu) - 0.5, fy = uv.y - float(iv) - 0.5;\n"
     "    int sx = fx < 0.0 ? -1 : 1, sy = fy < 0.0 ? -1 : 1;\n"
