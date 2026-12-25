@@ -88,13 +88,24 @@ case "$mode" in
 esac
 """, encoding="utf-8", newline="\n")
         emitter.chmod(0o755)
+        # The runtime build that says where its BIOS sources and emitter are.
+        runtime = root / "runtime-build"
+        runtime.mkdir()
+
+        def configure_runtime(emitter_tree):
+            (runtime / "CMakeCache.txt").write_text(
+                "PSXRECOMP_BIOS_GENERATED_DIR:PATH=" + generated.as_posix()
+                + "\nPSXRECOMP_BIOS_EMITTER_BUILD_DIR:PATH=" + emitter_tree.as_posix() + "\n",
+                encoding="utf-8", newline="\n")
+
+        configure_runtime(build)
         temp = root / "scratch"
         temp.mkdir()
         env = os.environ.copy()
         for key in ("PSXRECOMP_BIOS_ROM", "PSXRECOMP_BIOS_SEEDS",
                     "PSXRECOMP_BIOS_OUT", "PSXRECOMP_BIOS_STEM"):
             env.pop(key, None)
-        env.update(PSXRECOMP_BIOS_BUILD="recompiler/fixture-build",
+        env.update(PSXRECOMP_RUNTIME_BUILD=runtime.as_posix(),
                    TMPDIR=temp.as_posix(),
                    PATH=os.pathsep.join([str(Path(args.cmake).parent),
                                          str(Path(args.bash).parent), env["PATH"]]))
@@ -194,9 +205,21 @@ esac
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert (generated / "T_full.c").read_text() == "changed\n"
         assert stamp.read_text(encoding="utf-8").strip() == tree.fingerprint("bios/T.toml")
+        # A cross build has its emitter beside the folder that it names.
+        shutil.copytree(build, root / "recompiler/cross-host")
+        configure_runtime(root / "recompiler/cross")
+        reset("equal")
+        result = run()
+        assert result.returncode == 0, ("cross build", result.stdout, result.stderr)
+        assert "recompiler/cross-host" in result.stdout
+        configure_runtime(root / "recompiler/none")
+        result = run()
+        assert result.returncode == 2 and "recompiler/none" in result.stderr, (
+            "no emitter", result.stdout, result.stderr)
         print("PASS: neutral refresh; changed/added/removed output; failed/unstable inputs; "
               "comparison tool failure/default temporary root; "
-              "unpinned/foreign-build/legacy/escaping-stem refusal; normal regeneration")
+              "unpinned/foreign-build/legacy/escaping-stem refusal; normal regeneration; "
+              "a cross build's emitter")
     return 0
 
 

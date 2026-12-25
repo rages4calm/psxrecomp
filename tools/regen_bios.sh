@@ -28,8 +28,10 @@ toml_value() {
 }
 OUT="$(cache_value PSXRECOMP_BIOS_GENERATED_DIR)"
 BUILD="$(cache_value PSXRECOMP_BIOS_EMITTER_BUILD_DIR)"
+# A cross build puts the emitter in a tree of its own (cmake/GenerateOpenBios.cmake).
+[ -f "$BUILD/CMakeCache.txt" ] || [ ! -f "$BUILD-host/CMakeCache.txt" ] || BUILD="$BUILD-host"
 [ -n "$OUT" ] && [ -f "$BUILD/CMakeCache.txt" ] || {
-    echo "regen_bios: runtime cache lacks its BIOS output or configured emitter tree" >&2; exit 2;
+    echo "regen_bios: runtime cache lacks its BIOS output or configured emitter tree (${BUILD:-not named})" >&2; exit 2;
 }
 if [ "$COMPARE_ONLY" -eq 1 ]; then
     if [ -n "${PSXRECOMP_BIOS_ROM:-}${PSXRECOMP_BIOS_SEEDS:-}${PSXRECOMP_BIOS_OUT:-}" ]; then
