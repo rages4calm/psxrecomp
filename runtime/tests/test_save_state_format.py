@@ -3,9 +3,12 @@
 
 A later build loads an older state when the format numbers match, so a format
 change without a new number would load wrong data.
-This test keeps a fingerprint of every function and constant that writes, reads
-or checks a state section (comments and spacing ignored) in
-save_state_format.txt, and fails when one differs.
+This test keeps a fingerprint (comments and spacing ignored) in
+save_state_format.txt of the functions in PARTS, which write, read or check a
+state section, and of what they name in the same file: other functions that
+take the wire (PstW, PstR), constants, and enums, whose numbers may be stored.
+It fails when one differs. A helper in another file, or one that does not take
+the wire, is covered only when PARTS lists it.
 
 When it fails, look at the named functions:
   * What is stored, or what it means, changed: raise BOOT_STATE_VERSION, or
@@ -34,9 +37,10 @@ PARTS = {
     "runtime/src/boot_state.c": [
         r"write_\w*section\w*", r"write_header_le", r"boot_state_save_to",
         r"boot_state_build_words", r"boot_state_parse_header",
-        r"boot_state_ram_cookie", r"apply_section", r"validate_section",
+        r"boot_state_(?:ram|layout)_cookie", r"apply_section", r"validate_section",
         r"resume_\w+_parse", r"BS_\w+", r"\w+_WIRE_BYTES"],
     HEADER: [r"enum:BS_SEC_CPU"],
+    "runtime/include/mod_memory.h": [r"psx_mod_memory_layout_cookie_for"],
     "runtime/include/pst_wire.h": [r"pst_[wr]_\w+"],
     "runtime/src/gpu.c": [r"gpu_snap_\w+", r"gpu_snapshot_\w+"],
     "runtime/src/spu.c": [r"spu_[wr]_voice", r"spu_snapshot_(?!part_)\w+",
@@ -51,12 +55,15 @@ PARTS = {
     "runtime/src/interrupts.c": [r"interrupts_resume_timing_[gs]et"],
     "runtime/src/dirty_ram_interp.c": [r"dirty_ram_ld_delay_(?:save|restore|load)"],
     "runtime/src/psx_cycles.c": [r"psx_guest_cycle_scale_(?:snapshot|restore)"],
-    "runtime/src/mod_snapshot.c": [r"psx_mod_snapshot_(?:validate|read|capture)"],
+    "runtime/src/mod_snapshot.c": [r"psx_mod_snapshot_(?:validate|read|capture)",
+                                   r"parse_records"],
 }
 
 TOKENS = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*', re.S)
 FUNCTION = re.compile(r"^(?:[A-Za-z_][\w \t*]*?[ \t*])(\w+)[ \t]*\(([^;{}]*)\)\s*\{", re.M)
 DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)((?:[^\\\n]|\\.|\\\n)*)", re.M)
+ENUM = re.compile(r"typedef\s+enum[^{;]*\{([^}]*)\}\s*(\w+)\s*;")
+WIRE = re.compile(r"[^{]*\bPst[WR]\b")
 SKIP = {"if", "for", "while", "switch", "return", "else"}
 
 
@@ -84,6 +91,28 @@ def definitions(text: str):
         yield m[1], m[0]
 
 
+def named(text: str, found: list, covered: list):
+    """(name, source) of what the covered functions name, step by step: functions
+    that take the wire, constants and enums (also by one of their values)."""
+    known = [(n, s) for n, s in found if s.lstrip().startswith("#") or WIRE.match(s)]
+    owner = {}
+    for m in ENUM.finditer(text):
+        known.append((m[2], m[0]))
+        owner.update(dict.fromkeys(re.findall(r"\b[A-Z]\w+", m[1]), m[2]))
+    seen = {n for n, _ in covered}
+    work = [s for _, s in covered]
+    while work:
+        for word in re.findall(r"\w+", work.pop()):
+            word = owner.get(word, word)
+            if word in seen:
+                continue
+            hits = [d for d in known if d[0] == word]
+            if hits:
+                seen.add(word)
+                work += [s for _, s in hits]
+                yield from hits
+
+
 def digest(source: str) -> str:
     return hashlib.sha256(re.sub(r"\s+", "", source).encode()).hexdigest()[:16]
 
@@ -91,6 +120,12 @@ def digest(source: str) -> str:
 def fingerprints(read) -> dict[str, str]:
     result: dict[str, str] = {}
     for path, patterns in PARTS.items():
+        def add(name: str, source: str) -> None:
+            key = f"{path.rsplit('/', 1)[1]}:{name}"
+            # Alternatives under #if share a name; keep them all.
+            result[key] = digest(result.get(key, "") + digest(source))
+
+        covered = []
         text = strip_comments(read(path).replace("\r\n", "\n"))
         found = list(definitions(text))
         for pattern in patterns:
@@ -102,9 +137,10 @@ def fingerprints(read) -> dict[str, str]:
             if not hits:
                 raise SystemExit(f"{path}: nothing matches {pattern}; update PARTS in {__file__}")
             for name, source in hits:
-                key = f"{path.rsplit('/', 1)[1]}:{name}"
-                # Alternatives under #if share a name; keep them all.
-                result[key] = digest(result.get(key, "") + digest(source))
+                add(name, source)
+            covered += hits
+        for name, source in named(text, found, covered):
+            add(name, source)
     return result
 
 
@@ -124,6 +160,14 @@ def self_test() -> None:
     assert names(base) == names(base.replace("/* note */", "// other\n   "))
     assert names(base) != names(base.replace("4", "8"))
     assert names(base) != names(base.replace("/*x*/", "/*y*/"))
+    text = ("#define SHIFT 4\n#define OTHER 5\n"
+            "typedef enum { IDLE, BUSY } Step;\ntypedef enum { UP } Unused;\n"
+            "static int slot_w(PstW *w) {\n    return u8(w, BUSY << SHIFT);\n}\n"
+            "static int unrelated(int a) {\n    return a;\n}\n"
+            "int snapshot(PstW *w) {\n    return slot_w(w) + unrelated(1);\n}\n")
+    found = list(definitions(text))
+    start = [d for d in found if d[0] == "snapshot"]
+    assert [n for n, _ in named(text, found, start)] == ["slot_w", "Step", "SHIFT"]
 
 
 def main() -> int:
