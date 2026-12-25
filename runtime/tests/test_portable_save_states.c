@@ -127,6 +127,13 @@ int main(void)
     assert(boot_state_check_buffer_any_build(image, image_len, TEST_BIOS, TEST_ENTRY,
                                              reason, sizeof reason) && !reason[0]);
 
+    /* The verdict does not depend on whether the caller wants the text. */
+    memcpy(work, image, image_len);
+    u32(work + 16, test_u32(work + 16) ^ 1u);
+    assert(!boot_state_check_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, reason, sizeof reason));
+    assert(!boot_state_check_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, NULL, 0));
+    assert(!boot_state_check_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, reason, 1));
+
     /* Another build's: refused by netplay, rewind and replays, loaded for a player. */
     from_another_build();
     assert(accepted(TEST_BIOS, TEST_ENTRY));

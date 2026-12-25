@@ -1596,10 +1596,16 @@ int boot_state_check_buffer(const uint8_t* file, size_t file_len,
                             uint32_t bios_checksum, uint32_t entry_pc,
                             char* reason, size_t reason_cap) {
     BootStateHeader h;
-    char part[96];
+    char part[96], own[256];
 
     if (reason && reason_cap)
         reason[0] = '\0';
+    /* The collected reasons are the verdict: collect them for every caller. */
+    if (!reason || reason_cap < 2) {
+        own[0] = '\0';
+        reason = own;
+        reason_cap = sizeof own;
+    }
 
     if (!file || file_len < BOOT_STATE_HEADER_WIRE_BYTES) {
         boot_state_append_reason(reason, reason_cap, "missing_or_truncated");
@@ -1637,7 +1643,7 @@ int boot_state_check_buffer(const uint8_t* file, size_t file_len,
             boot_state_append_reason(reason, reason_cap, part);
         } else if (!boot_state_profile_override_accepts(h.reserved)) {
             boot_state_explain_layout(file, file_len, &h, reason, reason_cap);
-            if (reason && reason_cap && !reason[0])
+            if (!reason[0])
                 boot_state_append_reason(reason, reason_cap, "enhancement_memory_layout_or_execution_profile_or_host_provider");
             return 0;
         } else {
@@ -1672,9 +1678,7 @@ int boot_state_check_buffer(const uint8_t* file, size_t file_len,
         boot_state_append_reason(reason, reason_cap, part);
     }
 
-    if (reason && reason_cap && reason[0])
-        return 0;
-    return 1;
+    return !reason[0];
 }
 
 int boot_state_resume_pc_portable(uint32_t pc) {
