@@ -19,6 +19,7 @@ static struct {
     const char *missing;     /* this entry point does not exist */
     int max_height;          /* a higher surface runs out of memory when it is cleared */
     int bad_fbo;             /* framebuffers are incomplete from this one on */
+    int no_aniso;            /* no anisotropic filtering: asking for it is an error */
 } driver;
 static int refused_now, asked_for_3_1, second_colour_used;
 static void (APIENTRY *real_source)(GLuint, GLsizei, const char *const *, const GLint *);
@@ -29,7 +30,8 @@ static void (APIENTRY *real_storage)(GLenum, GLenum, GLsizei, GLsizei);
 static void (APIENTRY *real_clear)(GLbitfield);
 static GLenum (APIENTRY *real_error)(void);
 static GLenum (APIENTRY *real_status)(GLenum);
-static int height_now, no_memory, fbos;
+static void (APIENTRY *real_parameter_f)(GLenum, GLenum, GLfloat);
+static int height_now, no_memory, bad_enum, fbos;
 
 static void APIENTRY fake_source(GLuint s, GLsizei n, const char *const *text, const GLint *len) {
     refused_now = 0;
@@ -56,11 +58,19 @@ static void APIENTRY fake_clear(GLbitfield what) {
 }
 static GLenum APIENTRY fake_error(void) {
     if (no_memory) { no_memory = 0; return 0x0505 /* OUT_OF_MEMORY */; }
+    if (bad_enum) { bad_enum = 0; return 0x0500 /* INVALID_ENUM */; }
     return real_error();
 }
 static GLenum APIENTRY fake_status(GLenum t) {
     const GLenum status = real_status(t);
     return driver.bad_fbo && ++fbos >= driver.bad_fbo ? 0x8CDD /* UNSUPPORTED */ : status;
+}
+static void APIENTRY fake_parameter_f(GLenum t, GLenum what, GLfloat v) {
+    if (driver.no_aniso && what == 0x84FE /* TEXTURE_MAX_ANISOTROPY */) bad_enum = 1;
+    else real_parameter_f(t, what, v);
+}
+static int driver_has(const char *extension) {
+    return !(driver.no_aniso && strstr(extension, "anisotropic")) && SDL_GL_ExtensionSupported(extension);
 }
 static void *driver_proc(const char *name) {
     void *p = (void *)SDL_GL_GetProcAddress(name);
@@ -74,10 +84,13 @@ static void *driver_proc(const char *name) {
     if (!strcmp(name, "glClear")) { real_clear = p; return fake_clear; }
     if (!strcmp(name, "glGetError")) { real_error = p; return fake_error; }
     if (!strcmp(name, "glCheckFramebufferStatus")) { real_status = p; return fake_status; }
+    if (!strcmp(name, "glTexParameterf")) { real_parameter_f = p; return fake_parameter_f; }
     return p;
 }
 #undef SDL_GL_GetProcAddress
 #define SDL_GL_GetProcAddress(name) driver_proc(name)
+#undef SDL_GL_ExtensionSupported
+#define SDL_GL_ExtensionSupported(name) driver_has(name)
 
 #define PSX_TEST_SCENE_ONLY
 #include "test_gl_dithering.c"
@@ -132,6 +145,21 @@ static void fails(const char *what, const char *reason, int names_driver) {
     check(SDL_GL_GetCurrentContext() == NULL, "no context is left behind");
 }
 
+/* A replacement picture is uploaded once, also where anisotropic filtering is
+ * missing or an older error is still waiting. */
+static void uploads_once(const char *what) {
+    static const uint8_t rgba[4 * 4 * 4];
+    GpuHdTextureImage image = { rgba, 4, 4, 16, 7, 1, 0, 0, 4, 4, 1, NULL };
+    check(gl_renderer_init_context(win) == 1, what);
+    gl_renderer_set_texture_lod(0, 8);
+    bad_enum = 1;
+    const GLuint first = hd_gl_texture(&image);
+    check(first != 0 && hd_gl_texture(&image) == first, what);
+    check(glGetError() == GL_NO_ERROR, "no error is left");
+    gl_renderer_set_texture_lod(0, 1);
+    gl_renderer_shutdown();
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -180,6 +208,10 @@ int main(void) {
     driver.max_height = 0;
     gr_set_scale(1);
     check(starts("the real driver again") == full, "same picture");
+    uploads_once("replacement pictures with anisotropic filtering");
+    driver.no_aniso = 1;
+    uploads_once("replacement pictures without it");
+    driver.no_aniso = 0;
     check(!asked_for_3_1, "nothing beyond OpenGL ES 3.0 is asked for");
 
     SDL_DestroyWindow(win);

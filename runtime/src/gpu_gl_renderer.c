@@ -425,6 +425,9 @@ static void gl_note_failure(const char *fmt, ...) {
         for (size_t i = 0; i < sizeof text && (s_failure[i] = text[i]) != 0; i++)
             if ((unsigned char)text[i] < 32) s_failure[i] = ' ';
 }
+/* So that the next check sees its own error. With a limit: a lost context may
+ * answer with an error every time. */
+static void gl_errors_clear(void) { for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {} }
 /* The start goes on without what failed. */
 static void gl_failure_passed(void) { if (s_starting) s_failure[0] = '\0'; }
 /* In front, as a message may show only the first words. */
@@ -1066,6 +1069,7 @@ static int s_tex_filter = 0;
 /* [video] texture_lod (0 off, 1 mipmap emulation) and anisotropic_filtering
  * (taps along the footprint's major axis, 1..16). */
 static int s_tex_lod = 0, s_tex_aniso = 1;
+static int s_driver_aniso = 0;   /* this context's textures can filter anisotropically */
 /* [video] accurate_blending. The FBO holds 5-bit channels as 8-bit values:
  * uploads, copies and untextured primitives already store k*8, but fills and
  * texels have stored k*255/31 (full-range white). Blending two operands in
@@ -3041,7 +3045,7 @@ static int stage_tex_grow(GLuint tex, int *cur_w, int *cur_h, int w, int h,
     int ok = !(s_gl_max_dim > 0 && (nw > s_gl_max_dim || nh > s_gl_max_dim)) &&
              nw > 0 && nh > 0;
     if (ok) {
-        while (glGetError() != GL_NO_ERROR) {}
+        gl_errors_clear();
         p_glActiveTexture(PSXGL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, tex);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, nw, nh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -3050,7 +3054,7 @@ static int stage_tex_grow(GLuint tex, int *cur_w, int *cur_h, int w, int h,
             if (*cur_w > 0 && *cur_h > 0)
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, *cur_w, *cur_h, 0, GL_RGBA,
                              GL_UNSIGNED_BYTE, NULL);
-            while (glGetError() != GL_NO_ERROR) {}
+            gl_errors_clear();
         }
     }
     if (!ok) {
@@ -3422,7 +3426,7 @@ static const HiwTile *hiw_alloc_tile(int nx0, int nx1, unsigned drop) {
     if ((s_gl_max_dim > 0 && (W > s_gl_max_dim || H > s_gl_max_dim)) ||
         (s_vram_budget && bytes > s_vram_budget))
         return NULL;
-    while (glGetError() != GL_NO_ERROR) {}
+    gl_errors_clear();
     GLuint tex = make_tex(GL_RGBA8, W, H, GL_RGBA, GL_UNSIGNED_BYTE), rb = 0, fbo = 0;
     p_glGenRenderbuffers(1, &rb);
     p_glBindRenderbuffer(PSXGL_RENDERBUFFER, rb);
@@ -4077,6 +4081,7 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
     /* A newly allocated image cannot affect pending draws, but TextureImage
      * changes GL bindings; their flush always binds its own complete state. */
     HdGlTexture* texture = &s_hd_gl_cache[free_slot];
+    gl_errors_clear();
     glGenTextures(1, &texture->texture);
     p_glActiveTexture(PSXGL_TEXTURE0 + 2);
     glBindTexture(GL_TEXTURE_2D, texture->texture);
@@ -4086,7 +4091,7 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    if (s_tex_aniso > 1)
+    if (s_tex_aniso > 1 && s_driver_aniso)
         glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY */, (float)s_tex_aniso);
     glPixelStorei(PSXGL_UNPACK_ROW_LENGTH, 0);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image->width, image->height, 0,
@@ -6041,15 +6046,9 @@ static void depth24_clear_skipped_fb(void) {
     glStencilMask(0xFF);
     glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     hiw_clear_rect(x0, y0, rw, rh, 0.f, 0.f, 0.f, 0.f, 0);
-    if (s_raw_fbo) {
-        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_raw_fbo);
-        glViewport(0, 0, VRAM_W, VRAM_H);
-        glScissor(x0, y0, rw, rh);
-        glClear(GL_COLOR_BUFFER_BIT);
-    }
     glDisable(GL_SCISSOR_TEST);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-    rect_add(&s_pack_dirty, x0, y0, x1, y1);
+    rect_add(&s_pack_dirty, x0, y0, x1, y1);   /* and the raw copy with it */
     if (!cpu_vram_authoritative()) {
         rect_add(&s_cpu_dirty, x0, y0, x1, y1);
         s_gpu_dirty = 1; /* The clear must reach an immediate CPU read too. */
@@ -6384,7 +6383,7 @@ static int make_fbo(GLuint *out_fbo, GLuint color_tex, GLuint stencil_rb) {
  * dynamic-resolution step, depth and stencil cleared. 0 on failure (nothing
  * left allocated). */
 static int hr_alloc_surface(int S, GLuint *tex, GLuint *rb, GLuint *fbo) {
-    while (glGetError() != GL_NO_ERROR) {}
+    gl_errors_clear();
     int hw = VRAM_W * S, hh = VRAM_H * S;
     *tex = make_tex(GL_RGBA8, hw, hh, GL_RGBA, GL_UNSIGNED_BYTE);
     p_glGenRenderbuffers(1, rb);
@@ -6428,7 +6427,7 @@ static void free_hr_targets(void) {
  * texture surfaces as GL_INVALID_VALUE or GL_OUT_OF_MEMORY, not always as an
  * incomplete FBO, and with some drivers only once it is used). */
 static int alloc_hr_targets(int S) {
-    while (glGetError() != GL_NO_ERROR) {}
+    gl_errors_clear();
     int hw = VRAM_W * S, hh = VRAM_H * S;
     s_hr_tex = make_tex(GL_RGBA8, hw, hh, GL_RGBA, GL_UNSIGNED_BYTE);
     /* Copy/stencil scratch. Up to 2x it covers the whole surface as before
@@ -6493,7 +6492,7 @@ static int init_gpu_raster(void) {
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
         glGetIntegerv(PSXGL_MAX_RENDERBUFFER_SIZE, &max_rb);
         glGetIntegerv(GL_MAX_VIEWPORT_DIMS, max_vp);
-        while (glGetError() != GL_NO_ERROR) {}
+        gl_errors_clear();
         int lim = max_tex > 0 ? max_tex : 0;
         if (max_rb > 0 && (lim == 0 || max_rb < lim)) lim = max_rb;
         if (max_vp[0] > 0 && (lim == 0 || max_vp[0] < lim)) lim = max_vp[0];
@@ -6910,6 +6909,7 @@ int gl_renderer_select_texture_bank(uint16_t id) {
     if (!s_bank_tex[id]) {
         pixels = mod_texture_bank_pixels(id, &width, &height);
         if (!pixels) return 0;
+        gl_errors_clear();
         glGenTextures(1, &s_bank_tex[id]);
         p_glActiveTexture(PSXGL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, s_bank_tex[id]);
@@ -6997,6 +6997,8 @@ static int init_context(SDL_Window *win) {
     {
         const char *vendor = (const char *)glGetString(0x1F00 /* GL_VENDOR */);
         s_vendor_nvidia = (vendor && strstr(vendor, "NVIDIA")) ? 1 : 0;
+        s_driver_aniso = SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic") ||
+                         SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic");
     }
 
     /* All-or-nothing: any missing entry point / failed shader / bad FBO means
@@ -10148,7 +10150,7 @@ static int pt_begin(void) {
         typedef void (APIENTRY *PFN_gfap)(GLenum, GLenum, GLenum, GLint *);
         PFN_gfap gfap = (PFN_gfap)SDL_GL_GetProcAddress("glGetFramebufferAttachmentParameteriv");
         p_glBindFramebuffer_raw(PSXGL_FRAMEBUFFER, 0);
-        while (glGetError() != GL_NO_ERROR) {}
+        gl_errors_clear();
 #if defined(PSX_GL_ES)
         const GLenum window_color = GL_BACK;
 #else
