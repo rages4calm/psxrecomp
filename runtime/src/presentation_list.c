@@ -789,6 +789,8 @@ static struct {
     int current;                    /* the last present is of the shown frame */
     uint32_t repeats;               /* VBlanks since the shown frame's first */
     int x, y, w, h, wide;           /* the last present's rectangle */
+    double reached;                 /* the furthest place drawn on the way ... */
+    uint32_t toward;                /* ... to this frame */
     PsxPresentationTriangle *triangles;
     PsxPresentationMaterial *materials;
     uint32_t triangle_room, material_room;
@@ -1234,14 +1236,17 @@ static int moment(double after, Frame **a, Frame **b, double *t) {
     if (!*a || (*b)->serial != (*a)->serial + 1u || (*b)->generation != atomic_load(&s_generation)) return 0;
     if ((*b)->cut) { atomic_fetch_add(&s_stats.cut, 1); return 0; }
     if (atomic_load(&(*b)->late)) return 0;
-    const uint32_t period = (*b)->period < 2u ? 2u : (*b)->period;
+    const uint32_t period = (*b)->period ? (*b)->period : 1u;
     if (hold) {
-        *t = (G.repeats + 1.0 + after) / period;
+        *t = (G.repeats + 1.0 + after) / (period < 2u ? 2u : period);
         return *t < 1.0;
     }
+    if (G.toward != (*b)->serial) { G.toward = (*b)->serial; G.reached = 0; }
     /* A game running late keeps its last in-between: never a step back. */
-    *t = G.repeats >= period ? (period - 1.0) / period : (G.repeats + after) / period;
-    return *t > 0.0 && *t < 1.0;
+    *t = (G.repeats + after) / period;
+    if (*t >= 1.0) *t = period < 2u ? 0.5 : (period - 1.0) / period;
+    if (*t < G.reached) *t = G.reached;
+    return *t > 0.0;
 }
 
 static uint64_t draw_moment(double after, int *waiting) {
@@ -1252,7 +1257,9 @@ static uint64_t draw_moment(double after, int *waiting) {
     if (found <= 0 || !pair_frames(a, b) || !(b->blended || b->moved)) return 0;
     atomic_store(&s_wide_refused, G.wide && b->wide <= 0);
     if (G.wide && b->wide <= 0) { atomic_fetch_add(&s_stats.wide_native, 1); return 0; }
-    return render_between(a, b, G.shown, t, G.wide);
+    const uint64_t version = render_between(a, b, G.shown, t, G.wide);
+    if (version) G.reached = t;
+    return version;
 }
 
 static int provider(void *user, int x, int y, int w, int h, int repeated, int crop[4]) {

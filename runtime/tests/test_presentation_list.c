@@ -297,6 +297,33 @@ static void asks_first(void) {
     assert(!psx_mod_draw_interpolation_active() && !psx_draw_list_active());
 }
 
+/* Display rate, two extra pictures a VBlank, and the game needs longer for one
+ * picture than for the last: 25, 27.5 and never back. */
+static void late_picture(void) {
+    start(); scale = 8;
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_DISPLAY);
+    picture(10, 0); (void)vblank(0); (void)vblank(0);
+    flip(); picture(20, 0); (void)vblank(0); (void)vblank(0);
+    flip(); picture(30, 0);
+    assert(!vblank(0) && prepare(NULL, 0.75) && left(1) == 22.5f);
+    assert(vblank(0) && left(1) == 25.0f && prepare(NULL, 0.75) && left(1) == 27.5f);
+    assert(vblank(0) && left(1) == 27.5f && prepare(NULL, 0.75) && left(1) == 27.5f);
+    flip(); picture(40, 0);                 /* the next pair starts over: three VBlanks */
+    assert(!vblank(0) && prepare(NULL, 0.75) && fabsf(left(1) - 31.67f) < 0.1f);
+    scale = 1; stop();
+}
+/* Display rate, a new picture at every VBlank: the extra one is half way. */
+static void every_vblank(void) {
+    start(); scale = 8;
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_DISPLAY);
+    for (int i = 0; i < 4; ++i) {
+        flip(); picture(10 + i * 8, 0);
+        assert(!vblank(0));
+    }
+    assert(prepare(NULL, 0.75) && left(1) == 30.0f);
+    scale = 1; stop();
+}
+
 int main(void) {
     char json[2048];
     enum { Z = PSX_PRESENTATION_DEPTH, T = Z | PSX_PRESENTATION_DEPTH_TEST, RUN = T | PSX_PRESENTATION_DEPTH_RUN,
@@ -561,12 +588,15 @@ int main(void) {
     assert(!vblank(0));
     assert(prepare(NULL, 0.75) == PSX_PRESENTATION_NOT_READY);
     picture(20, 0);
-    assert(!vblank(0) || left(1) == 15.0f);
+    assert(vblank(0) && left(1) == 15.0f);
     assert(prepare(NULL, 0.75) && left(1) > 15.0f && left(1) < 20.0f);
     /* The next picture's list is ready before its own present. */
     flip(); picture(30, 0); psx_draw_list_vblank(0);
     assert(!prepare(NULL, 0.75));
     stop();
+
+    late_picture();
+    every_vblank();
 
     /* The title draws its own in-between pictures: keep out of the way. */
     taken_over();
