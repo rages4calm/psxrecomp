@@ -661,6 +661,9 @@ int main(int argc, char** argv) {
     }
 #if defined(PSX_LAUNCHER_MOD_COMMIT_WORKER_SAFE)
     const fs::path root = fs::temp_directory_path() / "psxrecomp-mod-runtime-cache-test";
+#else
+    const fs::path root = fs::temp_directory_path() / "psxrecomp-mod-runtime-test";
+#endif
     const auto isolated_cache = root / "test-cache";
 #if defined(_WIN32)
     check(_wputenv_s(L"LOCALAPPDATA", isolated_cache.c_str()) == 0,
@@ -680,9 +683,6 @@ int main(int argc, char** argv) {
 #endif
     check(configured_cache && fs::path(configured_cache) == isolated_cache,
           "CRT getenv observes the isolated audited cache");
-#else
-    const fs::path root = fs::temp_directory_path() / "psxrecomp-mod-runtime-test";
-#endif
     std::error_code ec;
 
     fs::remove_all(root, ec);
@@ -2742,14 +2742,48 @@ int main(int argc, char** argv) {
 #else
     {
         const auto defaults = root / "default-hashing";
+        const auto disc = root / "default-hashing.iso";
         fs::create_directories(defaults);
+        fs::copy_file(iso_path, disc, fs::copy_options::overwrite_existing);
         check(PSXRecompV4::mod_runtime_initialize(defaults, "READER", 0, {}, &error), "default hashing fixture initialize");
         const auto hash_count = startup_counter("startup.disc_hash");
-        check(PSXRecompV4::mod_runtime_commit(iso_path, &error) &&
-              PSXRecompV4::mod_runtime_commit(iso_path, &error) &&
+        check(PSXRecompV4::mod_runtime_commit(disc, &error) &&
+              PSXRecompV4::mod_runtime_commit(disc, &error) &&
               startup_counter("startup.disc_hash") == hash_count + 1,
               "default runtime preserves hash-only-on-selected-path-change behavior");
         check(!PSXRecompV4::mod_runtime_try_prepare_cached(iso_path), "default runtime does not opt into cached startup");
+    }
+    // An unchanged disc is hashed once, not at every start, where the system can tell.
+    {
+        const auto digest_root = root / "digest-reuse";
+        const auto disc = root / "digest-reuse.iso";
+        fs::copy_file(iso_path, disc, fs::copy_options::overwrite_existing);
+        write_text(digest_root / "packages/plain/1.0.0/manifest.toml",
+            "format_version = 5\nid = \"plain\"\nversion = \"1.0.0\"\nname = \"Plain\"\n"
+            "[[target]]\ngame_id = \"READER\"\n"
+            "[[feature]]\nid = \"active\"\nname = \"Active\"\ndefault_enabled = true\n");
+        std::string stamp;
+        const bool reliable = PSXRecompV4::host_file_identity(disc, stamp);
+        const auto start = [&] {
+            return PSXRecompV4::mod_runtime_initialize(digest_root, "READER", 0, {}, &error) &&
+                   PSXRecompV4::mod_runtime_commit(disc, &error);
+        };
+        const auto hashes = startup_counter("startup.disc_hash");
+        check(start(), error.c_str());
+        const std::string plan = PSXRecompV4::mod_runtime_fingerprint();
+        check(start(), error.c_str());
+        check(startup_counter("startup.disc_hash") == hashes + (reliable ? 1 : 2),
+              "a second start remembers the hash of an unchanged disc");
+        check(PSXRecompV4::mod_runtime_fingerprint() == plan, "and commits the same plan");
+        std::vector<uint8_t> changed;
+        { std::ifstream file(disc, std::ios::binary);
+          changed.assign(std::istreambuf_iterator<char>(file), {}); }
+        changed.back() ^= 1;
+        write_bytes(disc, changed);
+        check(start(), error.c_str());
+        check(startup_counter("startup.disc_hash") == hashes + (reliable ? 2 : 3) &&
+              PSXRecompV4::mod_runtime_fingerprint() != plan,
+              "a changed disc is hashed again");
     }
 #endif
     /* The executable-owned profile forces its trusted plugin, including hooks,

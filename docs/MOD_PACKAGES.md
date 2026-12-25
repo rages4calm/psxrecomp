@@ -40,6 +40,9 @@ Older runtimes reject format 15 instead of silently ignoring these guards.
 
 The full raw-disc digest remains part of content-plan and netplay identity;
 matching file targets do not declare different disc images network-compatible.
+Offline, Linux, Android and macOS keep the digest of an unchanged disc file in
+the cache folder, so only the first start reads the whole disc. Windows has no
+file identity that is safe enough for this and measures it at every start.
 Runtime write guards, conflicts and transactional rollback remain unchanged.
 
 ## Save-state isolation

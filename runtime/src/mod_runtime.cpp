@@ -2876,13 +2876,9 @@ bool mod_runtime_commit(const std::filesystem::path& disc_path, std::string* err
 #endif
     if (need_hash) {
         std::string hash_error, digest;
-#if defined(PSX_LAUNCHER_MOD_COMMIT_WORKER_SAFE)
         const bool hashed = save_selection
             ? offline_disc_digest(disc_path, digest, &hash_error, s.cached_prepare)
             : measured_disc_digest(disc_path, digest, &hash_error);
-#else
-        const bool hashed = measured_disc_digest(disc_path, digest, &hash_error);
-#endif
         if (!hashed && s.cached_prepare) return false;
         if (!hashed) digest.clear();
         s.disc_path = disc_path;
