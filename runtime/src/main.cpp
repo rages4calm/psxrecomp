@@ -5023,6 +5023,7 @@ static void shutdown_runtime(void) {
     psx_netplay_shutdown();
     psx_rewind_shutdown();
     memcard_flush_all();
+    recomp_overlay_detach();   /* the menu ends its threads and saves its files */
     /* Stop and join the active external compiler before capture/debug teardown.
      * Otherwise closing the window can leave cmd/python/gcc running against
      * cache and capture files while the main thread performs synchronous
@@ -5066,16 +5067,14 @@ static void teardown_game_session_keep_lobby(void) {
     }
     if (s_drc_ready) { rab_free(&s_drc); s_drc_ready = false; }
     close_controller();
+    /* The in-game menu's GL objects belong to this context: the provider frees
+     * them before the renderer shuts down. The next session attaches again. */
+    recomp_overlay_detach();
     if (g_vk_active) {
         vk_renderer_shutdown();
         g_vk_active = false;
     }
     if (g_gl_active) {
-        /* The in-game menu's GL objects belong to this context: stop the
-         * render thread (the context comes back here), let the provider free
-         * them, then shut the renderer down. The next session attaches again. */
-        gl_renderer_render_thread_stop();
-        recomp_overlay_detach();
         gl_renderer_shutdown();
         g_gl_active = false;
     }
@@ -11506,6 +11505,7 @@ static void replay_exit(int status, const char *origin) {
         status = 2;
         origin = "capture-output-failed";
     }
+    recomp_overlay_detach();
     std::fflush(stdout);
     psx_crash_trace_set_exit_origin(origin);
     std::exit(status);
@@ -20581,11 +20581,13 @@ extern "C" int psx_debug_restart_session(int disc) {
 }
 #endif
 
-/* Before the GL context goes away (session teardown), with it current: the
- * draw hook is removed first (it waits for an in-flight draw), then the
- * provider frees its GL objects. setup attaches again on the next context. */
+/* The session ends (teardown, every quit and restart), before the GL context
+ * goes away. The render thread stops, so the context is current here; the draw
+ * hook is removed (it waits for an in-flight draw), then the provider frees
+ * what it holds. setup attaches again on the next context. */
 static void recomp_overlay_detach(void) {
     if (!g_ovl_on) return;
+    gl_renderer_render_thread_stop();
     psx_host_overlay_set_draw_cb(nullptr, nullptr);
     psx_host_set_input_sink(nullptr, nullptr);
     psx_host_set_ui_capture(0);

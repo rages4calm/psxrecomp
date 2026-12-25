@@ -192,8 +192,10 @@ typedef struct PsxMenuProvider {
     void (*set_open)(void *ctx, int open);
     /* Draw over the presented frame (P2). */
     void (*draw)(void *ctx, int framebuffer_w, int framebuffer_h);
-    /* Before its GL context goes away (session end, rematch), with it current;
-     * attach follows for the next context. */
+    /* Before its GL context goes away, with it current; attach follows for the
+     * next context, if there is one. Called once at the end of a session: at a
+     * rematch, and at every quit and restart too, where the process ends right
+     * after it, so the provider also stops its threads and saves its files here. */
     void (*detach)(void *ctx);
 } PsxMenuProvider;
 
