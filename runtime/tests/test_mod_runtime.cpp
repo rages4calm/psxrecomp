@@ -2491,6 +2491,11 @@ int main(int argc, char** argv) {
             "format_version = 9\nid = \"optional\"\nversion = \"1.0.0\"\nname = \"Optional\"\n"
             "prepare = \"not.registered\"\n[[target]]\ngame_id = \"READER\"\n"
             "[[feature]]\nid = \"content\"\nname = \"Content\"\ndefault_enabled = false\n");
+        /* Installed for one exact disc, switched off. */
+        write_text(independent_root / "bundled/translation/1.0.0/manifest.toml",
+            "format_version = 5\nid = \"translation\"\nversion = \"1.0.0\"\nname = \"Translation\"\n"
+            "[[target]]\ngame_id = \"READER\"\ndisc_sha256 = \"" + std::string(64, '0') + "\"\n"
+            "[[feature]]\nid = \"text\"\nname = \"Text\"\ndefault_enabled = false\n");
         write_text(independent_root / "bundled/optional/1.0.0/inactive.dat",
                    std::string(5 * 1024 * 1024, 'x'));
         const auto hashes = startup_counter("startup.disc_hash");

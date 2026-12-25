@@ -253,6 +253,13 @@ bool offline_disc_independent(const RuntimeMods& s) {
         const auto& id = entry.first;
         const auto* package = s.manager.selected_package(id);
         if (!package) continue;
+        auto active = [&](const std::string& feature) {
+            return s.manager.feature_enabled(id, feature) ||
+                   s.manager.feature_implicitly_enabled(id, feature);
+        };
+        bool enabled = false;
+        for (const auto& feature : package->features) enabled |= active(feature.id);
+        if (!enabled) continue;   /* resolve() asks nothing of it either */
         bool matches_game = false;
         for (const auto& target : package->targets) {
             if (target.game_id != "*" && target.game_id != s.game_id) continue;
@@ -260,13 +267,6 @@ bool offline_disc_independent(const RuntimeMods& s) {
             matches_game = true;
         }
         if (!matches_game) continue;
-        auto active = [&](const std::string& feature) {
-            return s.manager.feature_enabled(id, feature) ||
-                   s.manager.feature_implicitly_enabled(id, feature);
-        };
-        bool enabled = false;
-        for (const auto& feature : package->features) enabled |= active(feature.id);
-        if (!enabled) continue;
         if (package->resolver != "declarative" || !package->prepare.empty() ||
             !package->derived_discs.empty()) return false;
         for (const auto& resource : package->resources)
