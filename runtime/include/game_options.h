@@ -41,8 +41,13 @@ void game_options_configure(const char *state_path,
 int psx_game_option_store(uint32_t addr, int val);
 
 /* Persist the current option globals to the state file. Registered via atexit,
- * so a clean exit saves whatever the player last chose in the OPTION screen. */
+ * so a clean exit saves whatever the player last chose in the OPTION screen.
+ * A field the game has not set yet in this session keeps its saved value, and
+ * a state file that could not be opened is left alone. */
 void game_options_save_now(void);
+
+/* A save state was loaded: memory holds the options of that state now. */
+void game_options_state_loaded(void);
 
 /* Diagnostics: write a JSON object describing the module state (configured
  * fields, whether the state file loaded, per-field loaded/current/released).

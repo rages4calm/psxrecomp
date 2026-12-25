@@ -1234,6 +1234,7 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
     ++s_fmv_timeline_epoch;
     psx_local_mouse_reset();
     s_loaded_with_mods = mod_runtime_on_savestate_loaded() != 0;
+    game_options_state_loaded();
     dynres_note_savestate_loaded();
     psx_draw_list_reset();
 #ifndef PSX_NO_DEBUG_TOOLS

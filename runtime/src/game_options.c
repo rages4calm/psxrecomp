@@ -13,13 +13,15 @@
  *     settings in-game.
  *   SAVE (on exit): game_options_save_now() reads the current globals and writes
  *     them to <memcard_dir>/<game_id>.options. Registered via atexit, so a clean
- *     exit captures whatever the player last set in the OPTION screen.
+ *     exit captures whatever the player last set in the OPTION screen. A global
+ *     counts from its init store on; before it, memory holds anything.
  *
  * Guest RAM via psx_host_read_byte; no debug server — works in release builds. The
  * field set is declared per game in game_options.toml (read by both the
  * recompiler, for the hook PCs, and here, for the addresses + saved values).
  */
 #include "game_options.h"
+#include "psx_player_file.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +47,8 @@ static int32_t  g_vmax[GO_MAX_FIELDS];
 static char     g_path[1024];
 
 static int      g_have_file = 0;             /* a saved state file was loaded     */
+static int      g_unread = 0;                /* it is there but could not be opened */
+static uint8_t  g_live[GO_MAX_FIELDS];       /* memory holds this option          */
 static uint32_t g_loaded[GO_MAX_FIELDS];     /* values from the state file        */
 static uint8_t  g_loaded_valid[GO_MAX_FIELDS]; /* in-range AND matched a field    */
 static int      g_dbg_fopen = 0;             /* load_state_file: fopen succeeded  */
@@ -71,7 +75,9 @@ static void load_state_file(void) {
     g_dbg_rejected = 0;
     g_dbg_ver_bad = 0;
     for (int i = 0; i < g_count; i++) g_loaded_valid[i] = 0;
-    FILE *f = fopen(g_path, "r");
+    int missing;
+    FILE *f = psx_player_file_open(g_path, &missing);
+    g_unread = !f && !missing;
     if (!f) return;
     g_dbg_fopen = 1;
     char line[256];
@@ -123,6 +129,7 @@ void game_options_configure(const char *state_path,
         g_vmax[i] = vmaxs ? vmaxs[i] : (int32_t)0x7FFFFFFF; /* INT32_MAX default */
     }
     g_count = count;
+    memset(g_live, 0, sizeof g_live);
     load_state_file();
 }
 
@@ -132,31 +139,34 @@ void game_options_configure(const char *state_path,
  * (so a fresh install is byte-identical). Address is matched modulo the KUSEG/
  * KSEG region bits. Called from the emu thread during init only. */
 int psx_game_option_store(uint32_t addr, int val) {
-    if (!g_have_file) return val;
     uint32_t a = addr & 0x1FFFFFFFu;
-    for (int i = 0; i < g_count; i++)
-        if ((g_addr[i] & 0x1FFFFFFFu) == a)
-            return g_loaded_valid[i] ? (int)g_loaded[i] : val; /* dropped -> default */
+    for (int i = 0; i < g_count; i++) {
+        if ((g_addr[i] & 0x1FFFFFFFu) != a) continue;
+        g_live[i] = 1;
+        return g_loaded_valid[i] ? (int)g_loaded[i] : val; /* none or dropped -> default */
+    }
     return val;
 }
 
+void game_options_state_loaded(void) { memset(g_live, 1, sizeof g_live); }
+
 /* Save on exit (atexit). Reads the current globals — which reflect the player's
- * last OPTION-screen choices — and writes the state file. Skips writing if the
- * game never booted far enough to initialise any field AND there is no prior
- * file, so a quit during early boot can't stamp an all-zero file. */
+ * last OPTION-screen choices — and writes the state file. A field whose init
+ * store has not run keeps the saved value; with none run, nothing is written. */
 void game_options_save_now(void) {
-    if (g_count <= 0) return;
-    uint32_t cur[GO_MAX_FIELDS];
+    if (g_count <= 0 || g_unread) return;
     int any = 0;
-    for (int i = 0; i < g_count; i++) { cur[i] = read_field(i); if (cur[i]) any = 1; }
-    if (!any && !g_have_file) return;
-    FILE *f = fopen(g_path, "w");
-    if (!f) return;
-    fputs("# Persistent game options (issue #5). Written by the runtime on exit.\n", f);
-    fprintf(f, "format_version=%d\n", GO_FORMAT_VERSION);
+    for (int i = 0; i < g_count; i++) any |= g_live[i];
+    if (!any) return;
+    char text[128 + GO_MAX_FIELDS * (sizeof g_name[0] + 16)];
+    int n = snprintf(text, sizeof text,
+                     "# Persistent game options (issue #5). Written by the runtime on exit.\n"
+                     "format_version=%d\n", GO_FORMAT_VERSION);
     for (int i = 0; i < g_count; i++)
-        fprintf(f, "%s=%u\n", g_name[i], (unsigned)cur[i]);
-    fclose(f);
+        if (g_live[i] || g_loaded_valid[i])
+            n += snprintf(text + n, sizeof text - (size_t)n, "%s=%u\n", g_name[i],
+                          (unsigned)(g_live[i] ? read_field(i) : g_loaded[i]));
+    (void)psx_player_file_store(g_path, text, (size_t)n);
 }
 
 /* JSON state dump for the debug server. Path uses forward slashes to stay valid
