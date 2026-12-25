@@ -94,7 +94,6 @@ static uint32_t tap_mod(void) {
 /* The precise, perspective and depth overrides belong to one triangle. */
 static void tap_consumed(void) { g_ds.precise = g_ds.perspective = g_ds.depth = 0; }
 
-static int g_hd_offset_x, g_hd_offset_y;
 static uint32_t g_hd_texture_window;
 static int g_hd_semi, g_hd_perspective;
 static void hd_observe_triangle(int x0,int y0,int u0,int v0,int x1,int y1,int u1,int v1,
@@ -125,13 +124,12 @@ static void hd_note(int op, int x, int y, int w, int h, const uint16_t *words) {
 
 /* Residency describes guest native words, so any draw/copy which can touch
  * an upload ends its identity. Run after submission: an overlapping texture
- * draw must resolve its source before the destination invalidates it. */
+ * draw must resolve its source before the destination invalidates it. The
+ * coordinates of every gr_draw_* call include the draw offset already. */
 static void hd_invalidate_draw(int x0, int y0, int x1, int y1) {
     int ax0, ay0, ax1, ay1;
     if (!gpu_hd_textures_active()) return;
     g_b->get_draw_area(&ax0, &ay0, &ax1, &ay1);
-    x0 += g_hd_offset_x; x1 += g_hd_offset_x;
-    y0 += g_hd_offset_y; y1 += g_hd_offset_y;
     if (x0 < ax0) x0 = ax0; if (x1 > ax1) x1 = ax1;
     if (y0 < ay0) y0 = ay0; if (y1 > ay1) y1 = ay1;
     if (x0 <= x1 && y0 <= y1)
@@ -186,7 +184,7 @@ void gr_refresh_backend(void) {
 }
 
 /* ---- Dispatch wrappers (one line each; forward to the active backend) ---- */
-void gr_init(uint16_t *vram)                         { gpu_hd_textures_set_vram(vram); g_b->init(vram); memset(&g_ds, 0, sizeof g_ds); g_hd_offset_x = g_hd_offset_y = 0; g_hd_texture_window = 0; g_hd_semi = g_hd_perspective = 0; }
+void gr_init(uint16_t *vram)                         { gpu_hd_textures_set_vram(vram); g_b->init(vram); memset(&g_ds, 0, sizeof g_ds); g_hd_texture_window = 0; g_hd_semi = g_hd_perspective = 0; }
 void gr_set_scale(int scale)                         { g_b->set_scale(scale); }
 int  gr_scale(void)                                  { return g_b->scale(); }
 void gr_set_texture_filter(int bilinear)             { g_b->set_texture_filter(bilinear); }
@@ -349,7 +347,7 @@ void gr_set_draw_area(int x1, int y1, int x2, int y2) {
     g_ds.area[0] = x1; g_ds.area[1] = y1; g_ds.area[2] = x2; g_ds.area[3] = y2;
 }
 void gr_get_draw_area(int *x1, int *y1, int *x2, int *y2) { g_b->get_draw_area(x1, y1, x2, y2); }
-void gr_set_draw_offset(int x, int y)                { g_b->set_draw_offset(x, y); ++g_ds.breaks; g_hd_offset_x=x; g_hd_offset_y=y; }
+void gr_set_draw_offset(int x, int y)                { g_b->set_draw_offset(x, y); ++g_ds.breaks; }
 
 /* Native-wide compositor — present only on backends that supply it. */
 int  gr_wide_supported(void) { return g_b->render_wide_display != 0; }
