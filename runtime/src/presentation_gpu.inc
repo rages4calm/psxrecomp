@@ -692,7 +692,10 @@ static int pgpu_validate(const PsxPresentationTriangle *tri,uint32_t count,
     return 1;
 }
 static void pgpu_program_state(GLuint p) {
-    p_glUseProgram(p);pgpu_uniform_f(p,"u_shift",0.5f/s_pgpu_scale-1.0f/64.0f);
+    const SampleGrid grid=sample_grid(s_pgpu_scale);
+    const int tex=p==s_pgpu_tex_prog;
+    p_glUseProgram(p);pgpu_uniform_f(p,"u_shift",tex?grid.nominal:grid.nominal-grid.snap);
+    if(tex)p_glUniform2f(p_glGetUniformLocation(p,"u_snap"),grid.snap,grid.snap_px);
     pgpu_uniform_f(p,"u_xoff",0);pgpu_uniform_f(p,"u_xhalf",512);
     pgpu_uniform_f(p,"u_xscale",1);pgpu_uniform_f(p,"u_xcenter",0);pgpu_uniform_f(p,"u_zbias",0);
     pgpu_uniform_i(p,"u_bcls",0);pgpu_uniform_i(p,"u_badd",0);

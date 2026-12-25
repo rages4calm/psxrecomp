@@ -882,10 +882,33 @@ static GLuint s_blit_prog = 0, s_blit_vao = 0, s_blit_vbo = 0;
 static GLuint s_blit_hi_prog = 0;            /* windowed hi surface blit */
 static GLint  s_uBhSrc = -1, s_uBhPass = -1, s_uBhMaskset = -1, s_uBhSrcDiv = -1;
 static GLint  s_uBhSrcOff = -1, s_uBhShift = -1, s_uBhXoff = -1, s_uBhXhalf = -1;
-/* Sample-grid shift per surface scale (see GEO_VS): the hr surface at
- * s_hr_scale, the hi window and the wide surfaces at s_out_scale. */
-static float  s_shift_hr = 0.0f, s_shift_hi = 0.0f;
-static GLint  s_geo_uShift = -1, s_tex_uShift = -1;
+/* Where a surface's pixels sample (u_shift; see GEO_VS): `nominal` is half an
+ * internal pixel less 1/64 native pixel. OpenGL lets a GPU round vertices to
+ * 1/16 pixel (GL_SUBPIXEL_BITS 4, many phones), which would round 1/64 away.
+ * There positions move back by `snap` more (native px), and the textured
+ * program reads its texel `snap_px` internal pixels back, where it would have
+ * been. Both are 0 where the grid is 1/64 pixel or finer. One per scale: the
+ * hr surface at s_hr_scale, the hi window and the wide surfaces at s_out_scale. */
+typedef struct { float nominal, snap, snap_px; } SampleGrid;
+static SampleGrid s_grid_hr, s_grid_hi;
+static GLint  s_subpixel_bits = 8;
+static GLint  s_geo_uShift = -1, s_tex_uShift = -1, s_tex_uSnap = -1;
+static SampleGrid sample_grid(int scale) {
+    const int bits = s_subpixel_bits < 4 ? 4 : s_subpixel_bits > 16 ? 16 : s_subpixel_bits;
+    const float step = 1.0f / (float)(1 << bits);
+    const float margin = (float)scale / 64.0f;          /* internal pixels */
+    SampleGrid g;
+    g.snap_px = ceilf(margin / step) * step - margin;
+    g.snap = g.snap_px / (float)scale;
+    g.nominal = 0.5f / (float)scale - 1.0f / 64.0f;
+    return g;
+}
+/* For the program in use. */
+static void geo_grid(const SampleGrid *g) { p_glUniform1f(s_geo_uShift, g->nominal - g->snap); }
+static void tex_grid(const SampleGrid *g) {
+    p_glUniform1f(s_tex_uShift, g->nominal);
+    p_glUniform2f(s_tex_uSnap, g->snap, g->snap_px);
+}
 static GLuint s_pack_prog = 0, s_stencil_prog = 0, s_empty_vao = 0;
 
 /* Sub-pixel vertex override + perspective UV weights for the next triangle
@@ -2224,6 +2247,7 @@ static const char *TEX_VS =
     "layout(location=12) in float a_hd_mode;\n"
     "layout(location=13) in float a_filter; /* 0 nearest, 1 bilinear, 2 stable */\n"
     "uniform float u_shift;\n"
+    "uniform vec2 u_snap;    /* SampleGrid */\n"
     "uniform float u_xoff;   /* native-wide x translation (px); 0 canonical */\n"
     "uniform float u_xhalf;  /* x clip half-extent (px); 512 canonical */\n"
     "uniform float u_xscale; /* native-wide 2D-backdrop x-stretch; 1 canonical */\n"
@@ -2279,7 +2303,8 @@ static const char *TEX_VS =
     "  if (a_col.a > 1.5) { uint bits = floatBitsToUint(a_col.a); cp = float((bits >> 1u) & 1u); sz = uintBitsToFloat(bits & 0xfffffff8u) - 2.0; }\n"
     "  if (sz > 0.5) { zn = 1.0 - 512.0 / (max(sz * (1.0 - u_zbias) - (u_zbias > 0.0 ? 48.0 : 0.0), 1.0) + 256.0); if (a_q <= 0.0 && cp > 0.5) w = sz / 1024.0; }\n"
     "  v_cp = int(cp); v_b3d = sz > 0.5 ? 1.0 : 0.0;\n"
-    "  vec2 ndc = vec2((xb+u_shift+u_xoff)/u_xhalf - 1.0, (a_pos.y+u_shift)/(" PSX_GPU_VRAM_HEIGHT_GLSL ".0 * 0.5) - 1.0);\n"
+    "  float shift = u_shift - u_snap.x;\n"
+    "  vec2 ndc = vec2((xb+shift+u_xoff)/u_xhalf - 1.0, (a_pos.y+shift)/(" PSX_GPU_VRAM_HEIGHT_GLSL ".0 * 0.5) - 1.0);\n"
     "  gl_Position = vec4(ndc * w, zn * w, w);\n"
     "  LINEAR_OUT(v_col); LINEAR_OUT(v_b3d); LINEAR_OUT(v_npos); LINEAR_OUT(v_uv); }\n";
 static const char *TEX_FS =
@@ -2312,6 +2337,7 @@ static const char *TEX_FS =
     "uniform int u_maskset;   /* GP0(E6h) set-mask: OR bit15 into output */\n"
     "uniform int u_aniso;     /* [video] anisotropic_filtering, 1..16 */\n"
     "uniform float u_shift;\n"
+    "uniform vec2 u_snap;     /* SampleGrid */\n"
     "int vram_at(int x, int y){\n"
     "  ivec2 p = ivec2(x & 1023, y & " PSX_GPU_VRAM_Y_MASK_GLSL ");\n"
     "  if (any(greaterThanEqual(p, textureSize(u_vram, 0)))) return 0;\n"
@@ -2479,6 +2505,7 @@ static const char *TEX_FS =
     "   * default is the PS1's affine (noperspective) mapping. */\n"
     "  vec2 uv = (v_persp != 0) ? v_uv_p : LINEAR(v_uv);\n"
     "  vec2 dx=dFdx(uv), dy=dFdy(uv);\n"
+    "  if (u_snap.y != 0.0) uv -= (dx + dy) * u_snap.y;\n"
     "  /* The pixels a widened edge adds repeat the triangle's own edge texel.\n"
     "   * v_limits is not enough: it can include the end texel no pixel of the\n"
     "   * triangle reaches, and it applies after the wrap to 0..255. */\n"
@@ -3226,7 +3253,7 @@ static void hiw_blit_begin(const HiwTile *T, GLuint src_tex, int src_div, int of
     p_glUniform1i(s_uBhMaskset, maskset);
     p_glUniform1i(s_uBhSrcDiv, src_div);
     p_glUniform2i(s_uBhSrcOff, off_x, off_y);
-    p_glUniform1f(s_uBhShift, s_shift_hi);
+    p_glUniform1f(s_uBhShift, s_grid_hi.nominal - s_grid_hi.snap);
     p_glUniform1f(s_uBhXoff, (float)(-T->x0));
     p_glUniform1f(s_uBhXhalf, (float)ww / 2.0f);
     p_glBindVertexArray(s_blit_vao);
@@ -3728,16 +3755,14 @@ static void wide_target_begin(int dx, GLint uXoff, GLint uXhalf) {
         p_glBindFramebuffer(PSXGL_FRAMEBUFFER, g_wide_cur);
     /* Windowed high-resolution mode: the wide surfaces are at s_out_scale while
      * the canonical pass ran at 1x, so they take the S sample-grid shift. */
-    if (s_hiw)
-        p_glUniform1f(uXoff == s_tex_uXoff ? s_tex_uShift : s_geo_uShift, s_shift_hi);
+    if (s_hiw) { if (uXoff == s_tex_uXoff) tex_grid(&s_grid_hi); else geo_grid(&s_grid_hi); }
     glViewport(0, 0, g_wide_w * s_out_scale, VRAM_H * s_out_scale);
     wide_band_scissor_x(view_pad_left, g_wide_w - view_pad_left - view_pad_right);
     p_glUniform1f(uXoff, (float)dx);
     p_glUniform1f(uXhalf, (float)g_wide_w / 2.0f);
 }
 static void wide_target_end(GLint uXoff, GLint uXhalf) {
-    if (s_hiw)
-        p_glUniform1f(uXoff == s_tex_uXoff ? s_tex_uShift : s_geo_uShift, s_shift_hr);
+    if (s_hiw) { if (uXoff == s_tex_uXoff) tex_grid(&s_grid_hr); else geo_grid(&s_grid_hr); }
     p_glUniform1f(uXoff, 0.0f);
     p_glUniform1f(uXhalf, 512.0f);
     if (s_ws_ablate != 3)
@@ -4509,10 +4534,10 @@ static void hiw_replay_wide(void) {
             glViewport(0, 0, g_wide_w * S, VRAM_H * S);
             glEnable(GL_SCISSOR_TEST);
             p_glUseProgram(s_geo_prog);
-            p_glUniform1f(s_geo_uShift, s_shift_hi);
+            geo_grid(&s_grid_hi);
             p_glUniform1f(s_geo_uXhalf, (float)g_wide_w / 2.0f);
             p_glUseProgram(s_tex_prog);
-            p_glUniform1f(s_tex_uShift, s_shift_hi);
+            tex_grid(&s_grid_hi);
             p_glUniform1f(s_tex_uXhalf, (float)g_wide_w / 2.0f);
             if (!sampler_units_once_on()) {
                 p_glUniform1i(s_uVram, 0);
@@ -4598,11 +4623,11 @@ static void hiw_flush_queue(void) {
                 glEnable(GL_SCISSOR_TEST);
                 /* The tile projection on both programs for its replay. */
                 p_glUseProgram(s_geo_prog);
-                p_glUniform1f(s_geo_uShift, s_shift_hi);
+                geo_grid(&s_grid_hi);
                 p_glUniform1f(s_geo_uXoff, (float)(-T->x0));
                 p_glUniform1f(s_geo_uXhalf, (float)ww / 2.0f);
                 p_glUseProgram(s_tex_prog);
-                p_glUniform1f(s_tex_uShift, s_shift_hi);
+                tex_grid(&s_grid_hi);
                 p_glUniform1f(s_tex_uXoff, (float)(-T->x0));
                 p_glUniform1f(s_tex_uXhalf, (float)ww / 2.0f);
                 if (!sampler_units_once_on()) p_glUniform1i(s_uVram, 0);
@@ -4650,11 +4675,11 @@ static void hiw_flush_tail(void) {
     hiw_replay_wide();
     /* Canonical projection back on both programs. */
     p_glUseProgram(s_geo_prog);
-    p_glUniform1f(s_geo_uShift, s_shift_hr);
+    geo_grid(&s_grid_hr);
     p_glUniform1f(s_geo_uXoff, 0.0f);
     p_glUniform1f(s_geo_uXhalf, 512.0f);
     p_glUseProgram(s_tex_prog);
-    p_glUniform1f(s_tex_uShift, s_shift_hr);
+    tex_grid(&s_grid_hr);
     p_glUniform1f(s_tex_uXoff, 0.0f);
     p_glUniform1f(s_tex_uXhalf, 512.0f);
     hr_end();
@@ -5561,14 +5586,14 @@ static void wide_flat_rect_direct(int wx, int y, int ww, int h, uint16_t c, int 
     if (semi >= 0) apply_psx_blend(semi); else glDisable(GL_BLEND);
     mask_stencil(s_mask_set);
     p_glUseProgram(s_geo_prog);
-    if (s_hiw) p_glUniform1f(s_geo_uShift, s_shift_hi);
+    if (s_hiw) geo_grid(&s_grid_hi);
     p_glUniform1f(s_geo_uXoff, 0.0f);
     p_glUniform1f(s_geo_uXhalf, (float)g_wide_w / 2.0f);
     p_glBindVertexArray(s_geo_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_geo_vbo);
     p_glBufferData(PSXGL_ARRAY_BUFFER, sizeof verts, verts, PSXGL_STREAM_DRAW);
     BCLS_DRAW(semi, 0, (int)s_mask_set, s_mask_check, 0, glDrawArrays(GL_TRIANGLES, 0, 6));
-    if (s_hiw) p_glUniform1f(s_geo_uShift, s_shift_hr);
+    if (s_hiw) geo_grid(&s_grid_hr);
     p_glUniform1f(s_geo_uXoff, 0.0f);
     p_glUniform1f(s_geo_uXhalf, 512.0f);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
@@ -6830,17 +6855,18 @@ static int init_gpu_raster(void) {
     {
         /* hr at s_hr_scale; the high-resolution window and wide surfaces at
          * s_out_scale (the same value unless windowed). */
-        float shift = 0.5f / (float)s_hr_scale - 1.0f / 64.0f;
-        s_shift_hr = shift;
-        s_shift_hi = 0.5f / (float)s_out_scale - 1.0f / 64.0f;
+        glGetIntegerv(0x0D50 /* GL_SUBPIXEL_BITS */, &s_subpixel_bits);
+        s_grid_hr = sample_grid(s_hr_scale);
+        s_grid_hi = sample_grid(s_out_scale);
         s_geo_uShift = p_glGetUniformLocation(s_geo_prog, "u_shift");
         s_geo_uDither = s_tex_uDither = -1;
         dither_apply_uniforms();
         s_tex_uShift = p_glGetUniformLocation(s_tex_prog, "u_shift");
+        s_tex_uSnap = p_glGetUniformLocation(s_tex_prog, "u_snap");
         s_geo_uZbias = p_glGetUniformLocation(s_geo_prog, "u_zbias");
         s_tex_uZbias = p_glGetUniformLocation(s_tex_prog, "u_zbias");
         p_glUseProgram(s_geo_prog);
-        p_glUniform1f(s_geo_uShift, shift);
+        geo_grid(&s_grid_hr);
         /* Native-wide projection defaults: x translation 0, clip half-extent
          * 512 — so the GEO_VS x term reduces to (x+u_shift)/512-1, bit-identical
          * to the pre-native-wide projection. The wide passes set these, then
@@ -6848,11 +6874,11 @@ static int init_gpu_raster(void) {
         p_glUniform1f(s_geo_uXoff, 0.0f);
         p_glUniform1f(s_geo_uXhalf, 512.0f);
         p_glUseProgram(s_tex_prog);
-        p_glUniform1f(s_tex_uShift, shift);
+        tex_grid(&s_grid_hr);
         p_glUniform1f(s_tex_uXoff, 0.0f);
         p_glUniform1f(s_tex_uXhalf, 512.0f);
         p_glUseProgram(s_blit_prog);
-        p_glUniform1f(p_glGetUniformLocation(s_blit_prog, "u_shift"), shift);
+        p_glUniform1f(p_glGetUniformLocation(s_blit_prog, "u_shift"), s_grid_hr.nominal - s_grid_hr.snap);
         p_glUseProgram(0);
     }
 
@@ -11777,11 +11803,11 @@ static int dyn_apply(int snew) {
     const uint64_t t5 = dyn_mark();
     /* 6. The new scale. */
     s_hr_scale = s_out_scale = snew;
-    s_shift_hr = s_shift_hi = 0.5f / (float)snew - 1.0f / 64.0f;
-    p_glUseProgram(s_geo_prog);  p_glUniform1f(s_geo_uShift, s_shift_hr);
-    p_glUseProgram(s_tex_prog);  p_glUniform1f(s_tex_uShift, s_shift_hr);
+    s_grid_hr = s_grid_hi = sample_grid(snew);
+    p_glUseProgram(s_geo_prog);  geo_grid(&s_grid_hr);
+    p_glUseProgram(s_tex_prog);  tex_grid(&s_grid_hr);
     p_glUseProgram(s_blit_prog);
-    p_glUniform1f(p_glGetUniformLocation(s_blit_prog, "u_shift"), s_shift_hr);
+    p_glUniform1f(p_glGetUniformLocation(s_blit_prog, "u_shift"), s_grid_hr.nominal - s_grid_hr.snap);
     p_glUseProgram(0);
     /* Mask stencil: rebuilt from alpha, the deferred path; at once while
      * mask checking is on (no E6h transition will ask for it). */
