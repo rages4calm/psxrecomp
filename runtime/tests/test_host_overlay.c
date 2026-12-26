@@ -122,6 +122,32 @@ static void test_hud_lifetime(void) {
     atomic_store(&g_stop, 1);
     pthread_join(t, NULL);
 }
+static unsigned life_texture(const char* name, int w, int h, void* p) {
+    life_draw(w, h, p);
+    return (unsigned)(name[0] == 's');
+}
+static void* texture_life_reader(void* arg) {
+    (void)arg;
+    while (!atomic_load(&g_stop)) (void)psx_host_post_texture("sun", 64, 64);
+    return NULL;
+}
+static void test_texture_lifetime(void) {
+    pthread_t t;
+    atomic_store(&g_stop, 0);
+    pthread_create(&t, NULL, texture_life_reader, NULL);
+    for (int round = 0; round < 100; ++round) {
+        LifeCtx* c = (LifeCtx*)calloc(1, sizeof(*c));
+        atomic_store(&c->alive, 1);
+        psx_host_set_post_texture_cb(life_texture, c);
+        while (atomic_load(&c->calls) < 2) {}
+        psx_host_set_post_texture_cb(NULL, NULL);
+        atomic_store(&c->alive, 0);
+        CHECK(atomic_load(&c->used_dead) == 0);
+        free(c);
+    }
+    atomic_store(&g_stop, 1);
+    pthread_join(t, NULL);
+}
 static void test_draw_lifetime(void) {
     pthread_t t;
     atomic_store(&g_stop, 0);
@@ -147,6 +173,7 @@ static void test_draw_lifetime(void) {
 #else
 static void test_draw_lifetime(void) {}
 static void test_hud_lifetime(void) {}
+static void test_texture_lifetime(void) {}
 #endif
 
 /* Changing the callback from inside it must not deadlock. */
@@ -173,6 +200,21 @@ static void test_hud_reentrant(void) {
     psx_host_hud_draw(64, 64);
     psx_host_hud_draw(64, 64);
     CHECK(calls == 1);
+}
+
+static unsigned own_texture(const char* name, int w, int h, void* p) {
+    CHECK(!strcmp(name, "sun") && w == 64 && h == 48 && psx_host_in_post_texture());
+    ++*(int*)p;
+    psx_host_set_post_texture_cb(NULL, NULL);   /* from inside: must not wait for itself */
+    return 7;
+}
+static void test_texture(void) {
+    int calls = 0;
+    CHECK(psx_host_post_texture("sun", 64, 48) == 0);
+    psx_host_set_post_texture_cb(own_texture, &calls);
+    CHECK(psx_host_post_texture("sun", 0, 48) == 0 && psx_host_post_texture(NULL, 64, 48) == 0 && !calls);
+    CHECK(psx_host_post_texture("sun", 64, 48) == 7 && !psx_host_in_post_texture());
+    CHECK(psx_host_post_texture("sun", 64, 48) == 0 && calls == 1);
 }
 
 static int sunk = 0;
@@ -359,6 +401,8 @@ static void test_picture(void) {
 int main(void) {
     test_picture();
     test_hud_lifetime();
+    test_texture();
+    test_texture_lifetime();
     test_hud_reentrant();
     test_draw_lifetime();
     test_draw_reentrant();

@@ -99,6 +99,8 @@ static uint32_t gp0_cmd_source_addr  = 0xFFFFFFFFu;
 static uint16_t gp0_ot_rank = 0xFFFFu;
 static const GpuCommandTap *gp0_tap;
 void gpu_set_command_tap(const GpuCommandTap *tap) { gp0_tap = tap; }
+static GpuPictureTap gp0_picture_tap;
+void gpu_set_picture_tap(GpuPictureTap tap) { gp0_picture_tap = tap; }
 static void gp0_tap_unsupported(void) { if (gp0_tap) gp0_tap->unsupported(); }
 
 /* ---- Widescreen proportion correction --------------------------------------
@@ -4269,6 +4271,12 @@ static uint32_t vram_size_mode;   /* GP1(09h).0: upper VRAM texture bank enabled
 static uint32_t draw_area_left, draw_area_top;
 static uint32_t draw_area_right, draw_area_bottom;
 
+static void gp0_picture_draw(void) {
+    if (gp0_picture_tap)
+        gp0_picture_tap(GPU_PICTURE_DRAW, (int)draw_area_left, (int)draw_area_top,
+                        (int)draw_area_right, (int)draw_area_bottom);
+}
+
 static int draw_area_intersects_rect(int x, int y, int w, int h) {
     if (w <= 0 || h <= 0)
         return 0;
@@ -4564,6 +4572,7 @@ static void ws_clear_tagged_rect_reveal(int y, int h) {
 void gpu_ws_begin_linked_list(void) {
     gp0_ot_rank = 0xFFFFu;
     if (gp0_tap) gp0_tap->list(1);
+    if (gp0_picture_tap) gp0_picture_tap(GPU_PICTURE_LIST_BEGIN, 0, 0, 0, 0);
 }
 
 void gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t word_count) {
@@ -4577,6 +4586,7 @@ void gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t word_count) {
 void gpu_ws_end_linked_list(void) {
     gp0_ot_rank = 0xFFFFu;
     if (gp0_tap) gp0_tap->list(0);
+    if (gp0_picture_tap) gp0_picture_tap(GPU_PICTURE_LIST_END, 0, 0, 0, 0);
 }
 
 void gpu_ws_restore_linked_list_rank(uint32_t rank) {
@@ -8430,6 +8440,7 @@ static void gp0_execute_command(void) {
     else if (opcode >= 0xE1 && opcode <= 0xE6) gp0_env_count++;
 
     if (gp0_tap) gp0_tap->command(gp0_cmd_source_addr, opcode);
+    if (opcode >= 0x20 && opcode <= 0x7F) gp0_picture_draw();
     if (opcode >= 0x20 && opcode <= 0x7F && ws_shared_ui_packet()) {
         for (ws_shared_ui_copy = 0; ws_shared_ui_copy < 2; ws_shared_ui_copy++)
             gp0_dispatch_command(opcode);
@@ -8835,6 +8846,7 @@ static void gpu_write_gp0_body(uint32_t val) {
         polyline_has_prev = 0;
         gr_set_semi_transparency(polyline_semi_trans, (int)semi_transparency);
         if (gp0_tap) gp0_tap->command(gp0_next_source_addr, opcode);
+        gp0_picture_draw();
         gp0_state = shaded ? GP0_POLYLINE_SHADED : GP0_POLYLINE_MONO;
         gp0_draw_count++;
         /* Record polyline header (variable-length body not captured;

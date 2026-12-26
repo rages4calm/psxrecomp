@@ -34,7 +34,7 @@ touches.
 pfx 1                              # required first line
 pass <name>                        # the last pass writes the window
   shader <file.glsl|builtin:name>  # file paths resolve next to the preset
-  input <sampler> <source|source_down|mask|previous|<earlier pass>>
+  input <sampler> <source|source_down|mask|depth|history|previous|title:<name>|<earlier pass>>
   scale <f>                        # target size as a fraction of the game rect (default 1)
   format rgba8|rgba16f             # default rgba8
   filter linear|nearest            # how later passes sample this target
@@ -44,6 +44,8 @@ pass <name>                        # the last pass writes the window
   generated reuse|run              # Smooth motion generated frames: keep this pass's
                                    # target from the last real frame (default: run)
 ```
+
+A pass has up to 8 inputs and 16 uniforms, a chain up to 8 `title:` textures.
 
 A shader file is a GLSL 330 fragment body. It is appended to this header:
 
@@ -132,14 +134,54 @@ even next to a lamp.
   Only built while a loaded chain reads it.
 - `input <sampler> history`: this pass's own target from the last real frame (trails, temporal
   filters), including the final window pass. Generated frames do not update it. History starts empty after loading or resizing.
-- `u_time` (host seconds since the chain first drew, reset on reload) and `u_proj` (latest GTE projection: `240/H`, screen
-  centre in uv, aspect) are declared in every pass.
+- `u_time` (host seconds since the chain first drew, reset on reload) and `u_proj` (the picture's GTE projection: `240/H`,
+  screen centre in uv, aspect) are declared in every pass.
 - Live uniforms: a title sets a preset `uniform` from game state with
   `psx_host_set_post_uniform(name, x, y, z, w)` (`host_overlay.h`), e.g. a light source projected
-  to the screen; the preset value is the default until the first call.
+  to the screen; the preset value is the default until the first call. Up to 32 names. It counts from
+  the next picture that is presented; an unchanged picture is not drawn again for it.
+
+### Values that belong to a picture
+
+The title is a picture or more ahead of the one on screen: two buffers, a render thread and Smooth
+motion each add to that. A camera set with the call above therefore lands on an older picture.
+`psx_host_set_picture_uniform(name, x, y, z, w)` sets the same kind of value for the picture being
+drawn: set it before that picture's draw list starts. `u_proj` always works this way.
+
+- The values are taken when a DMA list starts, or at a draw outside a list, and kept for the picture
+  the polygons, lines and rectangles go into. They are shown with that picture and no other.
+- Smooth motion's in-between pictures get the linear mix of the two pictures' values, at the same
+  point between them as the geometry.
+- A picture made only by copying images into VRAM keeps the values of the last one drawn there. Switch
+  effects off with `psx_host_set_post_uniform`. The last call for a name decides which kind it is.
+- Until a buffer was presented once, the latest values are used.
+- Both eyes of a stereo picture get the same values.
+
+`psx_host_get_post_uniform(name, out)` reads a value back.
+
+## Textures the title makes
+
+`input u_sun title:sun` reads a texture the title draws itself, for example a shadow map or models
+of its own. It registers one callback:
+
+```c
+unsigned my_texture(const char *name, int width, int height, void *ctx);  /* GL texture, 0 = none */
+psx_host_set_post_texture_cb(my_texture, ctx);
+```
+
+It is called on the thread that presents, with the context current, once per name and picture
+(in-between ones too) before the chain runs, and only for names the loaded chain reads. `width` and
+`height` are the game picture in window pixels. Inside it `psx_host_get_post_uniform` gives the values
+of the picture being shown, `u_proj` too. If any texture is 0, or no callback is registered, the chain
+is skipped for that picture. The renderer puts the GL state back afterwards; `host_overlay.h` lists
+what that covers. OpenGL ES works the same. After a new context (`psx_host_gl_context_number`) the
+title makes its objects again. OpenGL only.
 
 ## Tests
 
+- `gl_post_picture_test`: values and `u_proj` that belong to a picture (two buffers, one drawing area
+  over both, native-wide, render thread, Smooth motion's mix), and textures the title makes, with the
+  GL state compared before and after.
 - `postfx_chain_test`: the format, built-in presets, errors and file import.
 - `gl_bloom_test`: bloom on 2D, additive and 3D primitives, plus a HUD beside
   and over a lamp. Also an imported chain (byte-exact invert), the mask input
@@ -148,7 +190,3 @@ even next to a lamp.
   thread and on the render thread.
 - `gl_post_aa_test`: FXAA on the pipeline. Its output is byte-identical to
   the former fixed pass.
-
-The projection is a coherent latest CPU value. It is not associated with a
-queued frame or an individual replay view; shaders requiring an exact camera
-for a delayed or stereo image need corresponding frame/view metadata.

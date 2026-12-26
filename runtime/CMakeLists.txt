@@ -1098,6 +1098,19 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-draw-list-motion-results")
         set_tests_properties(gl_draw_list_motion_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
+        # Post effects with a texture the title makes and with values that belong
+        # to a picture: each picture gets its own, also a picture late (double
+        # buffer, render thread), mixed in between, native-wide too.
+        add_test(NAME gl_post_picture_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_render_thread.py" --single
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_post_picture.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "${_gl_scale_sdl_inc}"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-post-picture-results")
+        set_tests_properties(gl_post_picture_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
         unset(_gl_scale_sdl_inc)
     else()
         message(STATUS "gl_scale_invariance_test: not registered (needs macOS, Linux or MinGW, Python 3 and SDL3)")

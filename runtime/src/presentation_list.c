@@ -97,6 +97,7 @@ typedef struct Frame {
     uint32_t draw_count, draw_room, command_count, command_room, material_count, material_room;
     uint64_t version[EPOCHS];
     uint32_t epoch;
+    GlPostPicture post;             /* what the post effects are told about it */
     /* GL owner: the result of pairing with an older frame. */
     uint32_t paired;
     uint32_t blended, moved, alone, joined, jumped, held, unnamed;
@@ -720,6 +721,7 @@ static void frame_send(uint32_t shown) {
     f->period = R.period;
     f->accurate = (R.flags & PSX_DRAW_LIST_ACCURATE) != 0;
     f->generation = atomic_load(&s_generation);
+    gl_renderer_post_picture(f->region.x, f->region.y, f->region.w, f->region.h, &f->post);
     f->whole = f->whole || gpu_ws_background_requires_full_composite();
     atomic_store(&f->state, FRAME_SENT);
     if (!psx_presentation_gpu_snapshot_async(frame_ready, f)) {
@@ -1264,7 +1266,10 @@ static uint64_t draw_moment(double after, int *waiting) {
     atomic_store(&s_wide_refused, G.wide && b->wide <= 0);
     if (G.wide && b->wide <= 0) { atomic_fetch_add(&s_stats.wide_native, 1); return 0; }
     const uint64_t version = render_between(a, b, G.shown, t, G.wide);
-    if (version) G.reached = t;
+    if (version) {
+        G.reached = t;
+        gl_renderer_post_picture_between(&a->post, &b->post, t);
+    }
     return version;
 }
 

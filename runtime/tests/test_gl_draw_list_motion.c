@@ -35,6 +35,8 @@ static void cmd(int opcode, int named) {
     if (named) psx_mod_draw_owner_range(at, at + 40, (uint64_t)s_packet, 0);
     g_prim_id = s_packet;
     if (cmd_tap) cmd_tap->command(at, (uint8_t)opcode);
+    if (fixture_picture_tap && opcode >= 0x20 && opcode < 0x80)     /* as gpu.c does */
+        fixture_picture_tap(GPU_PICTURE_DRAW, BX(s_buf ^ 1), BY(s_buf ^ 1), BX(s_buf ^ 1) + W - 1, BY(s_buf ^ 1) + H - 1);
 }
 static void upload(int x, int y, int w, int h, uint16_t seed) {
     static uint16_t p[64 * 64];
@@ -76,10 +78,15 @@ static void depth_scene(int bx, int by, int m) {
     }
 }
 
+static void list(int begin) {
+    if (cmd_tap) cmd_tap->list(begin);
+    if (fixture_picture_tap) fixture_picture_tap(begin ? GPU_PICTURE_LIST_BEGIN : GPU_PICTURE_LIST_END, 0, 0, 0, 0);
+}
+
 /* One picture into the hidden buffer; m is how far the named things moved. */
 static void picture(int m) {
     const int bx = BX(s_buf ^ 1), by = BY(s_buf ^ 1);
-    if (cmd_tap) cmd_tap->list(1);
+    list(1);
     s_packet = 0;
     gr_set_draw_area(bx, by, bx + W - 1, by + H - 1);
     gr_set_draw_offset(bx, by);
@@ -104,7 +111,7 @@ static void picture(int m) {
             mask_bits(0, 0);
         }
         cmd(0x60, 1); gr_draw_flat_rect(bx + 120, by + 90, 12, 60, 0x7FFF);   /* 2D over it */
-        if (cmd_tap) cmd_tap->list(0);
+        list(0);
         return;
     }
     gr_set_dither(1);
@@ -153,7 +160,7 @@ static void picture(int m) {
     gr_set_semi_transparency(1, 0);
     cmd(0x62, 0); gr_draw_flat_rect(bx, by + 0, W, H, 0x0C63);
     gr_set_semi_transparency(0, 0);
-    if (cmd_tap) cmd_tap->list(0);
+    list(0);
 }
 static void flip(void) {
     s_buf ^= 1;
@@ -396,6 +403,7 @@ static void no_room(void) {
         psx_draw_list_vblank(0);
     }
 }
+#ifndef MOTION_FIXTURE_ONLY             /* test_gl_post_picture.c draws with it */
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -465,3 +473,4 @@ int main(void) {
     gl_renderer_shutdown(); SDL_DestroyWindow(win); SDL_Quit();
     return failures ? 1 : 0;
 }
+#endif

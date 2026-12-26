@@ -37,6 +37,19 @@ void gpu_set_command_tap(const GpuCommandTap *t) { cmd = t; }
 static GlPgxpDepthRules rules = { 0, 0, 3, 1024.0f, 4096.0f };
 void gl_renderer_pgxp_depth_rules(GlPgxpDepthRules *out) { *out = rules; }
 
+/* What the post effects are told: value 0 is what the title set last. */
+static float camera;
+static int asked[4];
+static GlPostPicture between[2];
+static double between_t = -1;
+void gl_renderer_post_picture(int x, int y, int w, int h, GlPostPicture *out) {
+    asked[0] = x; asked[1] = y; asked[2] = w; asked[3] = h;
+    out->have = 1; out->projected = 0; out->v[0][0] = camera;
+}
+void gl_renderer_post_picture_between(const GlPostPicture *a, const GlPostPicture *b, double t) {
+    between[0] = *a; between[1] = *b; between_t = t;
+}
+
 static PsxPresentationProvider provide;
 static PsxPresentationPrepareFn prepare;
 static PsxPresentationTriangle tris[64];
@@ -294,6 +307,29 @@ static void ends_at_texels(void) {
     stop();
 }
 
+/* Post effects: a frame keeps what was set when it was drawn, whatever the title
+ * set since, and an in-between picture says where between the two it is. */
+static void post_values(uint32_t late) {
+    start();
+    psx_mod_draw_interpolation_config(0, 0, late);
+    between_t = -1;
+    for (int i = 0; i < 2; ++i) {
+        if (!late) flip();
+        camera = 1.0f + (float)i;
+        const int into = back_y();
+        picture(10 + i * 10, 0);
+        if (late) flip();
+        if (!late) (void)vblank(0);         /* hands it over */
+        assert(asked[0] == 0 && asked[1] == into && asked[2] == 320 && asked[3] == 240);
+        camera = 9;                         /* the title is a picture further by now */
+        if (late && !i) (void)vblank(0);
+        if (!i) { assert(!vblank(0)); assert(between_t == -1); }
+    }
+    assert(vblank(0) && between_t == 0.5);
+    assert(between[0].v[0][0] == 1.0f && between[1].v[0][0] == 2.0f);
+    stop();
+}
+
 static int titles_own(void *user, int x, int y, int w, int h, int repeated, int crop[4]) {
     (void)user; (void)x; (void)y; (void)w; (void)h; (void)repeated; (void)crop;
     return 0;
@@ -384,6 +420,8 @@ int main(void) {
     assert(!cmd && !draw && !provide);
     assert(!strcmp(psx_mod_draw_interpolation_reason(), "not_named"));
     asks_first();
+    post_values(0);
+    post_values(PSX_MOD_DRAW_INTERPOLATION_LATE);
 
     start();
     picture(10, 0); assert(!vblank(0));     /* no pair yet */

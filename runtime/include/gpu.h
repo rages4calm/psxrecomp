@@ -38,6 +38,13 @@ typedef struct GpuCommandTap {
     void (*unsupported)(void);
 } GpuCommandTap;
 void gpu_set_command_tap(const GpuCommandTap *tap);
+/* A second observer, for what belongs to the picture being drawn (gl_postfx.inc):
+ * a DMA list begins or ends, or a polygon, line or rectangle is about to go into
+ * the drawing area x0..x1, y0..y1 (inclusive; zeros for a list). Emulation thread.
+ * NULL (the default) costs one test per draw. */
+enum { GPU_PICTURE_LIST_END, GPU_PICTURE_LIST_BEGIN, GPU_PICTURE_DRAW };
+typedef void (*GpuPictureTap)(int what, int x0, int y0, int x1, int y1);
+void gpu_set_picture_tap(GpuPictureTap tap);
 /* Linked-list provenance for the next GP0 words. `word_count == 0` identifies
  * an ordering-table link node; packet nodes retain the most recently visited
  * OT rank. This lets diagnostics distinguish front-layer UI packets from

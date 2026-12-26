@@ -96,8 +96,45 @@ void psx_host_picture_shown(const PsxHostPicture *picture);  /* renderer side; N
  * Sets the value of a `uniform <name> ...` line of the loaded post-effect chain
  * ([video] post_shader, postfx_chain.h) from game state, e.g. a light source
  * projected to the screen. Any thread; effective at the next present; the
- * preset default applies until the first call. Up to 16 names. */
+ * preset default applies until the first call. Up to 32 names. */
 void psx_host_set_post_uniform(const char *name, float x, float y, float z, float w);
+/* The same for a value that belongs to the picture being drawn, such as a camera
+ * or a light's place: it is shown with the picture whose draw list started after
+ * this call, not with the one on screen now, however late that picture is shown
+ * (render thread, double buffer). Smooth motion's in-between pictures get the
+ * plain linear mix of their two pictures' values. A picture is what polygons,
+ * lines and rectangles were drawn into; one made only by copying images into
+ * VRAM keeps the values of the last one drawn there, so switch an effect off
+ * with psx_host_set_post_uniform. The last call for a name decides which of the
+ * two it is. u_proj always belongs to the picture. */
+#define PSX_HOST_HAS_PICTURE_UNIFORM 1
+void psx_host_set_picture_uniform(const char *name, float x, float y, float z, float w);
+/* A live value, 1 when there is one (else the preset's default applies). Inside
+ * the texture callback below: as the shaders get it for the picture being shown,
+ * "u_proj" too. Elsewhere: the latest one set. Any thread. */
+int  psx_host_get_post_uniform(const char *name, float out[4]);
+
+/* ---- Post-effect textures made by the title ------------------------------
+ * `input <sampler> title:<name>` in the loaded chain: the title draws a texture
+ * of its own for the picture about to be shown (a shadow map, say) and returns
+ * its GL name (GL_TEXTURE_2D, with its own filter and wrap modes), which the
+ * passes then read. Called on the thread that presents, with the context
+ * current, once per name and picture (in-between ones too) before the chain
+ * runs, only for names the loaded chain reads. width and height: the game
+ * picture in window pixels. 0 = none: the chain is skipped for this picture.
+ * The title may bind its own framebuffer, program, buffers, textures and
+ * samplers and change blending, depth, stencil, culling, polygon offset, masks,
+ * viewport, scissor, clear values and pixel storage: all that is put back
+ * afterwards. Anything else (polygon mode, depth range, clip distances) it
+ * leaves as it was. The same on OpenGL ES. After a new context
+ * (psx_host_gl_context_number) its GL objects are gone: make them again.
+ * Replacing or NULL unregistering drains as for the callbacks above, and the
+ * registration is session-scoped like the HUD's. OpenGL only. */
+#define PSX_HOST_HAS_POST_TEXTURE 1
+typedef unsigned (*PsxHostPostTextureFn)(const char *name, int width, int height, void *ctx);
+void psx_host_set_post_texture_cb(PsxHostPostTextureFn fn, void *ctx);
+unsigned psx_host_post_texture(const char *name, int width, int height);  /* renderer side */
+int  psx_host_in_post_texture(void);  /* renderer side: this thread is in the callback */
 
 /* ---- P3: input sink -----------------------------------------------------
  * The sink sees every host SDL event first (main thread), in the normal event

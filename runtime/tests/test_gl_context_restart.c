@@ -104,6 +104,11 @@ static void nothing_to_read(void) {
 }
 #endif
 
+static unsigned own_texture(const char *name, int w, int h, void *ctx) {
+    (void)name; (void)w; (void)h; (void)ctx;
+    return 5;
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -125,6 +130,7 @@ int main(void) {
     gr_wide_configure(426, 53);
     gl_renderer_set_bloom(0.5f);
     psx_host_set_hud_draw_cb(hud, &hud_draws);
+    psx_host_set_post_texture_cb(own_texture, NULL);
     check(psx_host_gl_context_number() == 1, "the first context");
     static uint16_t before[1024 * 512];
 
@@ -173,6 +179,7 @@ int main(void) {
         gl_renderer_present_vram(0, 0, DW, DH, 0, 0);
         if (threaded) gl_renderer_render_thread_stop();
         check(hud_draws == 1, "the HUD layer is drawn again");
+        check(psx_host_post_texture("t", 1, 1) == 5, "the title's effect textures are asked for again");
         printf("%s: vram words changed=%d, scene native %d hires %d wide %d, held picture lit %d -> %d\n",
                what, diff, a.native == b.native, a.hires == b.hires, a.wide == b.wide, lit_a, lit_b);
         check(same(a, b), "the scene draws the same");
@@ -182,6 +189,7 @@ int main(void) {
     nothing_to_read();
 #endif
     gl_renderer_shutdown();
+    check(psx_host_post_texture("t", 1, 1) == 0, "the end of the session drops the callback");
     SDL_DestroyWindow(win);
     SDL_Quit();
     return failures ? 1 : 0;

@@ -669,6 +669,7 @@ static int  rth_rec_ints(uint16_t op, uint16_t flags, int n, const int32_t *v);
 static uint16_t rth_prim_flags(void);
 static int  rth_record_present(uint16_t op, int n, const int32_t *v);
 static int  rth_mirror_wide_present_ok(int base_x);
+static int  rth_mirror_native_width(void);
 static void rth_ring_capture_now(const int32_t *a);
 /* Emulation-side mirror: the recorded wide target is a live surface. */
 static int  s_rthm_cur = 0;
@@ -7236,7 +7237,10 @@ void gl_renderer_shutdown(void) {
     s_fb_prog = 0;
     presentation_gpu_shutdown();
     fmv_hd_release();
-    if (!s_restarting) psx_host_set_hud_draw_cb(NULL, NULL);
+    if (!s_restarting) {
+        psx_host_set_hud_draw_cb(NULL, NULL);
+        psx_host_set_post_texture_cb(NULL, NULL);
+    }
     /* After the worker has stopped (it presents, and captures, on its own
      * thread) and before the context dies: forget the ring's GL names. */
     present_image_ring_gl_forget();
@@ -11037,6 +11041,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     if (!rt_on_render_thread()) {
         GpuDisplayInfo di;
         gpu_get_display_info(&di);
+        pfx_picture_note(disp_x, disp_y, w, h);
     }
     if (rth_record_mode()) {
         const int32_t a[6] = { disp_x, disp_y, w, h, linear, force_4_3 };
@@ -11044,6 +11049,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
         gl_rth_acquire("present_oversize");
     }
     if (!s_ctx || !s_raster_ok) return;
+    if (!rt_on_render_thread()) s_pic_shown = s_pic.present;
     PSTAGE(0);
     flush_flat_batch();
     flush_tex_batch();
@@ -11237,6 +11243,7 @@ int gl_renderer_present_hold_last(void) {
  * (caller falls back). disp_x is the displayed buffer base (the wide-surface key). */
 static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
                                  uint32_t shutter) {
+    if (!rt_on_render_thread()) pfx_picture_note(disp_x, disp_y, rth_mirror_native_width(), disp_h);
     if (rth_record_mode()) {
         /* The caller falls back to the CPU path on 0: answer from the mirror. */
         if (!s_ctx || !s_raster_ok || !rth_mirror_wide_present_ok(disp_x)) return 0;
@@ -11245,6 +11252,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
         gl_rth_acquire("present_oversize");
     }
     if (!s_ctx || !s_raster_ok || g_wide_w <= 0) return 0;
+    if (!rt_on_render_thread()) s_pic_shown = s_pic.present;
     GLuint fbo = 0, tex = 0;
     int wide_as = 0;
     for (int i = 0; i < WIDE_MAX_SURF; i++)
@@ -12043,6 +12051,9 @@ static int rth_mirror_wide_for(int base_x) {
         if (s_rthm_base[i] < 0) { s_rthm_base[i] = base_x; return 1; }
     return 0;
 }
+static int rth_mirror_native_width(void) {
+    return s_rth_on ? s_rthm_wide_w - 2 * s_rthm_wide_off : g_wide_w - 2 * g_wide_off;
+}
 static int rth_mirror_wide_present_ok(int base_x) {
     if (s_rthm_wide_w <= 0) return 0;
     for (int i = 0; i < WIDE_MAX_SURF; i++)
@@ -12141,6 +12152,7 @@ typedef struct RthOvHdr {
     int32_t needs_present, has, w[OVERLAY_COUNT], h[OVERLAY_COUNT];
     float   slide;
     int32_t args[8], nargs;
+    GlPostPicture picture;
 } RthOvHdr;
 
 static int rth_record_present(uint16_t op, int n, const int32_t *v) {
@@ -12151,6 +12163,7 @@ static int rth_record_present(uint16_t op, int n, const int32_t *v) {
     hd.latency_frame=latency_ring_current_frame();
     hd.guest_cycle=psx_get_cycle_count();
     hd.present_tag = s_present_tag_record;
+    hd.picture = s_pic.present;
     hd.geometry_timing = s_geometry_record_timing;
     s_geometry_record_timing = (GeometryTiming){0};
     hd.present_deadline = s_present_deadline_record;
@@ -12228,6 +12241,7 @@ static void rth_present_payload(uint16_t op, const uint8_t *p) {
     const uint64_t prior_cycle=s_presentation_present_cycle;
     s_presentation_present_cycle=hd.guest_cycle;
     s_present_tag_replay = hd.present_tag;
+    s_pic_shown = hd.picture;
     s_geometry_replay_timing = hd.geometry_timing;
     s_present_deadline_replay = hd.present_deadline;
     s_present_record_replay = hd.record_ns;

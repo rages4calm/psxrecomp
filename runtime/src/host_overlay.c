@@ -201,6 +201,45 @@ void psx_host_hud_draw(int width, int height) {
     atomic_fetch_sub(&s_hud_inflight, 1);
 }
 
+/* ---- Post-effect textures -------------------------------------------------- */
+static PsxHostPostTextureFn s_texture_fn = NULL;
+static void *s_texture_ctx = NULL;
+static atomic_int s_texture_inflight = 0;
+#if defined(_MSC_VER)
+static __declspec(thread) int s_in_texture = 0;
+#else
+static _Thread_local int s_in_texture = 0;
+#endif
+
+/* The HUD's lifetime contract, and its lock. */
+void psx_host_set_post_texture_cb(PsxHostPostTextureFn fn, void *ctx) {
+    hud_lock();
+    s_texture_ctx = ctx;
+    s_texture_fn = fn;
+    hud_unlock();
+    if (!s_in_texture)
+        while (atomic_load(&s_texture_inflight) > 0) draw_yield();
+}
+
+unsigned psx_host_post_texture(const char *name, int width, int height) {
+    unsigned texture = 0;
+    if (!name || width <= 0 || height <= 0) return 0;
+    hud_lock();
+    PsxHostPostTextureFn fn = s_texture_fn;
+    void *ctx = s_texture_ctx;
+    atomic_fetch_add(&s_texture_inflight, 1);
+    hud_unlock();
+    if (fn) {
+        s_in_texture = 1;
+        texture = fn(name, width, height, ctx);
+        s_in_texture = 0;
+    }
+    atomic_fetch_sub(&s_texture_inflight, 1);
+    return texture;
+}
+
+int psx_host_in_post_texture(void) { return s_in_texture; }
+
 /* ---- P3: input sink -------------------------------------------------------- */
 static PsxHostInputSinkFn s_sink_fn = NULL;
 static void *s_sink_ctx = NULL;

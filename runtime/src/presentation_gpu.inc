@@ -118,14 +118,79 @@ static void pgpu_state_restore(const PgpuState *s) {
     p_glBindRenderbuffer(PSXGL_RENDERBUFFER,(GLuint)s->renderbuffer);
     glPixelStorei(PSXGL_PACK_ROW_LENGTH,s->pack_row);glPixelStorei(GL_PACK_ALIGNMENT,s->pack_alignment);
 }
-static int pgpu_available(void) {
-    if(!s_ctx || !s_raster_ok || gr_backend()!=GR_BACKEND_OPENGL || s_depth24_skip_up || s_pass_active)return 0;
+static int pgpu_stencil_entry_points(void) {
     if(!pgpu_stencil_func) {
         pgpu_stencil_func=(PgpuStencilFuncSeparate)SDL_GL_GetProcAddress("glStencilFuncSeparate");
         pgpu_stencil_mask=(PgpuStencilMaskSeparate)SDL_GL_GetProcAddress("glStencilMaskSeparate");
         pgpu_stencil_op=(PgpuStencilOpSeparate)SDL_GL_GetProcAddress("glStencilOpSeparate");
     }
     return pgpu_stencil_func && pgpu_stencil_mask && pgpu_stencil_op;
+}
+static int pgpu_available(void) {
+    if(!s_ctx || !s_raster_ok || gr_backend()!=GR_BACKEND_OPENGL || s_depth24_skip_up || s_pass_active)return 0;
+    return pgpu_stencil_entry_points();
+}
+
+/* ---- textures the title makes for the post effects ------------------------ *
+ * psx_host_set_post_texture_cb: the title draws them with GL calls of its own,
+ * so the state the renderer draws with is kept around them. */
+#define PFX_UNITS 16
+typedef void (APIENTRY *PfxBindSampler)(GLuint,GLuint);
+typedef struct PfxTitleState {
+    PgpuState gl;
+    GLint depth_func, store[7], textures[PFX_UNITS], samplers[PFX_UNITS];
+    GLfloat clear_depth;
+    GLboolean enables[2];
+} PfxTitleState;
+static const GLenum pfx_store[7] = {
+    GL_UNPACK_ALIGNMENT,PSXGL_UNPACK_ROW_LENGTH,0x0CF3,0x0CF4, /* skip rows, pixels */
+    0x806E, /* image height */ 0x0D03,0x0D04 /* pack: skip rows, pixels */
+};
+static const GLenum pfx_enables[2] = { 0x8037 /* polygon offset fill */, 0x809E /* alpha to coverage */ };
+static void pfx_title_state_save(PfxTitleState *s,int samplers) {
+    pgpu_state_save(&s->gl);
+    glGetIntegerv(0x0B74,&s->depth_func);glGetFloatv(0x0B73,&s->clear_depth);
+    for(unsigned i=0;i<7;++i)glGetIntegerv(pfx_store[i],&s->store[i]);
+    for(unsigned i=0;i<2;++i)s->enables[i]=glIsEnabled(pfx_enables[i]);
+    for(unsigned i=0;i<PFX_UNITS;++i) {
+        p_glActiveTexture(PSXGL_TEXTURE0+i);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&s->textures[i]);
+        if(samplers)glGetIntegerv(0x8919,&s->samplers[i]);
+    }
+    p_glActiveTexture((GLenum)s->gl.active);
+}
+static void pfx_title_state_restore(const PfxTitleState *s,PfxBindSampler sampler) {
+    for(unsigned i=0;i<PFX_UNITS;++i) {
+        p_glActiveTexture(PSXGL_TEXTURE0+i);
+        glBindTexture(GL_TEXTURE_2D,(GLuint)s->textures[i]);
+        if(sampler)sampler(i,(GLuint)s->samplers[i]);
+    }
+    for(unsigned i=0;i<2;++i) {
+        if(s->enables[i])glEnable(pfx_enables[i]);else glDisable(pfx_enables[i]);
+    }
+    for(unsigned i=0;i<7;++i)glPixelStorei(pfx_store[i],s->store[i]);
+    glDepthFunc((GLenum)s->depth_func);glClearDepth(s->clear_depth);
+    pgpu_state_restore(&s->gl);
+}
+static int pfx_title_textures(PfxStage *st,int lw,int lh) {
+    PfxTitleState saved;
+    int all=1;
+    if(!pgpu_stencil_entry_points())return 0;
+    const PfxBindSampler sampler=(PfxBindSampler)SDL_GL_GetProcAddress("glBindSampler");
+    pfx_title_state_save(&saved,sampler!=NULL);
+    s_pfx_title_w=lw;s_pfx_title_h=lh;
+#if defined(PSX_GL_ES)
+    es_fb_out();
+#endif
+    for(int i=0;i<st->chain.ntitle && all;++i) {
+        st->title[i]=(GLuint)psx_host_post_texture(st->chain.title[i],lw,lh);
+        all=st->title[i]!=0;
+    }
+#if defined(PSX_GL_ES)
+    es_fb_in();
+#endif
+    pfx_title_state_restore(&saved,sampler);
+    return all;
 }
 static PgpuVersion *pgpu_version(uint64_t id) {
     if(!id)return NULL;

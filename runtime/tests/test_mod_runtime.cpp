@@ -156,6 +156,7 @@ extern "C" uint32_t g_psx_ram_size = 0x200000u, g_psx_ram_mask = 0x1fffffu;
 static int hd_shutdown_calls, hd_configure_calls, hd_dump_value;
 static int hud_calls;
 static void old_session_hud(int, int, void*) { ++hud_calls; }
+static unsigned old_session_texture(const char*, int, int, void*) { return 1; }
 static int hd_replacements_value, hd_reload_calls;
 static std::string hd_root;
 extern "C" void gpu_hd_textures_shutdown(void) { ++hd_shutdown_calls; hd_root.clear(); }
@@ -997,7 +998,10 @@ int main(int argc, char** argv) {
     check(!psx_mod_function_entry_has_hook(0x80003000u),
           "native overlay routing has no hook guard before activation");
     psx_host_set_hud_draw_cb(old_session_hud, nullptr);
+    psx_host_set_post_texture_cb(old_session_texture, nullptr);
+    check(psx_host_post_texture("t", 1, 1) == 1, "a title's effect texture is asked for");
     mod_runtime_activate_plugins();
+    check(psx_host_post_texture("t", 1, 1) == 0, "a new session drops the effect texture callback");
     check(psx_mod_instruction_range_has_hook(0x80003000u, 0x80003010u) &&
           psx_mod_instruction_range_has_hook(0xA0003004u, 0xA0003008u) &&
           psx_mod_instruction_range_has_hook(0x80003008u, 0x8000300Cu) &&

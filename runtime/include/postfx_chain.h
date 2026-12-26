@@ -9,10 +9,13 @@
  *   pfx 1                              # format version (required first)
  *   pass <name>                        # starts a pass; the last pass writes the window
  *     shader <file.glsl|builtin:name>  # fragment body (see below)
- *     input <sampler> <source|source_down|mask|depth|history|previous|<pass name>>
+ *     input <sampler> <source|source_down|mask|depth|history|previous|<pass name>|title:<name>>
  *                                      # depth: PGXP view depth sz (GTE screen z, R32F;
  *                                      # 0 where nothing 3D drew); history: this pass's
  *                                      # own target from the last real frame (not last pass)
+ *                                      # title:<name>: a texture the title makes for this
+ *                                      # picture (psx_host_set_post_texture_cb); without
+ *                                      # one the whole chain is skipped
  *                                      # source_down: the image scaled to this pass's
  *                                      # target (one bilinear blit, no full-size copy)
  *     scale <f>                        # target size, fraction of the game rect (default 1)
@@ -40,10 +43,12 @@
 extern "C" {
 #endif
 
-enum { PFX_MAX_PASSES = 16, PFX_MAX_INPUTS = 4, PFX_MAX_UNIFORMS = 8, PFX_NAME = 32 };
-/* Input sources; a value >= 0 is an earlier pass's index. */
+enum { PFX_MAX_PASSES = 16, PFX_MAX_INPUTS = 8, PFX_MAX_UNIFORMS = 16, PFX_MAX_TITLE = 8,
+       PFX_NAME = 32 };
+/* Input sources; a value >= 0 is an earlier pass's index, one <= PFX_IN_TITLE
+ * the title's texture PfxChain.title[PFX_IN_TITLE - value]. */
 enum { PFX_IN_SOURCE = -1, PFX_IN_MASK = -2, PFX_IN_SOURCE_DOWN = -3, PFX_IN_DEPTH = -4,
-       PFX_IN_HISTORY = -5 };
+       PFX_IN_HISTORY = -5, PFX_IN_TITLE = -16 };
 enum { PFX_BLEND_REPLACE = 0, PFX_BLEND_SCREEN = 1 };
 enum { PFX_FMT_RGBA8 = 0, PFX_FMT_RGBA16F = 1 };
 
@@ -75,6 +80,8 @@ typedef struct {
     int     npasses;
     int     uses_mask;               /* some pass reads `mask` */
     int     uses_depth;              /* some pass reads `depth` */
+    int     ntitle;                  /* title:<name> inputs, each name once */
+    char    title[PFX_MAX_TITLE][PFX_NAME];
     PfxPass pass[PFX_MAX_PASSES];
 } PfxChain;
 

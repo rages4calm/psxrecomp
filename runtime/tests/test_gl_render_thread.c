@@ -64,7 +64,8 @@ void gpu_vram_dirty_mark_all(void){}
 int psx_netplay_active(void){return 0;}
 const GpuRenderBackend *vk_backend_get(void){return NULL;}
 int gpu_display_is_depth24(void){return 0;}
-void gpu_get_display_info(GpuDisplayInfo *out){memset(out,0,sizeof(*out));out->width=320;out->height=240;}
+static GpuDisplayInfo fixture_display={.width=320,.height=240};
+void gpu_get_display_info(GpuDisplayInfo *out){*out=fixture_display;}
 /* Guest state the backend reads per primitive. It changes with every
  * primitive here, so a replay that read it live (instead of the value
  * captured when the primitive was recorded) would draw a different image. */

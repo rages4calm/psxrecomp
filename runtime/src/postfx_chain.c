@@ -211,6 +211,15 @@ static int pfx_word(const char **p, char *out, int n) {
     return i > 0;
 }
 
+/* The index of a title texture's name, added when new; -1: no room. */
+static int pfx_title_index(PfxChain *c, const char *name) {
+    int i = 0;
+    while (i < c->ntitle && strcmp(c->title[i], name)) i++;
+    if (i == PFX_MAX_TITLE) return -1;
+    if (i == c->ntitle) snprintf(c->title[c->ntitle++], PFX_NAME, "%s", name);
+    return i;
+}
+
 void pfx_chain_free(PfxChain *c) {
     if (!c) return;
     for (int i = 0; i < c->npasses; i++) { free(c->pass[i].shader); c->pass[i].shader = NULL; }
@@ -256,7 +265,7 @@ int pfx_chain_parse(const char *text, const char *name, PfxShaderLoader load, vo
             cur->shader = load(arg, user, e2, sizeof e2);
             if (!cur->shader) { pfx_chain_free(out); return pfx_fail(err, errlen, line, "%s", e2); }
         } else if (!strcmp(kw, "input")) {
-            char s[PFX_NAME], f[PFX_NAME];
+            char s[PFX_NAME], f[PFX_NAME + 8];
             if (!pfx_word(&q, s, sizeof s) || !pfx_word(&q, f, sizeof f)) { pfx_chain_free(out); return pfx_fail(err, errlen, line, "input <sampler> <source>"); }
             if (cur->ninputs == PFX_MAX_INPUTS) { pfx_chain_free(out); return pfx_fail(err, errlen, line, "more than %d inputs", PFX_MAX_INPUTS); }
             int from;
@@ -269,10 +278,18 @@ int pfx_chain_parse(const char *text, const char *name, PfxShaderLoader load, vo
             else if (!strcmp(f, "previous")) {
                 if (self == 0) { pfx_chain_free(out); return pfx_fail(err, errlen, line, "the first pass has no previous"); }
                 from = self - 1;
+            } else if (!strncmp(f, "title:", 6)) {
+                const int t = f[6] && strlen(f + 6) < PFX_NAME ? pfx_title_index(out, f + 6) : -2;
+                if (t < 0) {
+                    pfx_chain_free(out);
+                    return t == -1 ? pfx_fail(err, errlen, line, "more than %d title textures", PFX_MAX_TITLE)
+                                   : pfx_fail(err, errlen, line, "title: needs a name of 1 to %d letters", PFX_NAME - 1);
+                }
+                from = PFX_IN_TITLE - t;
             } else {
                 from = -100;
-                for (int i = 0; i < self; i++) if (!strcmp(out->pass[i].name, f)) from = i;
-                if (from == -100) { pfx_chain_free(out); return pfx_fail(err, errlen, line, "unknown input '%s' (source, mask, depth, history, previous or an earlier pass)", f); }
+                for (int i = 0; i < self; i++) if (!strncmp(out->pass[i].name, f, PFX_NAME - 1)) from = i;
+                if (from == -100) { pfx_chain_free(out); return pfx_fail(err, errlen, line, "unknown input '%s' (source, mask, depth, history, previous, title:<name> or an earlier pass)", f); }
             }
             snprintf(cur->in[cur->ninputs].sampler, PFX_NAME, "%s", s);
             cur->in[cur->ninputs++].from = from;

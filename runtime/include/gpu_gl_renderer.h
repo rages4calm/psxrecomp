@@ -225,6 +225,20 @@ float gl_renderer_get_bloom(void);
  * compile is logged and skipped. */
 void  gl_renderer_set_post_shader(const char *path);
 int   gl_renderer_post_shader_loaded(void);
+/* What the post effects are told about one picture: the title's picture values
+ * (psx_host_set_picture_uniform; bit i of have = v[i]) and the projection. */
+enum { GL_POST_VALUES = 32 };
+typedef struct GlPostPicture {
+    uint32_t have;
+    int      projected;
+    float    projection[3];              /* H, OFX, OFY in pixels */
+    float    v[GL_POST_VALUES][4];
+} GlPostPicture;
+/* Emulation thread: those of the picture last drawn into this VRAM rectangle;
+ * empty when no loaded chain needs them. */
+void  gl_renderer_post_picture(int x, int y, int w, int h, GlPostPicture *out);
+/* GL owner, inside a native present: it shows a picture at t between a and b. */
+void  gl_renderer_post_picture_between(const GlPostPicture *a, const GlPostPicture *b, double t);
 /* Debug: path, last load outcome and live uniforms of the user chain (JSON members). */
 int   gl_renderer_post_shader_debug(char *out, int cap);
 typedef struct {

@@ -50,7 +50,43 @@ int main(void) {
           !c.pass[1].reuse_generated, "custom chain fields (the window pass always runs)");
     pfx_chain_free(&c);
 
+    /* Textures the title makes: each name once, however often it is read. */
+    check(parse("pfx 1\npass a\n shader builtin:blur\n input u_sun title:sun\n input t source\n"
+                "pass b\n shader builtin:blur\n input m title:models\n input s title:sun\n input p a\n", &c, err),
+          "title textures parse");
+    check(c.ntitle == 2 && !strcmp(c.title[0], "sun") && !strcmp(c.title[1], "models") &&
+          c.pass[0].in[0].from == PFX_IN_TITLE && c.pass[1].in[0].from == PFX_IN_TITLE - 1 &&
+          c.pass[1].in[1].from == PFX_IN_TITLE && c.pass[1].in[2].from == 0 && !c.uses_mask && !c.uses_depth,
+          "title textures are numbered");
+    pfx_chain_free(&c);
+    {
+        char text[2048], name[40];
+        int n = snprintf(text, sizeof text, "pfx 1\npass a\n shader builtin:blur\n");
+        for (int i = 0; i < PFX_MAX_INPUTS; i++) n += snprintf(text + n, sizeof text - (size_t)n, " input i%d title:t%d\n", i, i);
+        for (int i = 0; i < PFX_MAX_UNIFORMS; i++) n += snprintf(text + n, sizeof text - (size_t)n, " uniform u%d 1 2 3 4\n", i);
+        check(PFX_MAX_INPUTS == 8 && PFX_MAX_UNIFORMS == 16 && parse(text, &c, err) &&
+              c.pass[0].ninputs == 8 && c.pass[0].nuniforms == 16 && c.ntitle == 8, "8 inputs and 16 uniforms");
+        pfx_chain_free(&c);
+        snprintf(text + n, sizeof text - (size_t)n, " input more source\n");
+        check(!parse(text, &c, err) && !strcmp(err, "line 28: more than 8 inputs"), "a ninth input is refused");
+        snprintf(text + n, sizeof text - (size_t)n, " uniform more 1\n");
+        check(!parse(text, &c, err) && !strcmp(err, "line 28: more than 16 uniforms"), "a 17th uniform is refused");
+        snprintf(text + n, sizeof text - (size_t)n, "pass b\n shader builtin:blur\n input x title:t8\n");
+        check(!parse(text, &c, err) && !strcmp(err, "line 30: more than 8 title textures"), "a ninth title texture is refused");
+        memset(name, 'n', sizeof name);
+        for (int len = PFX_NAME - 1; len <= PFX_NAME; len++) {
+            snprintf(text, sizeof text, "pfx 1\npass a\n shader builtin:blur\n input t title:%.*s\n", len, name);
+            check(parse(text, &c, err) == (len < PFX_NAME), "a title texture's name fits or is refused");
+            pfx_chain_free(&c);
+        }
+        /* A pass name longer than the limit still names its pass. */
+        snprintf(text, sizeof text, "pfx 1\npass %.36s\n shader builtin:blur\npass b\n shader builtin:blur\n input t %.36s\n", name, name);
+        check(parse(text, &c, err) && c.pass[1].in[0].from == 0, "a long pass name");
+        pfx_chain_free(&c);
+    }
+
     static const struct { const char *text, *want; } bad[] = {
+        { "pfx 1\npass a\n shader builtin:blur\n input t title:\n", "line 4: title: needs a name of 1 to 31 letters" },
         { "pass a\n", "line 1: expected 'pfx 1' first" },
         { "pfx 2\n", "line 1: expected 'pfx 1' first" },
         { "pfx 1\n", "line 1: no passes" },

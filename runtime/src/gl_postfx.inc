@@ -57,6 +57,8 @@ typedef struct {
     int      tw[PFX_MAX_PASSES], th[PFX_MAX_PASSES];
     GLuint   htex[PFX_MAX_PASSES], hfbo[PFX_MAX_PASSES];   /* `history` copies */
     int      hw[PFX_MAX_PASSES], hh[PFX_MAX_PASSES], hist[PFX_MAX_PASSES];
+    GLuint   title[PFX_MAX_TITLE];             /* the title's textures, this picture's */
+    int      wants_picture;                    /* reads u_proj, a uniform or a title texture */
 } PfxStage;
 enum { PFX_STAGE_RCAS, PFX_STAGE_BLOOM, PFX_STAGE_USER, PFX_STAGE_AA, PFX_STAGE_HQ, PFX_NSTAGES };
 static PfxStage s_pfx[PFX_NSTAGES];
@@ -101,12 +103,14 @@ static int    s_pfx_depth_on = 0;          /* a loaded chain reads `depth` */
 /* Live values for preset `uniform` lines, set by the title from game state
  * (psx_host_set_post_uniform, host_overlay.h): a live value replaces the
  * preset default of the same name in every pass that declares it. */
-enum { PFX_LIVE_MAX = 16 };
+enum { PFX_LIVE_MAX = GL_POST_VALUES };
 typedef PfxDebugLive PfxLive;
 static PfxLive s_pfx_live[PFX_LIVE_MAX];
 static int s_pfx_nlive = 0;
 static SDL_SpinLock s_pfx_live_lock = 0;
-void psx_host_set_post_uniform(const char *name, float x, float y, float z, float w) {
+static uint32_t s_pfx_live_picture = 0;     /* bit i: value i belongs to a picture */
+static _Atomic uint32_t s_pfx_live_changes;
+static void pfx_live_set(const char *name, int picture, float x, float y, float z, float w) {
     if (!name || !name[0] || strlen(name) >= sizeof s_pfx_live[0].name ||
         !isfinite(x) || !isfinite(y) || !isfinite(z) || !isfinite(w)) return;
     SDL_LockSpinlock(&s_pfx_live_lock);
@@ -118,8 +122,16 @@ void psx_host_set_post_uniform(const char *name, float x, float y, float z, floa
     }
     if (i < s_pfx_nlive) {
         s_pfx_live[i].v[0] = x; s_pfx_live[i].v[1] = y; s_pfx_live[i].v[2] = z; s_pfx_live[i].v[3] = w;
+        if (picture) s_pfx_live_picture |= 1u << i; else s_pfx_live_picture &= ~(1u << i);
+        atomic_fetch_add(&s_pfx_live_changes, 1);
     }
     SDL_UnlockSpinlock(&s_pfx_live_lock);
+}
+void psx_host_set_post_uniform(const char *name, float x, float y, float z, float w) {
+    pfx_live_set(name, 0, x, y, z, w);
+}
+void psx_host_set_picture_uniform(const char *name, float x, float y, float z, float w) {
+    pfx_live_set(name, 1, x, y, z, w);
 }
 /* Last load outcome of the user chain, for the debug server. */
 static char s_pfx_user_status[192] = "";
@@ -131,6 +143,192 @@ static int pfx_live_get(const char *name, float out[4]) {
     SDL_UnlockSpinlock(&s_pfx_live_lock);
     return found;
 }
+
+/* ---- the picture's own values -------------------------------------------- *
+ * The guest is a picture or more ahead of the one being presented, so the
+ * projection and the title's picture values are taken when the draw list that
+ * makes the picture starts (or at a draw outside a list) and kept by the place
+ * in VRAM it goes to: one of the rectangles presented lately. A present takes
+ * those of its rectangle on the emulation thread; a recorded one carries them
+ * to the render thread. Before a rectangle was presented once, the latest
+ * values stand in. Observed only while a loaded chain can read them. */
+enum { PFX_PLACES = 4 };
+typedef struct PfxPlace {
+    int x, y, w, h;
+    uint32_t used, stamp;                   /* stamp 0: nothing drawn yet */
+    GlPostPicture p;
+} PfxPlace;
+static struct {                             /* emulation thread */
+    int on, list;
+    uint32_t stamp, changes, presents;
+    int area[4], known;                     /* the last draw's area went to place `known`, */
+    uint32_t area_stamp;                    /* ... with these values */
+    GlPostPicture now;
+    PfxPlace place[PFX_PLACES];
+    GlPostPicture present;                  /* of the present being recorded or run */
+} s_pic;
+static GlPostPicture s_pic_shown;           /* GL owner: of the picture being presented */
+
+static void pfx_picture_projection(GlPostPicture *p) {
+    GtePostfxProjection g;
+    p->projected = gte_postfx_projection_read(&g);
+    if (!p->projected) return;
+    p->projection[0] = (float)g.h;
+    p->projection[1] = (float)g.ofx / 65536.0f;
+    p->projection[2] = (float)g.ofy / 65536.0f;
+}
+static void pfx_picture_sample(void) {
+    GlPostPicture *p = &s_pic.now;
+    pfx_picture_projection(p);
+    SDL_LockSpinlock(&s_pfx_live_lock);
+    s_pic.changes = atomic_load(&s_pfx_live_changes);
+    p->have = s_pfx_live_picture;
+    for (int i = 0; i < s_pfx_nlive; i++) memcpy(p->v[i], s_pfx_live[i].v, sizeof p->v[i]);
+    SDL_UnlockSpinlock(&s_pfx_live_lock);
+    s_pic.stamp++;
+}
+static int pfx_overlap(const PfxPlace *a, int x, int y, int w, int h) {
+    const int x1 = a->x + a->w < x + w ? a->x + a->w : x + w, y1 = a->y + a->h < y + h ? a->y + a->h : y + h;
+    const int cw = x1 - (a->x > x ? a->x : x), ch = y1 - (a->y > y ? a->y : y);
+    return cw > 0 && ch > 0 ? cw * ch : 0;
+}
+/* The place most of a rectangle is in. *tie: another has as much of it. */
+static int pfx_place_of(int x, int y, int w, int h, int *tie) {
+    int best = -1, most = 0;
+    *tie = -1;
+    for (int i = 0; i < PFX_PLACES; i++) {
+        const int c = s_pic.place[i].used ? pfx_overlap(&s_pic.place[i], x, y, w, h) : 0;
+        if (c > most) { most = c; best = i; *tie = -1; }
+        else if (c && c == most) *tie = i;
+    }
+    return best;
+}
+static void pfx_picture_tap(int what, int x0, int y0, int x1, int y1) {
+    if (what != GPU_PICTURE_DRAW) {
+        s_pic.list = what == GPU_PICTURE_LIST_BEGIN;
+        if (s_pic.list) pfx_picture_sample();
+        return;
+    }
+    if (x1 < x0 || y1 < y0) return;
+    if (!s_pic.list) {
+        GlPostPicture g;
+        pfx_picture_projection(&g);
+        if (!s_pic.stamp || s_pic.changes != atomic_load(&s_pfx_live_changes) ||
+            g.projected != s_pic.now.projected ||
+            (g.projected && memcmp(g.projection, s_pic.now.projection, sizeof g.projection)))
+            pfx_picture_sample();
+    }
+    const int area[4] = { x0, y0, x1, y1 };
+    if (s_pic.known && s_pic.area_stamp == s_pic.stamp && !memcmp(area, s_pic.area, sizeof area)) return;
+    int tie, i = pfx_place_of(x0, y0, x1 - x0 + 1, y1 - y0 + 1, &tie);
+    if (tie >= 0) {
+        /* A drawing area over both buffers: the one that is not on screen. */
+        GpuDisplayInfo di;
+        gpu_get_display_info(&di);
+        if (pfx_overlap(&s_pic.place[i], (int)di.display_x, (int)di.display_y, (int)di.width, (int)di.height) >
+            pfx_overlap(&s_pic.place[tie], (int)di.display_x, (int)di.display_y, (int)di.width, (int)di.height)) i = tie;
+    }
+    memcpy(s_pic.area, area, sizeof area);
+    s_pic.area_stamp = s_pic.stamp;
+    s_pic.known = tie < 0 || s_pic.list;    /* outside a list the screen may flip in between */
+    if (i < 0 || s_pic.place[i].stamp == s_pic.stamp) return;
+    s_pic.place[i].stamp = s_pic.stamp;
+    s_pic.place[i].p = s_pic.now;
+}
+static void pfx_picture_watch(int on) {
+    if (on == s_pic.on) return;
+    memset(&s_pic, 0, sizeof s_pic);
+    s_pic.on = on;
+    gpu_set_picture_tap(on ? pfx_picture_tap : NULL);
+}
+void gl_renderer_post_picture(int x, int y, int w, int h, GlPostPicture *out) {
+    int tie;
+    const int i = s_pic.on ? pfx_place_of(x, y, w, h, &tie) : -1;
+    out->have = 0;
+    out->projected = 0;
+    if (i >= 0 && s_pic.place[i].stamp) *out = s_pic.place[i].p;
+}
+void gl_renderer_post_picture_between(const GlPostPicture *a, const GlPostPicture *b, double t) {
+    GlPostPicture p = *b;
+    const float k = (float)t;
+    p.have |= a->have;
+    for (int i = 0; i < GL_POST_VALUES; i++) {
+        if (!(a->have >> i & 1u)) continue;
+        for (int j = 0; j < 4; j++)
+            p.v[i][j] = b->have >> i & 1u ? a->v[i][j] + (b->v[i][j] - a->v[i][j]) * k : a->v[i][j];
+    }
+    if (a->projected) {
+        p.projected = 1;
+        for (int j = 0; j < 3; j++)
+            p.projection[j] = b->projected ? a->projection[j] + (b->projection[j] - a->projection[j]) * k
+                                           : a->projection[j];
+    }
+    s_pic_shown = p;
+}
+/* Emulation thread, at a present's call: the values of what it shows. */
+static void pfx_picture_note(int x, int y, int w, int h) {
+    s_pic.present.have = 0;
+    s_pic.present.projected = 0;
+    if (!s_pic.on || w <= 0 || h <= 0) return;
+    int tie, i = pfx_place_of(x, y, w, h, &tie), old = 0;
+    if (i >= 0) {       /* a picture that is moved a little stays in its place */
+        const PfxPlace *q = &s_pic.place[i];
+        const int c = pfx_overlap(q, x, y, w, h);
+        if (c * 4 < w * h * 3 || c * 4 < q->w * q->h * 3) i = -1;
+    }
+    if (i < 0) {
+        for (int k = 1; k < PFX_PLACES; k++)
+            if (s_pic.place[k].used < s_pic.place[old].used) old = k;
+        s_pic.place[i = old].stamp = 0;
+        s_pic.known = 0;
+    }
+    PfxPlace *q = &s_pic.place[i];
+    if (q->x != x || q->y != y || q->w != w || q->h != h) s_pic.known = 0;
+    q->x = x; q->y = y; q->w = w; q->h = h;
+    q->used = ++s_pic.presents;
+    if (q->stamp) s_pic.present = q->p;
+}
+
+/* A live value as the shaders get it (GL owner). */
+static int pfx_value_get(const char *name, float out[4]) {
+    int found = 0;
+    SDL_LockSpinlock(&s_pfx_live_lock);
+    for (int i = 0; i < s_pfx_nlive; i++)
+        if (!strcmp(s_pfx_live[i].name, name)) {
+            const int own = (s_pfx_live_picture & s_pic_shown.have) >> i & 1u;
+            memcpy(out, own ? s_pic_shown.v[i] : s_pfx_live[i].v, sizeof s_pfx_live[i].v);
+            found = 1;
+            break;
+        }
+    SDL_UnlockSpinlock(&s_pfx_live_lock);
+    return found;
+}
+/* u_proj: x/z = (uv.x - y) * w * x, y/z = (uv.y - z) * x for a view-space
+ * point at depth sz (240-line reference, same scale on both axes). */
+static void pfx_proj_get(int lw, int lh, float out[4]) {
+    GlPostPicture p;
+    const float *v = s_pic_shown.projection;
+    if (!s_pic_shown.projected) {
+        pfx_picture_projection(&p);
+        if (!p.projected) { p.projection[0] = 256.0f; p.projection[1] = 160.0f; p.projection[2] = 120.0f; }
+        v = p.projection;
+    }
+    const float aspect = (float)lw / (float)(lh > 0 ? lh : 1);
+    out[0] = 240.0f / (v[0] > 0.0f ? v[0] : 256.0f);
+    out[1] = 0.5f + (v[1] - 160.0f) / (240.0f * aspect);
+    out[2] = 1.0f - (v[2] > 0.0f ? v[2] : 120.0f) / 240.0f;
+    out[3] = aspect;
+}
+static int s_pfx_title_w, s_pfx_title_h;    /* the picture the title draws for */
+int psx_host_get_post_uniform(const char *name, float out[4]) {
+    if (!name || !out) return 0;
+    if (!psx_host_in_post_texture()) return pfx_live_get(name, out);
+    if (!strcmp(name, "u_proj")) { pfx_proj_get(s_pfx_title_w, s_pfx_title_h, out); return 1; }
+    return pfx_value_get(name, out);
+}
+/* The title's textures for this picture (after presentation_gpu.inc: it keeps
+ * the GL state around the title's calls). 0: one is missing. */
+static int pfx_title_textures(PfxStage *st, int lw, int lh);
 
 static int    s_mask_w = 0, s_mask_h = 0;
 
@@ -165,7 +363,8 @@ static void pfx_stage_unload(PfxStage *st) {
         st->dtex[i] = st->dfbo[i] = 0; st->dw[i] = st->dh[i] = 0;
     }
     pfx_chain_free(&st->chain);
-    st->loaded = st->failed = 0;
+    memset(st->title, 0, sizeof st->title);
+    st->loaded = st->failed = st->wants_picture = 0;
     st->started_at = 0;
 }
 
@@ -178,9 +377,14 @@ static void pfx_mask_wanted_update(void) {
         if (i == PFX_STAGE_BLOOM) want = 1;          /* the bloom preset reads it */
         else if (s_pfx[i].loaded && s_pfx[i].chain.uses_mask) want = 1;
     }
+    int picture = 0;
     s_pfx_depth_on = 0;
-    for (int i = 0; i < PFX_NSTAGES; i++)
-        if (pfx_stage_on(i) && s_pfx[i].loaded && s_pfx[i].chain.uses_depth) s_pfx_depth_on = 1;
+    for (int i = 0; i < PFX_NSTAGES; i++) {
+        if (!pfx_stage_on(i) || !s_pfx[i].loaded) continue;
+        if (s_pfx[i].chain.uses_depth) s_pfx_depth_on = 1;
+        if (s_pfx[i].wants_picture) picture = 1;
+    }
+    pfx_picture_watch(picture);
     if (want != s_bcls_on) { s_bcls_on = want; pgxp_render_wanted_update(); }
 }
 
@@ -208,6 +412,9 @@ static int pfx_stage_load(int i) {
         for (int k = 0; k < st->chain.pass[p].ninputs; k++)
             if (st->chain.pass[p].in[k].from == PFX_IN_HISTORY) st->hist[p] = 1;
     if (i == PFX_STAGE_USER) {
+        st->wants_picture = st->chain.ntitle > 0;
+        for (int p = 0; p < st->chain.npasses; p++)
+            if (st->chain.pass[p].nuniforms || strstr(st->chain.pass[p].shader, "u_proj")) st->wants_picture = 1;
         fprintf(stdout, "psxrecomp: post shader '%s' (%d passes%s)\n", s_pfx_user_path,
                 st->chain.npasses, st->chain.uses_mask ? ", mask" : "");
         snprintf(s_pfx_user_status, sizeof s_pfx_user_status, "parsed: %d passes", st->chain.npasses);
@@ -482,7 +689,7 @@ static int pfx_depth_build(int fresh, int lw, int lh) {
  * rect straight to that pass's size. */
 static int pfx_stage_run(PfxStage *st, int generated, int lx, int ly, int lw, int lh) {
     PfxChain *c = &st->chain;
-    int copied = 0;
+    int copied = 0, units = 1;
     if (!st->started_at) st->started_at = PFX_NOW_TICKS();
     for (int i = 0; i < c->npasses; i++) {
         const PfxPass *ps = &c->pass[i];
@@ -558,13 +765,15 @@ static int pfx_stage_run(PfxStage *st, int generated, int lx, int ly, int lw, in
         const GLuint prog = st->prog[i];
         const PfxLocs *L = &st->loc[i];
         p_glUseProgram(prog);
+        if (ps->ninputs > units) units = ps->ninputs;
         for (int k = 0; k < ps->ninputs; k++) {
             const int from = ps->in[k].from;
             const GLuint t = from == PFX_IN_SOURCE ? s_post_copy_tex
                            : from == PFX_IN_SOURCE_DOWN ? st->dtex[i]
                            : from == PFX_IN_MASK ? s_mask_tex
                            : from == PFX_IN_DEPTH ? s_depth_tex
-                           : from == PFX_IN_HISTORY ? st->htex[i] : st->tex[from];
+                           : from == PFX_IN_HISTORY ? st->htex[i]
+                           : from <= PFX_IN_TITLE ? st->title[PFX_IN_TITLE - from] : st->tex[from];
             p_glActiveTexture(PSXGL_TEXTURE0 + (GLenum)k);
             glBindTexture(GL_TEXTURE_2D, t);
             p_glUniform1i(L->in[k], k);
@@ -574,15 +783,9 @@ static int pfx_stage_run(PfxStage *st, int generated, int lx, int ly, int lw, in
         p_glUniform2f(L->fixed[PFX_LOC_SIZE], (float)w, (float)h);
         p_glUniform2i(L->fixed[PFX_LOC_ORG], last ? lx : 0, last ? ly : 0);
         if (L->proj >= 0) {
-            /* u_proj: x/z = (uv.x - y) * w * x, y/z = (uv.y - z) * x for a view-space
-             * point at depth sz (240-line reference, same scale on both axes). */
-            const float aspect = (float)lw / (float)(lh > 0 ? lh : 1);
-            GtePostfxProjection projection = {256, 160 * 65536, 120 * 65536};
-            (void)gte_postfx_projection_read(&projection);
-            const float H = projection.h > 0 ? (float)projection.h : 256.0f;
-            const float ofx = (float)projection.ofx / 65536.0f, ofy = (float)projection.ofy / 65536.0f;
-            p_glUniform4f(L->proj, 240.0f / H, 0.5f + (ofx - 160.0f) / (240.0f * aspect),
-                          1.0f - (ofy > 0.0f ? ofy : 120.0f) / 240.0f, aspect);
+            float v[4];
+            pfx_proj_get(lw, lh, v);
+            p_glUniform4f(L->proj, v[0], v[1], v[2], v[3]);
         }
         if (L->time >= 0)
             p_glUniform1f(L->time, (float)((double)(PFX_NOW_TICKS() - st->started_at) /
@@ -592,7 +795,7 @@ static int pfx_stage_run(PfxStage *st, int generated, int lx, int ly, int lw, in
             const GLint loc = L->u[k];
             if (loc < 0) continue;
             float live[4];
-            const float *v = pfx_live_get(u->name, live) ? live : u->v;
+            const float *v = pfx_value_get(u->name, live) ? live : u->v;
             switch (u->count) {
             case 1: p_glUniform1f(loc, v[0]); break;
             case 2: p_glUniform2f(loc, v[0], v[1]); break;
@@ -615,7 +818,7 @@ static int pfx_stage_run(PfxStage *st, int generated, int lx, int ly, int lw, in
             p_glBlitFramebuffer(x, y, x+w, y+h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         }
     }
-    for (int k = PFX_MAX_INPUTS - 1; k >= 0; k--) {
+    for (int k = units - 1; k >= 0; k--) {
         p_glActiveTexture(PSXGL_TEXTURE0 + (GLenum)k);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
@@ -673,6 +876,7 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
             if (!depth_done) { depth_ok = pfx_depth_build(src_fresh, lw, lh); depth_done = 1; }
             if (!depth_ok) continue;                 /* no depth yet */
         }
+        if (st->chain.ntitle && !pfx_title_textures(st, lw, lh)) continue;
         /* RCAS sharpens what EASU reconstructed; a frame presented at or
          * above the window size was not upscaled and stays as it is. */
         if (i == PFX_STAGE_RCAS) {
@@ -723,6 +927,7 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
 /* Objects died with the context. */
 static void postfx_release(void) {
     gte_postfx_projection_enable(0);
+    pfx_picture_watch(0);
     for (int i = 0; i < PFX_NSTAGES; i++) {
         for (int k = 0; k < PFX_MAX_PASSES; k++) {
             s_pfx[i].prog[k] = s_pfx[i].tex[k] = s_pfx[i].fbo[k] = 0;

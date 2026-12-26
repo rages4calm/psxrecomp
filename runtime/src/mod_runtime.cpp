@@ -3816,6 +3816,7 @@ extern "C" void mod_runtime_activate_plugins(void) {
     HostLaunchTimingScope timing(HOST_LAUNCH_PLUGIN_ACTIVATION);
     /* Drain session-owned presentation callbacks before their contexts reset. */
     psx_host_set_hud_draw_cb(nullptr, nullptr);
+    psx_host_set_post_texture_cb(nullptr, nullptr);
     mod_reset_plugin_sessions();
     RuntimeMods& s = state();
     s_override_activation_error.clear();
