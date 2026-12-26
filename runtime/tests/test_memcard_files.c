@@ -83,7 +83,7 @@ static void test_a_card_with_a_save_survives(void) {
 }
 
 static void test_a_short_file_is_named_and_kept(void) {
-    static const size_t sizes[] = {0, 4096, MEMCARD_SIZE - 1};
+    static const size_t sizes[] = {1, 4096, MEMCARD_SIZE - 1};
     for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
         write_file(CARD1, before, sizes[i]);
         memcard_init("cards");
@@ -91,6 +91,14 @@ static void test_a_short_file_is_named_and_kept(void) {
         CHECK(memcard_is_present(1) && memcard_slot_problem(1) == MEMCARD_PROBLEM_NONE);
         CHECK(read_file(CARD1, image) == sizes[i] && !memcmp(image, before, sizes[i]));
     }
+}
+
+/* An empty file, left by a first write that was cut off, holds no saves. */
+static void test_an_empty_file_becomes_a_card(void) {
+    write_file(CARD1, before, 0);
+    memcard_init("cards");
+    CHECK(memcard_is_present(0) && memcard_slot_problem(0) == MEMCARD_PROBLEM_NONE);
+    CHECK(read_file(CARD1, image) == MEMCARD_SIZE && image[0] == 'M' && image[1] == 'C');
 }
 
 static void test_a_card_that_cannot_be_made(void) {
@@ -259,6 +267,7 @@ int main(void) {
     remove("cards/card2.mcd");
     test_a_card_with_a_save_survives();
     test_a_short_file_is_named_and_kept();
+    test_an_empty_file_becomes_a_card();
     test_a_card_that_cannot_be_made();
     test_long_folder_names();
     test_a_failed_write_is_told();

@@ -58,7 +58,7 @@ typedef struct {
 void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]);
 
 /* Why an enabled slot was left empty by the last init. The file, when there is
- * one, is as it was: only a card that does not exist yet is ever created. */
+ * one, is as it was: a card is only created where there is no file or an empty one. */
 typedef enum {
     MEMCARD_PROBLEM_NONE = 0,
     MEMCARD_PROBLEM_UNREADABLE,     /* there is a file, but it does not open */

@@ -313,10 +313,16 @@ void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
         if (f) {
             if (load_card_image(i, f) == 0)
                 cards[i].present = 1;
+            else if (ferror(f))
+                cards[i].problem = MEMCARD_PROBLEM_UNREADABLE;
+            else if (fseek(f, 0, SEEK_END) == 0 && ftell(f) == 0)
+                missing = 1;   /* no bytes, so no saves: a first write that was cut off */
             else
-                cards[i].problem = ferror(f) ? MEMCARD_PROBLEM_UNREADABLE : MEMCARD_PROBLEM_SIZE;
+                cards[i].problem = MEMCARD_PROBLEM_SIZE;
             fclose(f);
-        } else if (missing) {
+        }
+        if (cards[i].present) continue;
+        if (missing) {
             memcard_format(cards[i].data);
             if (publish_card(&cards[i], NULL, 0) == 0) {
                 cards[i].present = 1;
@@ -324,7 +330,7 @@ void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
             } else {
                 cards[i].problem = MEMCARD_PROBLEM_NOT_CREATED;
             }
-        } else {
+        } else if (!f) {
             cards[i].problem = MEMCARD_PROBLEM_UNREADABLE;
         }
     }
