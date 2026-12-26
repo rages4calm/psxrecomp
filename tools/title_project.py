@@ -5,7 +5,11 @@ import argparse
 import json
 from pathlib import Path
 import re
+import sys
 import tomllib
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aot_profile  # noqa: E402
 
 # "external": the title ships its own launcher, so recomp-ui is neither
 # fetched, built nor packaged.
@@ -36,6 +40,8 @@ def load_title(root: Path, manifest: str = "title.toml") -> dict:
     title.setdefault("window_title", title["name"])
     title.setdefault("executable", re.sub(r"[^A-Za-z0-9_-]", "_", title["name"]))
     title.setdefault("game_config", game_config)
+    profile = aot_profile.named_profile(root / game_config, game)
+    title["aot_profile"] = profile.as_posix() if profile else ""
     title["retail_bios_required"] = not game.get("runtime", {}).get("openbios", True)
     title.setdefault("diagnostics_id", title["id"].lower() + ".diagnostics")
     title.setdefault("preloaded_mods", "mods/preloaded")

@@ -55,6 +55,7 @@ How the two configs relate:
 [game]       # in game.toml; describes the game
 [prepare_disc]  # optional; data-track digests for prepare/verify
 [netplay]       # optional; TOC / cue policy for online
+[aot]           # optional; which AOT profile this game uses
 [recompiler]
 [draw_distance] # optional; opt-in far-geometry clamps (below)
 [runtime]
@@ -72,6 +73,12 @@ in a title whose `game.disc` relies on the copy in `out_dir`. ISO, CHD and
 [disc companions](DISC_COMPANIONS.md) for the separate SBI input gate,
 exact revision coverage, and preparation receipts. No SBI configuration key
 is required.
+
+`[aot] profile = "aot/overlays_b.json"` names this game's
+[AOT profile](AOT_SHARDING.md), for a project that builds more than one game.
+Without it the profile is `aot/overlays.json`. `generate` and
+`psxrecomp_add_title()` both read the key. It is relative to this `game.toml`
+and one folder deep.
 
 ## Netplay disc mount (`[netplay]`)
 

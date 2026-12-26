@@ -13,15 +13,24 @@
 #       TARGET      <name>                 # for messages
 #       STATIC_C    <path or empty>        # GAME_OVERLAY_STATIC_C
 #       PROFILE     <aot/overlays.json>    # may not exist
+#       NAMED_PROFILE <path or empty>      # used instead of PROFILE; must exist
 #       GAME_LINKED <bool>)                # generated game C is linked
 #
 # <out_sources_var> receives the dispatcher and its _NNNN.c units when the
 # dispatcher exists; <out_present_var> is TRUE when it does.
 
 function(psxrecomp_overlay_static_sources out_sources out_present)
-    cmake_parse_arguments(PSXOS "" "TARGET;STATIC_C;PROFILE;GAME_LINKED" "" ${ARGN})
+    cmake_parse_arguments(PSXOS "" "TARGET;STATIC_C;PROFILE;NAMED_PROFILE;GAME_LINKED" "" ${ARGN})
     set(_sources "")
     set(_present FALSE)
+
+    if(PSXOS_NAMED_PROFILE)
+        get_filename_component(PSXOS_PROFILE "${PSXOS_NAMED_PROFILE}" ABSOLUTE)
+        if(NOT EXISTS "${PSXOS_PROFILE}")
+            message(FATAL_ERROR
+                "${PSXOS_TARGET}: AOT_PROFILE ${PSXOS_PROFILE} does not exist")
+        endif()
+    endif()
 
     # ---- the profile's declaration must name the same file ---------------
     if(PSXOS_PROFILE AND EXISTS "${PSXOS_PROFILE}")

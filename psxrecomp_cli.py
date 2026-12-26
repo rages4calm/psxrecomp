@@ -32,6 +32,7 @@ from typing import Any, Optional
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "tools"))
+import aot_profile  # noqa: E402
 from sdk_progress import ProgressReporter  # noqa: E402
 from disc_companion import CompanionError, inspect_companion  # noqa: E402
 import psx_chd  # noqa: E402
@@ -48,7 +49,7 @@ EXIT_VERIFY = 3
 
 # A title's AOT overlay profile, relative to the project root. One that
 # declares "static_output" gets its static overlay shard built by `generate`.
-AOT_PROFILE_RELPATH = Path("aot") / "overlays.json"
+AOT_PROFILE_RELPATH = Path(aot_profile.DEFAULT)
 # tools/aot_overlay_pipeline.py exit status: the profile describes another disc.
 AOT_PIPELINE_NOT_APPLICABLE = 3
 
@@ -1142,6 +1143,11 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
     recomp = secs.get("recompiler") or {}
     runtime = secs.get("runtime") or {}
     openbios_allowed = bool(runtime.get("openbios", True))
+    try:
+        named_profile = aot_profile.named_profile(config, secs)
+    except ValueError as exc:
+        progress.error(f"{config}: {exc}", code=EXIT_USAGE)
+        return EXIT_USAGE
 
     disc_arg = args.disc
     if not disc_arg:
@@ -1384,6 +1390,7 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
         marker=marker,
         disc_matched_known=disc_matched_known_digests(identity, prep, args),
         progress=progress,
+        named_profile=named_profile,
         force=bool(getattr(args, "force_aot_static", False)),
         skip=bool(getattr(args, "no_aot_static", False)),
     )
@@ -1462,6 +1469,7 @@ def run_aot_static(
     progress: ProgressReporter,
     force: bool = False,
     skip: bool = False,
+    named_profile: Optional[Path] = None,
 ) -> Optional[str]:
     """Build the static overlay shard the title's AOT profile declares.
 
@@ -1470,9 +1478,14 @@ def run_aot_static(
     title-specific: the profile's own static_output declaration decides
     whether a shard exists, and tools/aot_overlay_pipeline.py decides what is
     in it."""
-    profile = project_root / AOT_PROFILE_RELPATH
+    profile = named_profile or project_root / AOT_PROFILE_RELPATH
+    label = f"{profile.parent.name}/{profile.name}"
     if not profile.is_file():
-        return "none"
+        if named_profile is None:
+            return "none"
+        progress.error(f"[aot] profile in {config.name} names {profile}, which does "
+                       "not exist", code=EXIT_ERROR)
+        return None
     try:
         declared = "static_output" in json.loads(profile.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
@@ -1480,7 +1493,7 @@ def run_aot_static(
         return None
     if not declared:
         progress.log(
-            f"{AOT_PROFILE_RELPATH.as_posix()} declares no static_output: this title "
+            f"{label} declares no static_output: this title "
             "ships its verified overlays another way (an audited DLL cache from "
             "aot_overlay_pipeline.py release), so Generate builds no static shard."
         )
@@ -1584,7 +1597,7 @@ def run_aot_static(
         if disc_matched_known:
             progress.error(
                 "this disc matches the digests game.toml [prepare_disc] declares, yet "
-                f"{AOT_PROFILE_RELPATH.as_posix()} does not apply to it: {reason}. The "
+                f"{label} does not apply to it: {reason}. The "
                 "title's AOT profile and its known-disc digests disagree; the title "
                 "must be fixed.",
                 code=EXIT_ERROR,
@@ -2544,7 +2557,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument(
         "--no-aot-static",
         action="store_true",
-        help="do not build the static overlay shard aot/overlays.json declares "
+        help="do not build the static overlay shard the title's AOT profile declares "
         "(its overlays then run interpreted)",
     )
     g.set_defaults(handler=cmd_generate)

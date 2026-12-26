@@ -16,7 +16,9 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tools')]
+import aot_profile  # noqa: E402
 import psxrecomp_cli as cli  # noqa: E402
+import title_project  # noqa: E402
 
 
 class FakePipeline:
@@ -108,6 +110,35 @@ class RunAotStaticTest(unittest.TestCase):
         # A successful run leaves no evidence behind.
         self.assertFalse(Path(value('--work-dir')).exists())
         self.progress.event.assert_called_with('aot_static', status='built')
+
+    def test_a_second_game_names_its_own_profile(self):
+        self.profile(static_output='generated/overlays_static.c')
+        second = self.root / 'game_b.toml'
+        second.write_text('[game]\nname = "B"\nid = "TEST-00002"\nexe = "disc/B.EXE"\n'
+                          '[aot]\nprofile = "aot/overlays_b.json"\n')
+        named = aot_profile.named_profile(second, cli.load_sections(second))
+        self.assertEqual(named, self.root / 'aot' / 'overlays_b.json')
+        self.assertIsNone(self.run_step(named_profile=named))
+        self.assertIn('overlays_b.json', str(self.progress.error.call_args))
+        named.write_text('{"static_output": "generated_b/overlays_static.c"}')
+        self.assertEqual(self.run_step(named_profile=named), 'built')
+        cmd = self.command()
+        self.assertEqual(Path(cmd[cmd.index('--profile') + 1]), named)
+
+        # The build reads the same key; without it both use the default.
+        for manifest, config in (('title.toml', 'game_a.toml'), ('title_b.toml', 'game_b.toml')):
+            (self.root / manifest).write_text(f'[title]\ngame_config = "{config}"\n')
+        (self.root / 'game_a.toml').write_text('[game]\nname = "A"\nid = "TEST-00001"\nexe = "A.EXE"\n')
+        title = lambda manifest: title_project.load_title(self.root, manifest)['title']
+        self.assertEqual(Path(title('title_b.toml')['aot_profile']), named.resolve())
+        self.assertEqual(title('title.toml')['aot_profile'], '')
+        self.assertIsNone(aot_profile.named_profile(self.config, cli.load_sections(self.config)))
+
+    def test_a_profile_outside_the_folder_beside_game_toml_is_refused(self):
+        for value in ('overlays.json', 'a/b/overlays.json', '../overlays.json', '/aot/x.json',
+                      'C:/x.json', 'aot\\x.json', 'aot/overlays', '', 3):
+            with self.subTest(value), self.assertRaisesRegex(ValueError, 'profile must be'):
+                aot_profile.named_profile(self.config, {'aot': {'profile': value}})
 
     def test_reuse_status_and_force_and_legacy_codegen(self):
         self.profile(static_output='generated/overlays_static.c')
@@ -213,7 +244,7 @@ class GenerateWiringTest(unittest.TestCase):
         args = argparse.Namespace(
             config=str(self.root / 'game.toml'), project_root=str(self.root), disc=str(self.cue),
             skip_hash_check=False, force_prepare=False, gen_marker='', force_emitters=False,
-            no_toolchain_download=True, bios='', force_bios=False, force_aot_static=True,
+            no_toolchain_download=True, bios='', force_bios=False, runtime_build='', force_aot_static=True,
             no_aot_static=False)
         progress = mock.Mock()
         events = []
@@ -221,6 +252,7 @@ class GenerateWiringTest(unittest.TestCase):
             events.append('psxrecomp-game')
             return mock.Mock(returncode=0, stdout='', stderr='')
         def aot(project_root, config, **kwargs):
+            self.named_profile = kwargs['named_profile']
             events.append(('aot', kwargs['marker'].name, kwargs['working_disc'], kwargs['force']))
             return aot_result
         replacements = dict(
@@ -241,6 +273,18 @@ class GenerateWiringTest(unittest.TestCase):
         self.assertEqual(code, cli.EXIT_OK)
         self.assertEqual(events, ['psxrecomp-game', ('aot', 'GAME_000.00_dispatch.c', self.cue, True)])
         self.assertEqual(progress.result.call_args.kwargs['aot_static'], 'built')
+        self.assertIsNone(self.named_profile)
+
+    def test_the_config_names_the_profile(self):
+        config = self.root / 'game.toml'
+        text = config.read_text()
+        config.write_text(text + '[aot]\nprofile = "aot/overlays_b.json"\n')
+        self.assertEqual(self.generate('built')[0], cli.EXIT_OK)
+        self.assertEqual(self.named_profile.name, 'overlays_b.json')
+        config.write_text(text + '[aot]\nprofile = "overlays_b.json"\n')
+        code, progress, events = self.generate('built')
+        self.assertEqual((code, events), (cli.EXIT_USAGE, []))
+        self.assertIn('[aot] profile must be', progress.error.call_args.args[0])
 
     def test_shard_failure_fails_generate(self):
         code, progress, events = self.generate(None)

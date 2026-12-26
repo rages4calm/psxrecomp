@@ -39,9 +39,6 @@ RAM_WINDOW = (0x80000000, 0x80800000)
 # Live main-RAM sizes the runtime can run with (runtime/include/psx_memory.h):
 # retail 2 MiB unless the opt-in psx.enhancement.8mb-ram package is active.
 RETAIL_RAM_BYTES, EXPANDED_RAM_BYTES = 0x00200000, 0x00800000
-# Where a title keeps its profile, relative to the project root (the directory
-# holding game.toml). psxrecomp_cli.py generate and runtime.cmake both look here.
-PROFILE_RELPATH = PurePosixPath('aot/overlays.json')
 # compile_overlays.py --static writes this dispatcher (and its _NNNN.c units).
 STATIC_OUTPUT_NAME = 'overlays_static.c'
 GENERATION_INPUTS_SCHEMA = 'psxrecomp AOT static generation inputs v1'

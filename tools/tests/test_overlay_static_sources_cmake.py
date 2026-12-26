@@ -47,7 +47,7 @@ class OverlayStaticSourcesTest(unittest.TestCase):
         (self.project / 'aot' / 'overlays.json').write_text(json.dumps(
             dict(schema='psxrecomp AOT methods v1', game_id='TEST-00001', **fields)))
 
-    def configure(self, static_c, game_linked=True):
+    def configure(self, static_c, game_linked=True, named=''):
         (self.project / 'CMakeLists.txt').write_text(f'''
 cmake_minimum_required(VERSION 3.20)
 project(overlay_static_probe NONE)
@@ -56,6 +56,7 @@ psxrecomp_overlay_static_sources(srcs present
     TARGET      probe
     STATIC_C    "{cmake_list(static_c) if static_c else ''}"
     PROFILE     "${{CMAKE_CURRENT_SOURCE_DIR}}/aot/overlays.json"
+    NAMED_PROFILE "{named}"
     GAME_LINKED {"TRUE" if game_linked else "FALSE"})
 message(STATUS "PROBE_PRESENT=${{present}}")
 message(STATUS "PROBE_SOURCES=${{srcs}}")
@@ -115,6 +116,25 @@ message(STATUS "PROBE_SOURCES=${{srcs}}")
         code, out, _ = self.configure(other)
         self.assertNotEqual(code, 0)
         self.assertIn('Make them name the same file', ' '.join(out.split()))
+
+    def test_a_second_game_names_its_own_profile(self):
+        self.profile(static_output='generated/overlays_static.c')
+        second = self.project / 'generated_b' / 'overlays_static.c'
+        code, out, _ = self.configure(second, named='aot/overlays_b.json')
+        self.assertNotEqual(code, 0)
+        self.assertIn('overlays_b.json does not exist', ' '.join(out.split()))
+        (self.project / 'aot' / 'overlays_b.json').write_text(json.dumps(
+            dict(static_output='generated_b/overlays_static.c')))
+        second.parent.mkdir()
+        second.write_text('\n')
+        code, out, _ = self.configure(second, named='aot/overlays_b.json')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.probe(out, 'PROBE_PRESENT'), 'TRUE')
+        # The first game still uses the default one.
+        code, out, _ = self.configure(self.static_c)
+        self.assertEqual(code, 0, out)
+        code, out, _ = self.configure(second)
+        self.assertNotEqual(code, 0)
 
     def test_undeclared_profiles_and_capture_built_shards_are_unaffected(self):
         # A release/DLL-cache title: profile without static_output, no static C.

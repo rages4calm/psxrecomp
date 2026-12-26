@@ -28,6 +28,7 @@ function(_psxrecomp_add_title_target manifest)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${_data}" "${CMAKE_CURRENT_SOURCE_DIR}/game.toml"
         "${PSXRECOMP_ROOT}/tools/title_project.py"
+        "${PSXRECOMP_ROOT}/tools/aot_profile.py"
         "${PSXRECOMP_ROOT}/tools/title_build_data.py")
     execute_process(COMMAND "${Python3_EXECUTABLE}"
         "${PSXRECOMP_ROOT}/tools/title_project.py"
@@ -104,6 +105,9 @@ function(_psxrecomp_add_title_target manifest)
     endif()
     if(PSX_EXECUTION_PROFILE STREQUAL "REFERENCE" AND DEFINED PSXT_REFERENCE_PGXP AND NOT PSXT_REFERENCE_PGXP)
         list(REMOVE_ITEM _options PGXP)
+    endif()
+    if(PSXT_AOT_PROFILE)
+        list(APPEND _options AOT_PROFILE "${PSXT_AOT_PROFILE}")
     endif()
     set(_mods "${CMAKE_CURRENT_SOURCE_DIR}/${PSXT_PRELOADED_MODS}")
     if(IS_ABSOLUTE "${PSXT_PRELOADED_MODS}")

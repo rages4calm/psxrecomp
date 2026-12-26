@@ -1630,6 +1630,10 @@ function(psxrecomp_add_runtime_target target)
         BOARD
         GAME_GENERATED_DISPATCH_C
         GAME_OVERLAY_STATIC_C
+        # The title's AOT profile when it is not aot/overlays.json, for example
+        # because one project builds two games. The same file as game.toml's
+        # [aot] profile, which psxrecomp_add_title() passes by itself.
+        AOT_PROFILE
         BIOS_GENERATED_FULL_C
         BIOS_GENERATED_DISPATCH_C
         DEBUG_PORT
@@ -1807,6 +1811,7 @@ function(psxrecomp_add_runtime_target target)
         TARGET      "${target}"
         STATIC_C    "${PSXRT_GAME_OVERLAY_STATIC_C}"
         PROFILE     "${CMAKE_CURRENT_SOURCE_DIR}/aot/overlays.json"
+        NAMED_PROFILE "${PSXRT_AOT_PROFILE}"
         GAME_LINKED ${_ov_static_game_linked})
     if(_ov_static_present)
         set_source_files_properties(${_ov_static_sources} PROPERTIES GENERATED TRUE)

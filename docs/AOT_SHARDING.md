@@ -273,6 +273,19 @@ when the file is absent while game C is linked. Profiles for titles that stage
 an audited DLL cache with `release` leave `static_output` out, and Generate
 builds nothing for them.
 
+A project that builds two games gives each its own `game.toml` and title
+manifest. The second `game.toml` names its profile, and that profile names a
+`static_output` in the second game's `out_dir`:
+
+```toml
+[aot]
+profile = "aot/overlays_b.json"
+```
+
+`generate --config` and `psxrecomp_add_title()` read it there. A title that
+calls `psxrecomp_add_game_runtime()` itself passes the same file as
+`AOT_PROFILE`. A named profile that does not exist is an error.
+
 - **Reuse.** The receipt records `generation_inputs`: the profile, `game.toml`,
   data-track digests, the recompiler binary and its cache tag, every framework
   tool module the pipeline runs, the selected mod packages' files, CPS mode,
