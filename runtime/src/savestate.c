@@ -188,6 +188,21 @@ static int load_state_file(const char* path, CPUState* cpu, BootStateResumeAccep
     return boot_state_load_checked(path, s_bios_checksum, s_entry_pc, cpu, accept);
 }
 
+/* The player's message for a state of another game; 0 when it is not one. */
+static int state_of_another_game(const char* path, char* text, size_t cap)
+{
+    uint8_t head[256];
+    char id[BOOT_STATE_GAME_ID_CAP];
+    size_t got;
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    got = fread(head, 1, sizeof(head), f);
+    fclose(f);
+    if (!boot_state_other_game(head, got, id, sizeof(id))) return 0;
+    snprintf(text, cap, "This state is from another game (%s)", id);
+    return 1;
+}
+
 static int savestate_resume_pc_ok(uint32_t pc)
 {
     return pc != 0u && (pc & 3u) == 0u && psx_is_dispatchable(pc) &&
@@ -627,8 +642,8 @@ static int slot_file_path(int slot, int disc, const char* extension, char* out, 
         snprintf(disc_token, sizeof(disc_token), "_disc%d", disc);
     else
         disc_token[0] = '\0';
-    /* Keyed by entry_pc so slots from different games in a shared dir never
-     * collide; boot_state_load also rejects a mismatched entry_pc internally. */
+    /* Keyed by entry_pc, which two games can share. The state names its game, so
+     * neither loads the other's, but games in one folder then share slots. */
     if (slot == SAVESTATE_QUICK_SLOT)
         length = snprintf(out, cap, "%s%sstate_%08X%s%s_quick.%s",
                  s_dir, (s_dir[0] ? "/" : ""), (unsigned)s_entry_pc,
@@ -1461,7 +1476,9 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
             const int state_disc = slot_view_disc(slot);
             char refusal[160];
             refusal[0] = '\0';
-            if (state_disc == s_disc_number) {
+            if (state_of_another_game(path, refusal, sizeof(refusal))) {
+                /* nothing is loaded or mounted */
+            } else if (state_disc == s_disc_number) {
                 loaded = load_state_file(path, cpu, savestate_resume_pc_ok);
             } else if (!state_file_loadable(path)) {
                 fprintf(stderr, "savestate: slot %d (disc %d) is not a state of this build\n",

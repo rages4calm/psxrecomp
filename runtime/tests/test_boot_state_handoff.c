@@ -3,6 +3,9 @@
 #include "boot_state.c"
 #if !defined(PSX_CAPTURE_WRITER_ONLY)
 #include "fntrace.c"
+#ifdef _WIN32
+#include "fntrace_dispatch_stubs.h"
+#endif
 #else
 /* Writer isolation uses a phase-latch double. The standalone handoff tests
  * above continue linking actual fntrace.c and test its restore side effects. */

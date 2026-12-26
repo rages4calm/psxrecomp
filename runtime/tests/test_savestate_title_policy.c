@@ -75,6 +75,9 @@ int boot_state_save_with_cards(const CPUState* cpu, uint32_t bios, uint32_t entr
     (void)cards;
     return boot_state_save(cpu, bios, entry, path);
 }
+int boot_state_other_game(const uint8_t* file, size_t size, char* id, size_t cap) {
+    (void)file; (void)size; (void)id; (void)cap; assert(0); return 0;
+}
 int boot_state_loaded_cards(uint64_t cards[2]) { (void)cards; assert(0); return 0; }
 int boot_state_load_checked(const char* path, uint32_t bios, uint32_t entry,
                            CPUState* cpu, BootStateResumeAccept accept) {

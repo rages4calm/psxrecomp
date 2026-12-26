@@ -180,6 +180,36 @@ static uint32_t s_memory_data_version;
 void psx_mod_set_memory_data_version(uint32_t version) { s_memory_data_version = version; }
 uint32_t psx_mod_memory_data_version(void) { return s_memory_data_version; }
 
+static char s_game_id[BOOT_STATE_GAME_ID_CAP];
+void boot_state_set_game(const char* id) {
+    size_t n = 0;
+    int named = 0;
+    for (; id && *id && n + 1u < sizeof s_game_id; ++id) {
+        const char c = *id;
+        if (c < 0x20 || c > 0x7e) continue;
+        named |= (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        s_game_id[n++] = c;
+    }
+    s_game_id[named ? n : 0u] = '\0';
+}
+
+static int game_id_text(const uint8_t* p, size_t len) {
+    if (!len || len >= BOOT_STATE_GAME_ID_CAP) return 0;
+    for (size_t i = 0; i < len; i++)
+        if (p[i] < 0x20u || p[i] > 0x7eu) return 0;
+    return 1;
+}
+
+/* The next letter or digit, upper case; 0 at the end. */
+static char game_id_next(const char** p) {
+    while (**p) {
+        const char c = *(*p)++;
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) return c;
+        if (c >= 'a' && c <= 'z') return (char)(c - 'a' + 'A');
+    }
+    return 0;
+}
+
 int boot_state_resume_sections_enabled(void) {
 #ifdef PSX_NO_DEBUG_TOOLS
     return 0;
@@ -754,6 +784,10 @@ static int write_data_version_section(BsOut* o) {
            write_section(o, BS_SEC_DATA_VERSION, b, sizeof b);
 }
 
+static int write_game_section(BsOut* o) {
+    return write_section(o, BS_SEC_GAME, s_game_id, strlen(s_game_id));
+}
+
 static int write_cards_section(BsOut* o) {
     uint8_t b[BS_CARDS_BYTES];
     PstW w;
@@ -816,6 +850,8 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
                       (psx_guest_cycle_scale_config() != 1u ? 1u : 0u) +
                       (resume ? BS_RESUME_SECTIONS : 0u);
     if (!o->no_zlib) ++h.section_count; /* files, not ring snapshots */
+    const int name_game = !o->no_zlib && s_game_id[0];
+    if (name_game) ++h.section_count;
     if (o->cards) ++h.section_count;
     if (s_memory_data_version) ++h.section_count;
 
@@ -838,6 +874,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
 
     ok = write_header_le(o, &h);
 
+    if (ok && name_game) ok = write_game_section(o); /* first: boot_state_other_game */
     if (ok) ok = write_cpu_section(o, cpu);
     if (ok) ok = write_section(o, BS_SEC_RAM,  memory_get_ram_ptr(),        memory_get_ram_bytes());
     if (ok) ok = write_section(o, BS_SEC_SPAD, memory_get_scratchpad_ptr(), SPAD_SIZE);
@@ -1400,6 +1437,7 @@ static int validate_section(uint32_t tag, const uint8_t* p, uint32_t len) {
     case BS_SEC_SPUCD:  return spu_cd_snapshot_validate(p, len);
     case BS_SEC_SPUKEPT: return spu_kept_snapshot_validate(p, len);
     case BS_SEC_CARDS:  return len == BS_CARDS_BYTES;
+    case BS_SEC_GAME:   return game_id_text(p, len);
     case BS_SEC_DATA_VERSION: return len == BS_DATA_VERSION_BYTES;
     case BS_SEC_CPU_EXEC: {
         DirtyRamLoadDelay d;
@@ -1614,6 +1652,42 @@ static int boot_state_explain_layout(const uint8_t* file, size_t file_len,
     return 1;
 }
 
+int boot_state_other_game(const uint8_t* file, size_t file_len, char* id, size_t cap) {
+    char saved[BOOT_STATE_GAME_ID_CAP];
+    const uint8_t* p;
+    const char *was = saved, *now = s_game_id;
+    uint32_t tag, flags;
+    uint64_t len;
+    char c;
+    PstR r;
+    if (id && cap) id[0] = '\0';
+    if (!file || file_len < BOOT_STATE_HEADER_WIRE_BYTES + 16u || !s_game_id[0]) return 0;
+    p = file + BOOT_STATE_HEADER_WIRE_BYTES;
+    pst_r_init(&r, p, 16);
+    if (!pst_r_u32(&r, &tag) || !pst_r_u32(&r, &flags) || !pst_r_u64(&r, &len) ||
+        tag != BS_SEC_GAME || flags || len > file_len - BOOT_STATE_HEADER_WIRE_BYTES - 16u ||
+        !game_id_text(p + 16, (size_t)len))
+        return 0;
+    memcpy(saved, p + 16, (size_t)len);
+    saved[len] = '\0';
+    do {
+        c = game_id_next(&was);
+        if (c != game_id_next(&now)) {
+            if (id && cap) snprintf(id, cap, "%s", saved);
+            return 1;
+        }
+    } while (c);
+    return 0;
+}
+
+static void boot_state_check_game(const uint8_t* file, size_t file_len,
+                                  char* reason, size_t reason_cap) {
+    char id[BOOT_STATE_GAME_ID_CAP], part[160];
+    if (!boot_state_other_game(file, file_len, id, sizeof id)) return;
+    snprintf(part, sizeof part, "game=%s(want %s)", id, s_game_id);
+    boot_state_append_reason(reason, reason_cap, part);
+}
+
 int boot_state_check_buffer(const uint8_t* file, size_t file_len,
                             uint32_t bios_checksum, uint32_t entry_pc,
                             char* reason, size_t reason_cap) {
@@ -1683,6 +1757,7 @@ int boot_state_check_buffer(const uint8_t* file, size_t file_len,
                  (unsigned)h.entry_pc, (unsigned)entry_pc);
         boot_state_append_reason(reason, reason_cap, part);
     }
+    boot_state_check_game(file, file_len, reason, reason_cap);
     if (h.codegen_hash != (uint32_t)PSX_OVERLAY_CODEGEN_HASH) {
         snprintf(part, sizeof(part), "codegen_hash=%08X(want %08X)",
                  (unsigned)h.codegen_hash,
@@ -1738,6 +1813,7 @@ int boot_state_check_buffer_any_build(const uint8_t* file, size_t file_len,
     } while (0)
     BS_MUST_MATCH("bios", h.bios_checksum, bios_checksum);
     BS_MUST_MATCH("entry", h.entry_pc, entry_pc);
+    boot_state_check_game(file, file_len, why, sizeof why);
     BS_MUST_MATCH("build_record", saved.build[0], now[0]);
     BS_MUST_MATCH("format_revision", saved.build[1], now[1]);
     BS_MUST_MATCH("enhanced_profile", saved.build[2], now[2]);

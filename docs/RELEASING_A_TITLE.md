@@ -88,6 +88,12 @@ fits the new one. All of these must match:
 - the address the game resumes at, which must be in game memory. A save made
   while the BIOS runs waits up to half a second for game code.
 
+A state file names its game by `[game] id`, so keep that id the same between
+releases (only its letters and digits count). Older states have no name and are
+matched by the game's start address alone. File names also use that address: two
+games that share it still need separate save folders, or each overwrites the
+other's slots.
+
 Otherwise the state is refused and the running game does not change. The log says
 what differs, and `savestate_slot_compatible()` (`savestate.h`) gives the same
 text for one slot, so a menu can mark such states. Netplay, rewind, input
@@ -95,6 +101,7 @@ recordings and checkpoints always need the exact build.
 
 | In the log | What differs |
 | --- | --- |
+| `game=` | the state names another game's `[game] id` |
 | `no_build_record` | the state is from before the build record existed |
 | `format_revision=`, `version=` | the save format |
 | `enhanced_profile=`, `codegen_flavor=`, `implementation_tag=` | how the game code runs |

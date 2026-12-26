@@ -71,6 +71,12 @@ int boot_state_save_with_cards(const CPUState* cpu, uint32_t bios, uint32_t entr
     if (cards) memcpy(s_saved_cards, cards, sizeof(s_saved_cards));
     return 1;
 }
+static int s_other_game;
+int boot_state_other_game(const uint8_t* file, size_t size, char* id, size_t cap) {
+    if (!s_other_game || size != 10 || memcmp(file, "stub state", 10)) return 0;
+    snprintf(id, cap, "TEST-00002");
+    return 1;
+}
 int boot_state_loaded_cards(uint64_t cards[2]) {
     memcpy(cards, s_saved_cards, sizeof(s_saved_cards));
     return s_saved_cards_known;
@@ -332,6 +338,19 @@ static void disc_change_then_relaunch(CPUState* cpu) {
     /* What is saved next is named for the disc now in the drive. */
     CHECK(savestate_slot_path(2, path, sizeof(path)) && strstr(path, "_disc2_slot02.pst"));
     unplant(2, 2);
+}
+
+/* Refused by name, before the disc or the machine changes. */
+static void state_of_a_different_game(CPUState* cpu) {
+    s_other_game = 1;
+    plant(2, 4, T_NEW);
+    launch(1, 2);
+    CHECK(!load(cpu, 4) && cpu->pc == 0x80010000u);
+    CHECK(!strcmp(s_refusal, "This state is from another game (TEST-00002)"));
+    CHECK(!s_begin_calls && s_mounted == 1 && !s_rollbacks && !s_notify_failed && !s_loaded_path[0]);
+    s_other_game = 0;
+    CHECK(load(cpu, 4) && s_mounted == 2);
+    unplant(2, 4);
 }
 
 static void host_side_of_a_load(CPUState* cpu) {
@@ -738,6 +757,7 @@ int main(int argc, char** argv) {
 
     disc_change_then_relaunch(&cpu);
     own_disc_wins(&cpu);
+    state_of_a_different_game(&cpu);
     host_side_of_a_load(&cpu);
     nonidentity_program_tokens(&cpu);
     newest_other_disc();

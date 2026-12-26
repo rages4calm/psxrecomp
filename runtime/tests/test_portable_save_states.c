@@ -140,6 +140,75 @@ static void data_version_of_the_state(CPUState *cpu)
     assert(psx_mod_memory_data_version() == 0);
 }
 
+static void other_game(CPUState *cpu, const char *want)
+{
+    char reason[256], id[BOOT_STATE_GAME_ID_CAP];
+    const int restores = device_restores;
+    assert(boot_state_other_game(image, 128, id, sizeof id) && !strcmp(id, "SLUS-00001"));
+    assert(!boot_state_check_buffer(image, image_len, TEST_BIOS, TEST_ENTRY, reason, sizeof reason));
+    assert(!strcmp(reason, want));
+    assert(!boot_state_check_buffer(image, 256, TEST_BIOS, TEST_ENTRY, reason, sizeof reason));
+    assert(!strcmp(reason, want));       /* the header check of a file sees it too */
+    from_another_build();
+    refused(TEST_BIOS, TEST_ENTRY, want);
+    assert(!boot_state_load_buffer(image, image_len, TEST_BIOS, TEST_ENTRY, cpu));
+    assert(device_restores == restores);
+}
+
+/* Two games with one entry PC keep their states apart. */
+static void game_of_the_state(CPUState *cpu)
+{
+    static const char *const same[] = {"SLUS-00001", "slus_000.01", "SLUS00001", "", NULL};
+    uint8_t *raw = NULL;
+    size_t raw_len, offset, framed;
+    char id[BOOT_STATE_GAME_ID_CAP], text[200];
+
+    /* An unnamed state, as every older one is, loads in any game. */
+    save(cpu);
+    assert(!test_find_section(image, image_len, BS_SEC_GAME, &offset, &framed));
+    boot_state_set_game("SLUS-00001");
+    assert(!boot_state_other_game(image, image_len, id, sizeof id) && !id[0]);
+    assert(boot_state_load_buffer(image, image_len, TEST_BIOS, TEST_ENTRY, cpu));
+
+    /* Files name the game; rewind steps do not. */
+    assert(boot_state_save_buffer_raw(cpu, TEST_BIOS, TEST_ENTRY, &raw, &raw_len));
+    assert(!test_find_section(raw, raw_len, BS_SEC_GAME, &offset, &framed));
+    free(raw);
+    save(cpu);
+    assert(test_find_section(image, image_len, BS_SEC_GAME, &offset, &framed));
+    assert(offset == BOOT_STATE_HEADER_WIRE_BYTES);
+    for (unsigned i = 0; i < sizeof same / sizeof *same; i++) {
+        boot_state_set_game(same[i]);
+        assert(!boot_state_other_game(image, image_len, id, sizeof id));
+        assert(boot_state_load_buffer(image, image_len, TEST_BIOS, TEST_ENTRY, cpu));
+        from_another_build();
+        assert(accepted(TEST_BIOS, TEST_ENTRY));
+    }
+    boot_state_set_game("SLPS-00002");
+    other_game(cpu, "game=SLUS-00001(want SLPS-00002)");
+    boot_state_set_game("SLUS-000012");
+    other_game(cpu, "game=SLUS-00001(want SLUS-000012)");
+
+    /* A build that does not know the part loads the state as before. */
+    memcpy(work, image, image_len);
+    u32(work + offset, 0x7f000001u);
+    assert(boot_state_load_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, cpu));
+    /* Text that is no id is a damaged file. */
+    memcpy(work, image, image_len);
+    work[offset + 16] = 1;
+    assert(!boot_state_load_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, cpu));
+    assert(!boot_state_other_game(image, offset + 16 + 3, id, sizeof id));   /* cut short */
+    assert(!boot_state_other_game(NULL, 0, NULL, 0));
+
+    /* A very long id is cut the same way each time. */
+    memset(text, 'A', sizeof text);
+    text[sizeof text - 1] = '\0';
+    boot_state_set_game(text);
+    save(cpu);
+    assert(boot_state_load_buffer(image, image_len, TEST_BIOS, TEST_ENTRY, cpu));
+    boot_state_set_game(NULL);
+}
+
 int main(void)
 {
     CPUState cpu = {0};
@@ -234,6 +303,7 @@ int main(void)
     cpu.pc = 0x80050044u;
     cards_of_the_state(&cpu, "portable_cards.pst");
     data_version_of_the_state(&cpu);
+    game_of_the_state(&cpu);
 
     free(image);
     free(work);

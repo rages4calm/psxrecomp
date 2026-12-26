@@ -123,6 +123,8 @@ enum {
                                     for voices whose SPU RAM was replaced; layout
                                     in spu.c. Written only when there are some.
                                     A build without it plays from SPU RAM. */
+    BS_SEC_GAME = 0x454D4147, /* "GAME": the game's id (boot_state_set_game), as text.
+                                 Files only, and always the first section there. */
     BS_SEC_CARDS = 0x44524143, /* "CARD", 2 u64: content of both memory cards when
                                   a player saved, as memcard_content_id. The
                                   cards themselves are never part of a state. */
@@ -172,6 +174,16 @@ enum {
  * byte what it was without the feature. Loads apply the sections whenever
  * a state has them. */
 int  boot_state_resume_sections_enabled(void);
+
+/* The running game's id, such as "SLUS-01234". Two games can share an entry PC,
+ * so a state file names its game and another game refuses it. Only the letters
+ * and digits count. A state without an id, or a game without one, is not
+ * refused for it. NULL or "" clears it. */
+void boot_state_set_game(const char* id);
+#define BOOT_STATE_GAME_ID_CAP 64u
+/* 1 when the start of a state file names another game than the running one;
+ * its id goes to `id`. 128 bytes of the file are enough. */
+int  boot_state_other_game(const uint8_t* file, size_t file_len, char* id, size_t cap);
 
 /* Save a COMPLETE snapshot at game handoff. Returns 1 on success. */
 int  boot_state_save(const CPUState* cpu, uint32_t bios_checksum,

@@ -25781,6 +25781,7 @@ session_reboot:
                 ? PSXRecompV4::disc_roster_program_set_position(
                       g_program_discs, selected_disc_index)
                 : (game_discs.size() > 1 ? selected_disc_index : 0));
+        boot_state_set_game(game_id.c_str());
         savestate_configure(memcard_dir.string().c_str(),
                             memory_get_bios_checksum(), game_entry_pc,
                             bios_token, openbios_ws);
