@@ -3681,6 +3681,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(spu_keep_playing_test tests/test_spu_keep_playing.c)
     target_include_directories(spu_keep_playing_test PRIVATE include)
     add_test(NAME spu_keep_playing_test COMMAND spu_keep_playing_test)
+    # A quieter voice or CD: heard dry and in the reverb, unseen by the guest.
+    add_executable(spu_voice_gain_test tests/test_spu_voice_gain.c)
+    target_include_directories(spu_voice_gain_test PRIVATE include)
+    add_test(NAME spu_voice_gain_test COMMAND spu_voice_gain_test)
 
     add_executable(spu_gaussian_test tests/test_spu_gaussian.c)
     target_include_directories(spu_gaussian_test PRIVATE include)

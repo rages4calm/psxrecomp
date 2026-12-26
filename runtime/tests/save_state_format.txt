@@ -89,7 +89,7 @@ spu.c:spu_snapshot_bytes 2be84246f2cf67ad
 spu.c:spu_snapshot_len_ok eedde009de7679f8
 spu.c:spu_snapshot_validate 7bf6c1284bbdd736
 spu.c:spu_snapshot_write 1a60b2f182c82d5e
-spu.c:spu_snapshot_read 4346975722301ff7
+spu.c:spu_snapshot_read 51ded174329064f0
 spu.c:spu_cd_snapshot_bytes 2f610cdc0bb58f13
 spu.c:spu_cd_snapshot_write e4dec1d6c779bb25
 spu.c:spu_cd_snapshot_validate 27faa8b26b16c604

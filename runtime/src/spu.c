@@ -124,6 +124,23 @@ static int32_t  rev_out_r;
  * inside these rings, so each write runs the IRQ check. */
 static uint32_t capture_pos;
 
+/* ---- Host volume of a voice and of CD audio (spu_set_voice_gain) --------- *
+ * What the player hears, and nothing else: no guest-visible value, snapshot or
+ * digest sees it. The reverb's work area is SPU RAM, which the guest can read,
+ * so the reverb of the quieter mix has a work area of its own and runs beside
+ * the console's. Only while something is turned down, and after that until the
+ * two sound the same again. */
+#define SPU_GAIN_CD   SPU_VOICE_COUNT        /* index after the voices */
+#define SPU_GAIN_STEP 19                     /* a sample: 0 to 4096 in 5 ms */
+static uint16_t gain_cut[SPU_VOICE_COUNT + 1];      /* 4096 - gain, as set */
+static uint16_t gain_cut_now[SPU_VOICE_COUNT + 1];  /* on its way there */
+static int      mix_apart;                   /* the second reverb runs */
+static int      mix_restored;                /* a snapshot was read since its last step */
+static uint32_t mix_base, mix_same;          /* its work area; steps it sounded the same */
+static uint8_t  mix_ram[SPU_RAM_SIZE];
+static int32_t  mix_hold_l, mix_hold_r, mix_out_l, mix_out_r;
+static uint8_t *rev_ram = spu_ram;           /* the work area reverb_step uses */
+
 /* ---- Volume sweep envelopes ---------------------------------------------
  * Every volume register (24 voices x L/R + main L/R) is either DIRECT
  * (bit15=0: effective volume = signed bits14-0 << 1) or a live SWEEP
@@ -776,6 +793,7 @@ static void capture_write(uint32_t base, int16_t s) {
     spu_irq_check(a, 2u);
     spu_ram[a]      = (uint8_t)((uint16_t)s & 0xFFu);
     spu_ram[a + 1u] = (uint8_t)(((uint16_t)s >> 8) & 0xFFu);
+    if (mix_apart) memcpy(mix_ram + a, spu_ram + a, 2u);
 }
 
 /* ---- Reverb engine -------------------------------------------------------
@@ -843,8 +861,8 @@ static uint32_t rev_ea(uint32_t reg_addr, int32_t bias) {
 
 static int16_t rev_read(uint32_t reg_addr, int32_t bias) {
     uint32_t a = rev_ea(reg_addr, bias);
-    spu_irq_check(a, 2u);
-    return (int16_t)((uint16_t)spu_ram[a] | ((uint16_t)spu_ram[a + 1u] << 8));
+    if (rev_ram == spu_ram) spu_irq_check(a, 2u);
+    return (int16_t)((uint16_t)rev_ram[a] | ((uint16_t)rev_ram[a + 1u] << 8));
 }
 
 /* Work-area store, saturated to signed 16-bit. Writes (and their IRQ
@@ -856,9 +874,9 @@ static void rev_write(uint32_t reg_addr, int32_t v, int wren) {
     if (!wren) return;
     uint32_t a = rev_ea(reg_addr, 0);
     int16_t  s = clamp16(v);
-    spu_irq_check(a, 2u);
-    spu_ram[a]      = (uint8_t)((uint16_t)s & 0xFFu);
-    spu_ram[a + 1u] = (uint8_t)(((uint16_t)s >> 8) & 0xFFu);
+    if (rev_ram == spu_ram) spu_irq_check(a, 2u);
+    rev_ram[a]      = (uint8_t)((uint16_t)s & 0xFFu);
+    rev_ram[a + 1u] = (uint8_t)(((uint16_t)s >> 8) & 0xFFu);
 }
 
 /* One documented reverb step at 22050 Hz. `in_l`/`in_r` are the reverb-send
@@ -964,6 +982,104 @@ static void reverb_step(int32_t in_l, int32_t in_r, int wren) {
  * call site in spu_render) if a better-documented filter emerges. */
 static inline int32_t rev_reconstruct(int32_t prev_step, int32_t cur_step) {
     return (prev_step + cur_step) >> 1;
+}
+
+static int gain_any(void) {
+    for (int i = 0; i <= SPU_GAIN_CD; i++) if (gain_cut[i] | gain_cut_now[i]) return 1;
+    return 0;
+}
+
+/* No spu_catch_up() here: it can raise the SPU's IRQ, and its moment must not
+ * depend on a volume slider. The samples still owed get the new gain too. */
+static void gain_set(int i, unsigned q12, int at_once) {
+    gain_cut[i] = (uint16_t)(q12 < 4096u ? 4096u - q12 : 0u);
+    if (at_once) gain_cut_now[i] = gain_cut[i];
+}
+
+void spu_set_voice_gain(unsigned voice, unsigned q12) {
+    if (voice >= SPU_VOICE_COUNT) return;
+    /* Silent now, or keyed on since the last sample: there is nothing to click. */
+    gain_set((int)voice, q12, !voices[voice].active || !voices[voice].env_level);
+}
+void spu_set_cd_gain(unsigned q12) { gain_set(SPU_GAIN_CD, q12, !cd_frame_count); }
+
+static inline int32_t gain_of(int i, int32_t sample) {
+    return (sample * (4096 - (int32_t)gain_cut_now[i])) >> 12;
+}
+
+/* Before a block: start the second reverb where the console's is. */
+static void mix_begin(void) {
+    const uint32_t base = rev_mbase();
+    if (!mix_apart && gain_any()) {
+        memcpy(mix_ram, spu_ram, sizeof mix_ram);
+        mix_hold_l = rev_in_hold_l; mix_hold_r = rev_in_hold_r;
+        mix_out_l = rev_out_l; mix_out_r = rev_out_r;
+        mix_apart = 1;
+        mix_same = 0;
+    } else if (mix_apart && mix_restored) {
+        /* A rollback or a state of the same place: what rings goes on. The
+         * console's would ring with what the player turned down. */
+        memcpy(mix_ram, spu_ram, base);
+        if (mix_base != base) {
+            memset(mix_ram + base, 0, SPU_RAM_SIZE - base);
+            mix_hold_l = mix_hold_r = mix_out_l = mix_out_r = 0;
+        }
+        mix_same = 0;
+    }
+    mix_base = base;
+    mix_restored = 0;
+}
+
+/* Before each sample. */
+static void mix_ramp(void) {
+    for (int i = 0; i <= SPU_GAIN_CD; i++) {
+        const int by = (int)gain_cut[i] - (int)gain_cut_now[i];
+        gain_cut_now[i] = (uint16_t)(gain_cut_now[i] + (by > SPU_GAIN_STEP ? SPU_GAIN_STEP
+                                                      : by < -SPU_GAIN_STEP ? -SPU_GAIN_STEP : by));
+    }
+}
+
+/* The second reverb's step, before the console's moves rev_cur on. */
+static void mix_reverb_step(int32_t in_l, int32_t in_r, int wren) {
+    const uint32_t cur = rev_cur;
+    const int32_t out_l = rev_out_l, out_r = rev_out_r;
+    rev_ram = mix_ram;
+    reverb_step(in_l, in_r, wren);
+    rev_ram = spu_ram;
+    mix_out_l = rev_out_l; mix_out_r = rev_out_r;
+    rev_out_l = out_l; rev_out_r = out_r;
+    rev_cur = cur;
+}
+
+/* One output frame of reverb: the engine runs one step per TWO output frames
+ * (22050 Hz). send: what goes into the console's reverb. heard: the same with
+ * the host's gains, on return the reverb to hear. */
+static void reverb_frame(int32_t send_l, int32_t send_r, int32_t *heard_l, int32_t *heard_r, int wren) {
+    if (rev_phase == 0) {
+        /* First frame of the pair: hold the input, output the most recent
+         * engine result. */
+        rev_in_hold_l = send_l;
+        rev_in_hold_r = send_r;
+        if (mix_apart) { mix_hold_l = *heard_l; mix_hold_r = *heard_r; }
+        *heard_l = mix_apart ? mix_out_l : rev_out_l;
+        *heard_r = mix_apart ? mix_out_r : rev_out_r;
+        rev_phase = 1;
+        return;
+    }
+    const int32_t prev_l = mix_apart ? mix_out_l : rev_out_l;
+    const int32_t prev_r = mix_apart ? mix_out_r : rev_out_r;
+    if (mix_apart)
+        mix_reverb_step(clamp16((mix_hold_l + *heard_l) >> 1), clamp16((mix_hold_r + *heard_r) >> 1), wren);
+    reverb_step(clamp16((rev_in_hold_l + send_l) >> 1), clamp16((rev_in_hold_r + send_r) >> 1), wren);
+    *heard_l = rev_reconstruct(prev_l, mix_apart ? mix_out_l : rev_out_l);
+    *heard_r = rev_reconstruct(prev_r, mix_apart ? mix_out_r : rev_out_r);
+    rev_phase = 0;
+    if (mix_apart) {
+        /* The same for as long as the work area takes to go round once. */
+        const int same = abs32(mix_out_l - rev_out_l) <= 1 && abs32(mix_out_r - rev_out_r) <= 1 && !gain_any();
+        mix_same = same ? mix_same + 1u : 0u;
+        if (mix_same > (SPU_RAM_SIZE - rev_mbase()) / 2u) mix_apart = 0;
+    }
 }
 
 /* ---- Verified-enhancement shadow tap (opt-in; see spu_shadow.{h,c}) ------
@@ -1169,6 +1285,7 @@ static void key_on(uint32_t mask) {
         uint32_t bank=v->pending_bank;
         memset(v, 0, sizeof(*v));
         kept_drop(i);
+        gain_cut_now[i] = gain_cut[i];
         v->sample_bank=bank;
         v->active = 1;
         /* Address registers count 8-byte units and ADPCM blocks are 16 bytes
@@ -1324,6 +1441,9 @@ void spu_init(void) {
     rev_out_l = 0;
     rev_out_r = 0;
     capture_pos = 0;
+    memset(gain_cut, 0, sizeof gain_cut);
+    memset(gain_cut_now, 0, sizeof gain_cut_now);
+    mix_apart = mix_restored = 0;
     memset(sweep_voice_env, 0, sizeof(sweep_voice_env));
     memset(sweep_main_env, 0, sizeof(sweep_main_env));
     s_event_idx = 0;
@@ -1357,6 +1477,7 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
     uint32_t eon = (uint32_t)spu_regs[reg_index(0x1F801D98u)]
                  | ((uint32_t)spu_regs[reg_index(0x1F801D9Au)] << 16);
 
+    mix_begin();
     int any_voice = 0;
     int mix_voices=SPU_VOICE_COUNT+(private_enabled?SPU_PRIVATE_VOICES:0);
     if (enabled) {
@@ -1400,6 +1521,9 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
             int32_t mix_r = 0;
             int32_t rev_send_l = 0;
             int32_t rev_send_r = 0;
+            int32_t wet_l = 0;    /* the same with the host's gains, then its reverb */
+            int32_t wet_r = 0;
+            if (mix_apart) mix_ramp();
             int16_t main_l = chan_volume(spu_regs[reg_index(0x1F801D80u)],
                                         &sweep_main_env[0]);
             int16_t main_r = chan_volume(spu_regs[reg_index(0x1F801D82u)],
@@ -1425,11 +1549,19 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
             if (cd_on) {
                 int32_t ccl = ((int32_t)cd_l * cd_vol_l) >> 15;
                 int32_t ccr = ((int32_t)cd_r * cd_vol_r) >> 15;
-                mix_l += ccl;
-                mix_r += ccr;
                 if (cd_rev) {
                     rev_send_l += ccl;
                     rev_send_r += ccr;
+                }
+                if (mix_apart) {
+                    ccl = gain_of(SPU_GAIN_CD, ccl);
+                    ccr = gain_of(SPU_GAIN_CD, ccr);
+                }
+                mix_l += ccl;
+                mix_r += ccr;
+                if (cd_rev) {
+                    wet_l += ccl;
+                    wet_r += ccr;
                 }
             }
 
@@ -1442,27 +1574,9 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
 
             noise_clock(ctrl);
 
-            {
-                int32_t wet_l, wet_r;
-                if (rev_phase == 0) {
-                    rev_in_hold_l = rev_send_l;
-                    rev_in_hold_r = rev_send_r;
-                    wet_l = rev_out_l;
-                    wet_r = rev_out_r;
-                    rev_phase = 1;
-                } else {
-                    int32_t prev_l = rev_out_l;
-                    int32_t prev_r = rev_out_r;
-                    reverb_step(clamp16((rev_in_hold_l + rev_send_l) >> 1),
-                                clamp16((rev_in_hold_r + rev_send_r) >> 1),
-                                rev_wren);
-                    wet_l = rev_reconstruct(prev_l, rev_out_l);
-                    wet_r = rev_reconstruct(prev_r, rev_out_r);
-                    rev_phase = 0;
-                }
-                mix_l += wet_l;
-                mix_r += wet_r;
-            }
+            reverb_frame(rev_send_l, rev_send_r, &wet_l, &wet_r, rev_wren);
+            mix_l += wet_l;
+            mix_r += wet_r;
 
             mix_l = clamp16(mix_l);
             mix_r = clamp16(mix_r);
@@ -1509,6 +1623,9 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
             int32_t voice_r = 0;
             int32_t rev_send_l = 0;
             int32_t rev_send_r = 0;
+            int32_t wet_l = 0;    /* the same with the host's gains, then its reverb */
+            int32_t wet_r = 0;
+            if (mix_apart) mix_ramp();
             int16_t v1_out = 0;   /* voice 1 post-envelope output (capture) */
             int16_t v3_out = 0;   /* voice 3 post-envelope output (capture) */
 
@@ -1537,18 +1654,31 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
                         /* Tap keeps its historical 1.14 volume scale. */
                         t->vol_l = (int16_t)(vl >> 1);
                         t->vol_r = (int16_t)(vr >> 1);
+                        if (mix_apart && v < SPU_VOICE_COUNT) {
+                            t->vol_l = (int16_t)gain_of(v, t->vol_l);
+                            t->vol_r = (int16_t)gain_of(v, t->vol_r);
+                        }
                     }
                     if (!s) continue;
                     int32_t cl = ((int32_t)s * vl) >> 15;
                     int32_t cr = ((int32_t)s * vr) >> 15;
-                    voice_l += cl;
-                    voice_r += cr;
                     /* Per-voice reverb send: EON voices feed the reverb input
                      * bus with their post-envelope, post-voice-volume output. */
-                    if (v<SPU_VOICE_COUNT?(eon & (1u << v)):
-                            (private_modes[v-SPU_VOICE_COUNT]&2u)) {
+                    const int sends = v<SPU_VOICE_COUNT?(eon & (1u << v)) != 0:
+                            (private_modes[v-SPU_VOICE_COUNT]&2u) != 0;
+                    if (sends) {
                         rev_send_l += cl;
                         rev_send_r += cr;
+                    }
+                    if (mix_apart && v < SPU_VOICE_COUNT) {
+                        cl = gain_of(v, cl);
+                        cr = gain_of(v, cr);
+                    }
+                    voice_l += cl;
+                    voice_r += cr;
+                    if (sends) {
+                        wet_l += cl;
+                        wet_r += cr;
                     }
                 }
             }
@@ -1574,11 +1704,19 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
             if (cd_on) {
                 int32_t ccl = ((int32_t)cd_l * cd_vol_l) >> 15;
                 int32_t ccr = ((int32_t)cd_r * cd_vol_r) >> 15;
-                mix_l += ccl;
-                mix_r += ccr;
                 if (cd_rev) {
                     rev_send_l += ccl;
                     rev_send_r += ccr;
+                }
+                if (mix_apart) {
+                    ccl = gain_of(SPU_GAIN_CD, ccl);
+                    ccr = gain_of(SPU_GAIN_CD, ccr);
+                }
+                mix_l += ccl;
+                mix_r += ccr;
+                if (cd_rev) {
+                    wet_l += ccl;
+                    wet_r += ccr;
                 }
             }
 
@@ -1603,36 +1741,15 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
              * sample cycle is undocumented). */
             noise_clock(ctrl);
 
-            /* Reverb: the engine runs one step per TWO output frames
-             * (22050 Hz). The engine always steps while the SPU is enabled —
+            /* Reverb. The engine always steps while the SPU is enabled —
              * SPUCNT bit 7 gates only its work-area WRITES (reads, IRQ
              * checks on those reads, address advance and output still
              * happen), so a frozen work area keeps ringing through vLOUT
              * until the game silences it. See rev_reconstruct for the
              * 22.05 <-> 44.1 kHz boundary model. */
-            {
-                int32_t wet_l, wet_r;
-                if (rev_phase == 0) {
-                    /* First frame of the pair: hold the input, output the
-                     * most recent engine result. */
-                    rev_in_hold_l = rev_send_l;
-                    rev_in_hold_r = rev_send_r;
-                    wet_l = rev_out_l;
-                    wet_r = rev_out_r;
-                    rev_phase = 1;
-                } else {
-                    int32_t prev_l = rev_out_l;
-                    int32_t prev_r = rev_out_r;
-                    reverb_step(clamp16((rev_in_hold_l + rev_send_l) >> 1),
-                                clamp16((rev_in_hold_r + rev_send_r) >> 1),
-                                rev_wren);
-                    wet_l = rev_reconstruct(prev_l, rev_out_l);
-                    wet_r = rev_reconstruct(prev_r, rev_out_r);
-                    rev_phase = 0;
-                }
-                mix_l += wet_l;
-                mix_r += wet_r;
-            }
+            reverb_frame(rev_send_l, rev_send_r, &wet_l, &wet_r, rev_wren);
+            mix_l += wet_l;
+            mix_r += wet_r;
 
             /* The 16-bit mix bus saturates BEFORE the main volume applies
              * (documented mixer order: sum -> saturate -> main volume). */
@@ -1974,6 +2091,7 @@ void spu_write(uint32_t addr, uint32_t value) {
                 if (transfer_addr + 1 < SPU_RAM_SIZE) {
                     spu_ram[transfer_addr]     = (uint8_t)(value & 0xFF);
                     spu_ram[transfer_addr + 1] = (uint8_t)((value >> 8) & 0xFF);
+                    if (mix_apart) memcpy(mix_ram + transfer_addr, spu_ram + transfer_addr, 2u);
                 }
                 transfer_addr = (transfer_addr + 2) % SPU_RAM_SIZE;
             }
@@ -2001,6 +2119,7 @@ void spu_dma_write(uint32_t word) {
         spu_ram[transfer_addr + 1] = (uint8_t)((word >> 8) & 0xFF);
         spu_ram[transfer_addr + 2] = (uint8_t)((word >> 16) & 0xFF);
         spu_ram[transfer_addr + 3] = (uint8_t)((word >> 24) & 0xFF);
+        if (mix_apart) memcpy(mix_ram + transfer_addr, spu_ram + transfer_addr, 4u);
     }
     transfer_addr = (transfer_addr + 4) % SPU_RAM_SIZE;
 }
@@ -2369,6 +2488,8 @@ int spu_snapshot_read(const uint8_t *p, uint32_t len) {
         s_clock_carry = 0;
         s_clock_valid = 1;
     }
+    memcpy(gain_cut_now, gain_cut, sizeof gain_cut_now);   /* the title's, as they are */
+    mix_restored = 1;
     spu_output_flush();
     return 1;
 }

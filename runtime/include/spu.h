@@ -173,6 +173,19 @@ int spu_bind_next_voice_bank(unsigned voice, uint32_t bank);
  * address written after the call means SPU RAM as it is by then. Returns how
  * many voices got one. Save states carry the copies. */
 int spu_keep_playing(uint32_t spu_address, uint32_t bytes);
+/* Host volume of one hardware voice (0..23), or of CD/XA audio, for a title's
+ * music and effects sliders. q12: 4096 = unchanged (the default), 0 = silent;
+ * more counts as 4096. It scales what the player hears of the voice, dry and in
+ * the reverb, in both mixers ("Cleaner sound" too). The guest sees none of it:
+ * registers, ENVX, ENDX, IRQs, pitch modulation, the capture buffers and SPU
+ * RAM stay as they were, save states and determinism digests too. It counts
+ * from the next sample rendered and gets there in 5 ms, at once for a voice
+ * that is silent or keyed on at that moment (gain or KEYON first). Kept over a
+ * state load; spu_init sets all to 4096. Emulation thread. While all are 4096
+ * nothing extra runs; else a second reverb does. */
+#define PSX_SPU_HAS_VOICE_GAIN 1
+void spu_set_voice_gain(unsigned voice, unsigned q12);
+void spu_set_cd_gain(unsigned q12);
 /* Optional title-owned voices, independent of all 24 hardware channels.
  * Register order is VOL_L, VOL_R, PITCH, START, ADSR_LO, ADSR_HI, ENV, LOOP.
  * Mode bits: 0 noise, 1 reverb. Slots 0..23; nonzero immutable bank required.
