@@ -182,7 +182,12 @@ void player_setting_typed_set(PlayerPreferences& prefs,const std::string& id,con
     if (id=="controller.p1_deadzone") { player_deadzone_unshare(prefs); prefs.p_deadzone[0]=number; prefs.has_p_deadzone[0]=true; return; }
     if (id=="hotkeys.fast_forward_speed") { prefs.fast_forward_speed=psx_fast_forward_preference(std::strtod(value.c_str(),nullptr)); prefs.has_fast_forward_speed=true; return; }
     if (id=="hotkeys.fast_forward_mode") { prefs.fast_forward_toggle_mode=value=="toggle"; prefs.has_fast_forward_mode=true; return; }
-    if (id=="memcard.dir") { prefs.memcard_dir=std::filesystem::u8path(value); prefs.has_memcard_dir=true; return; }
+    if (id=="memcard.dir") {
+        /* Explorer's "Copy as path" puts the folder in quotation marks. */
+        const bool pasted=value.size()>2 && value.front()=='"' && value.back()=='"';
+        prefs.memcard_dir=std::filesystem::u8path(pasted?value.substr(1,value.size()-2):value);
+        prefs.has_memcard_dir=true; return;
+    }
     prefs.extra_player_settings[id]=value;
 }
 /* Back to the title's own value: the key leaves settings.toml. */

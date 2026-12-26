@@ -153,6 +153,10 @@ static void never_lost(const std::filesystem::path& path) {
                back.extra_player_settings.count("video.post_shader") &&
                back.extra_player_settings.at("video.post_shader") == "looks \"x\"",
            "special characters come back unchanged");
+    player_setting_typed_set(prefs, "memcard.dir", "\"D:/My saves\"");
+    expect(prefs.memcard_dir == std::filesystem::u8path("D:/My saves"), "a folder pasted with its quotation marks");
+    player_setting_typed_set(prefs, "memcard.dir", "my \"cards\"");
+    expect(prefs.memcard_dir == std::filesystem::u8path("my \"cards\""), "quotation marks inside a folder's name");
 }
 
 /* What the menu changed waits until settings.toml has it. */
