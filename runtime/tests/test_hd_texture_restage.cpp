@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern "C" {
@@ -56,6 +57,11 @@ void open_pack(const fs::path& root) {
     char error[512] = "";
     check(gpu_hd_textures_configure(psx_path::utf8(root).c_str(), 1, 0, error, sizeof(error)) == 1, error);
     gpu_hd_textures_bind_vram(vram.data());
+}
+unsigned long long decoded() {
+    GpuHdTextureDiag diag{};
+    gpu_hd_textures_get_diag(&diag);
+    return diag.decoded_images;
 }
 void write_replacement(const fs::path& root) {
     const fs::path file = root / "replacements" / "texupload-C16-000CA76CB9B329DC-4x2-2-0-2x2.png";
@@ -116,7 +122,22 @@ int main() {
     open_pack(root / "other");
     restore(saved);
     check(!gpu_hd_textures_residency_load(sidecar, size) && !replaced(), "a pack without the picture takes nothing");
+
+    /* The preload limit: 64 bytes hold the picture, 63 do not, 0 is no preload. */
     gpu_hd_textures_shutdown();
+    for (const size_t limit : {PSX_HD_TEXTURES_PRELOAD_DEFAULT, size_t{64}, size_t{63}, size_t{0}}) {
+        gpu_hd_textures_set_preload_limit(limit);
+        open_pack(root / "pack");
+        check(decoded() == (limit >= 64 ? 1u : 0u), "the limit decides what is decoded at the start");
+        upload_texture();
+        bool shown = false;
+        for (int i = 0; i < 2000 && !(shown = replaced()); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(shown && decoded() == 1, "a picture that was not preloaded comes when it is drawn");
+        check(gpu_hd_textures_reload(nullptr, 0) == 1 &&
+              decoded() == (limit >= 64 ? 1u : 0u), "a reload keeps to the limit");
+        gpu_hd_textures_shutdown();
+    }
     std::free(sidecar);
     fs::remove_all(root);
     if (failures) { std::fprintf(stderr, "test_hd_texture_restage: %d failure(s)\n", failures); return 1; }

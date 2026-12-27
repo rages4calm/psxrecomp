@@ -30,7 +30,7 @@ constexpr size_t kMaxParts = 64;
 /* Elective full preload of an installed pack: at most this much decoded RGBA
  * pinned across both formats, decoded by at most this many threads. Anything
  * beyond decodes on demand under the normal budget. */
-constexpr size_t kPreloadMaxBytes = size_t{512} * 1024u * 1024u;
+size_t preload_limit = PSX_HD_TEXTURES_PRELOAD_DEFAULT;
 constexpr unsigned kPreloadThreads = 4;
 struct Composition {
     std::vector<uint64_t> signature;
@@ -273,6 +273,7 @@ void dump_query(const HdTextureDrawQuery& query, int semi) {
 }
 }
 
+extern "C" void gpu_hd_textures_set_preload_limit(size_t bytes) { preload_limit = bytes; }
 extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
                                           int dump, char* error, size_t capacity) {
     if (error && capacity) error[0] = 0;
@@ -297,16 +298,16 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
             std::filesystem::create_directories(directory / "dumps");
         }
         if (!hashed_texture_pack_create(root, &next->hashed, error, capacity)) return 0;
-        if (next->replacements) {
+        if (next->replacements && preload_limit) {
             /* Replacements decoded and resident before the game draws, within
-             * kPreloadMaxBytes; the rest stays on the budgeted async path. */
+             * preload_limit; the rest stays on the budgeted async path. */
             const auto t0 = std::chrono::steady_clock::now();
             HdTexturePreloadResult dr{}, br{};
-            const int dstatus = hashed_texture_pack_preload(next->hashed, kPreloadMaxBytes,
+            const int dstatus = hashed_texture_pack_preload(next->hashed, preload_limit,
                                                           kPreloadThreads, &dr);
             int bstatus = 1;
             if (next->beetle) {
-                const size_t left = dr.bytes < kPreloadMaxBytes ? kPreloadMaxBytes - dr.bytes : 0;
+                const size_t left = dr.bytes < preload_limit ? preload_limit - dr.bytes : 0;
                 bstatus = hd_texture_pack_preload(next->beetle, left, kPreloadThreads, &br);
             }
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -320,7 +321,7 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
                              static_cast<long long>(ms),
                              (dstatus < 0 || bstatus < 0) ? " (preload error)" :
                              (dstatus == 1 && bstatus == 1) ? " (complete)" : " (partial)",
-                             dr.over_budget + br.over_budget, static_cast<unsigned>(kPreloadMaxBytes / (1024u * 1024u)),
+                             dr.over_budget + br.over_budget, static_cast<unsigned>(preload_limit / (1024u * 1024u)),
                              dr.failed + br.failed, dr.worker_errors + br.worker_errors);
         }
         /* Quiesce renderer users (GL render thread: dump_draw appends to the

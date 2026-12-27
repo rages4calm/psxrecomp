@@ -99,6 +99,11 @@ guide for the supported keys and their bounds.
 Pack artwork is supplied separately. Matching depends on native game pixels
 and palettes; a different region or revision may not match. PNG, JPEG, and static WebP are supported,
 with a maximum of 8192 pixels per side, 64 MiB encoded, and 64 MiB decoded RGBA.
+When a pack opens, up to 512 MiB of decoded pictures are loaded before the game
+draws, in file order; the rest are decoded when a draw first needs them. A
+title with a much larger pack can change that amount, or turn it off with 0,
+before it opens the pack: `gpu_hd_textures_set_preload_limit` in
+`gpu_hd_textures.h`.
 Unsupported identities, configuration features, or images fall back to the
 original artwork. Beetle-keyed RGBA replacements use their own alpha for
 coverage: zero alpha is transparent, and occupied artwork can fill holes in

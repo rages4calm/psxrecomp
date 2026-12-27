@@ -14,6 +14,13 @@ extern "C" {
  * Empty root with both options off clears the current session. */
 int gpu_hd_textures_configure(const char* root, int replacements_enabled,
                              int dump_enabled, char* error, size_t capacity);
+/* How much of a pack (decoded bytes) the next configure or reload decodes and
+ * keeps before it returns. 0: nothing, every picture is decoded when a draw
+ * first needs it. For a title whose pack is far larger than the limit, where
+ * the part that fits is not the part the player will see. Emulation thread. */
+#define PSX_HD_TEXTURES_HAS_PRELOAD_LIMIT 1
+#define PSX_HD_TEXTURES_PRELOAD_DEFAULT ((size_t)512 * 1024u * 1024u)
+void gpu_hd_textures_set_preload_limit(size_t bytes);
 /* Installer-only scan; never changes the active renderer session or user files.
  * Checks declared target and every replacement image; not full-game coverage. */
 int gpu_hd_textures_validate_install(const char* input, const char* game_id,
