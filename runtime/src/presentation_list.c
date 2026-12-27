@@ -26,6 +26,7 @@
 #include <string.h>
 
 #define VRAM_W 1024
+#define MAX_W PSX_PRESENTATION_MAX_WIDTH        /* of a native-wide picture */
 #define VRAM_H 512
 
 /* The native renderer's backdrop-stretch policy (bd_prim_gate). */
@@ -363,9 +364,9 @@ static void quad_push(int x, int y, int w, int h, const int uv[4], uint32_t colo
 }
 
 static void clip_set(PsxPresentationMaterial *m, int x0, int y0, int x1, int y1) {
-    m->clip[0] = (int16_t)(x0 < 0 ? 0 : x0 >= VRAM_W ? VRAM_W - 1 : x0);
+    m->clip[0] = (int16_t)(x0 < 0 ? 0 : x0 >= MAX_W ? MAX_W - 1 : x0);
     m->clip[1] = (int16_t)(y0 < 0 ? 0 : y0 >= VRAM_H ? VRAM_H - 1 : y0);
-    m->clip[2] = (int16_t)(x1 >= VRAM_W ? VRAM_W - 1 : x1 < -1 ? -1 : x1);
+    m->clip[2] = (int16_t)(x1 >= MAX_W ? MAX_W - 1 : x1 < -1 ? -1 : x1);
     m->clip[3] = (int16_t)(y1 >= VRAM_H ? VRAM_H - 1 : y1 < -1 ? -1 : y1);
 }
 
@@ -463,7 +464,7 @@ static void wide_state(const GrDrawState *s, Draw *d) {
     Frame *f = R.frame;
     d->where = IN_NATIVE;
     if (!s->wide_target || s->wide_width <= 0 || f->wide < 0) return;
-    if (s->wide_base != R.target.x || s->wide_width > VRAM_W || gpu_ws_local_split_source_width() ||
+    if (s->wide_base != R.target.x || s->wide_width > MAX_W || gpu_ws_local_split_source_width() ||
         (f->wide > 0 && (f->wide_width != s->wide_width || f->wide_offset != s->wide_offset)) ||
         (g_ws_bd_stretch_on && !g_ws_bd_phase_mode)) {
         f->wide = -1;
@@ -697,7 +698,7 @@ static void tap_wide_clear(const GrDrawState *s, int base_x, int y, int h, uint1
     const Rect rows = { R.target.x, y, R.target.w, h };
     if (!f || !R.have_target || base_x != R.target.x || !overlap(&rows, &R.target) || f->wide < 0) return;
     const int w = s->wide_width, margin = s->wide_offset;
-    if (w <= 0 || w > VRAM_W) return;
+    if (w <= 0 || w > MAX_W) return;
     if (f->wide > 0 && (f->wide_width != w || f->wide_offset != margin)) { f->wide = -1; return; }
     f->wide = 1; f->wide_width = w; f->wide_offset = margin;
     const Rect full = { 0, y, w, h }, left = { 0, y, margin, h }, right = { w - margin, y, margin, h };

@@ -11506,7 +11506,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
         return 1;
     /* Extra display-rate images cannot carry the host's messages and post
      * effects; a picture in place of this present gets them like any other. */
-    const int wide_eligible = g_wide_w <= VRAM_W && (presentation_wide_replace() ||
+    const int wide_eligible = g_wide_w <= PSX_PRESENTATION_MAX_WIDTH && (presentation_wide_replace() ||
         (presentation_wide_display_rate() && presentation_display_unobstructed()));
     int wide_extras = 0;
     if (wide_eligible) {

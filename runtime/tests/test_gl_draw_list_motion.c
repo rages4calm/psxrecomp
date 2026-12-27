@@ -31,7 +31,9 @@ static const GpuCommandTap *cmd_tap;
 void gpu_set_command_tap(const GpuCommandTap *tap) { cmd_tap = tap; }
 int psx_mod_gpu_dma_memory_contains(uint32_t address, uint32_t bytes) { (void)address; (void)bytes; return 0; }
 
-enum { W = 320, H = 240, WIDE = 426, OFF = 53, OT_BASE = 0x80010000 };
+enum { W = 320, H = 240, OT_BASE = 0x80010000 };
+static int WIDE = 426, OFF = 53;        /* 16:9 */
+static int s_widest = 426;              /* so far: the private target only grows */
 static int s_on, s_res, s_buf, s_wide_on, s_packet;
 static int s_deep;                      /* a scene for the depth buffer */
 static int s_post;                      /* a post effect reads mask and depth */
@@ -431,7 +433,7 @@ static void check_target_size(int w) {
     p_glBindRenderbuffer(PSXGL_RENDERBUFFER, s_pgpu_stencil);
     p_glGetRenderbufferParameteriv(PSXGL_RENDERBUFFER, 0x8D42 /* WIDTH */, &tw);
     p_glGetRenderbufferParameteriv(PSXGL_RENDERBUFFER, 0x8D43 /* HEIGHT */, &th);
-    check(tw >= w * s_res && tw <= WIDE * s_res && th >= H * s_res && th <= (H + 3) * s_res, "the private target is as large as the picture");
+    check(tw >= w * s_res && tw <= s_widest * s_res && th >= H * s_res && th <= (H + 3) * s_res, "the private target is as large as the picture");
 }
 /* A displayed picture as the post effects see it: 255 where it may glow, or
  * its depth, first of four values a pixel (all that OpenGL ES reads back).
@@ -484,7 +486,8 @@ static void compare_post_inputs(void) {
 /* Left edge, in native pixels, of the first strongly red / green run in a row
  * of an image (bottom-up or not: the row is given in image rows). */
 static double edge(const uint8_t *p, int stride, int row, int green) {
-    for (int x = 0; x < stride; ++x) {
+    /* Three screens wide, stretched backdrop shows left of the middle. */
+    for (int x = WIDE > 1024 && s_wide_on == 1 ? OFF * s_res : 0; x < stride; ++x) {
         const uint8_t *q = p + (size_t)(row * stride + x) * 4;
         if (q[green] > 100 && q[1 - green] < 60 && q[2] < 60) return (double)x / s_res;
     }
@@ -546,7 +549,7 @@ static void check_trail(void) {
         }
     printf("trail %d: margins %dx%d and %dx%d copied, step %d\n", s_trail, side[0].r.w, side[0].r.h, side[1].r.w,
            side[1].r.h, step);
-    check(s_trail > 8 || step <= 2 * s_res, "margins and middle fit together");
+    check(s_trail > 8 || WIDE > 1024 || step <= 2 * s_res, "margins and middle fit together");
     free(a); free(b);
 }
 static uint64_t run(int on, int wide, int scale, int threaded) {
@@ -562,6 +565,7 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
     psx_draw_list_vblank(0);
     check((cmd_tap != NULL) == on, "installed only when on");
     const int shift = !wide ? 0 : wide == 3 ? OFF + 7 : OFF;
+    const int stretched = wide > 1 && WIDE > 1024;      /* backdrop four times as wide covers what is measured */
     psx_present_seq_start(0);
     for (int b = 0; s_trail && b < 2; ++b) {    /* a trail starts from what is there */
         gr_set_draw_area(0, 0, 1023, 511);
@@ -612,10 +616,10 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
         printf("half way: named %.2f, unnamed %.2f\n", red - shift, green - shift);
         /* Every third packet is tagged as backdrop; without a 4:3 middle it is stretched. */
         const double still = wide >= 2 ? (60 - 160) * (double)WIDE / W + 160 : 60;
-        if (s_trail < 2) check(red - shift == 55 && fabs(green - shift - still) < 0.6, "named quad half way, unnamed as in the newer list");
+        if (s_trail < 2 && !stretched) check(red - shift == 55 && fabs(green - shift - still) < 0.6, "named quad half way, unnamed as in the newer list");
         free(p);
         /* What the window showed: as drawn, half way, as drawn. */
-        if (threaded && s_trail < 2) check_shown(3, (double[3]){ 30, 35, 40 }, shift);
+        if (threaded && s_trail < 2 && !stretched) check_shown(3, (double[3]){ 30, 35, 40 }, shift);
     }
     if (threaded) {
         /* Two flips between two presents: the same rectangle, a new picture. */
@@ -632,7 +636,7 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
         s_late = 1; vblank(); vblank(); s_late = 0;
         atomic_store(&s_go, 1); rt_drain();
         atomic_store(&s_go, 0);
-        if (on && s_trail < 2) check_shown(2, (double[2]){ 80, 85 }, shift);
+        if (on && s_trail < 2 && !stretched) check_shown(2, (double[2]){ 80, 85 }, shift);
     }
     psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF);
     psx_draw_list_vblank(0);
@@ -813,6 +817,16 @@ static void trails(void) {
     s_trail = 0;
     s_below = 1;
 }
+/* 48:9: wider than VRAM. */
+static void three_screens(void) {
+    WIDE = s_widest = 1280; OFF = 480;
+    both(1, 1, 0); both(1, 2, 1); both(2, 2, 0); both(3, 1, 1);
+    s_deep = 1; both(1, 2, 0); s_deep = 0;
+    s_trail = 1; both(1, 2, 0);
+    s_trail = 11; both(1, 1, 1);
+    s_trail = 0;
+    WIDE = 426; OFF = 53;
+}
 static void replacements(void) {
     s_hd = 1; test_hd_image = hd_picture;
     gl_renderer_set_hd_texture_mode(1);
@@ -874,6 +888,7 @@ int main(void) {
     gl_renderer_set_dithering(1);
     no_room();
     trails();
+    three_screens();
     replacements();
     const int max_dim = s_gl_max_dim;
     s_gl_max_dim = 2048;                    /* less than all of VRAM at 4x */

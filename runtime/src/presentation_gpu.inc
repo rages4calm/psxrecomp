@@ -351,6 +351,12 @@ static int presentation_wide_display_rate(void) {
     return presentation_native_display_rate() && atomic_load(&s_pgpu_wide_display_rate);
 }
 
+/* The private target holds this part of VRAM space. */
+static int pgpu_holds(int x,int y,int w,int h) {
+    return w>0 && h>0 && x>=s_pgpu_x && y>=s_pgpu_y && w<=s_pgpu_w && h<=s_pgpu_h &&
+        x-s_pgpu_x<=s_pgpu_w-w && y-s_pgpu_y<=s_pgpu_h-h;
+}
+
 static void presentation_display_arm(int w, int h, int linear, int force_4_3,
                                      const int crop[4], uint32_t shutter,
                                      int shutter_reveal, int shutter_total) {
@@ -487,7 +493,8 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
      * composed frame's fence before its blit and swap. Polling the fence from
      * the CPU only held the hand-off until expiry whenever the GPU queue was
      * waiting on the previous swap's vblank. */
-    if (!s_pgpu_output || s_display_sample.version != s_pgpu_output_version) {
+    if (!s_pgpu_output || s_display_sample.version != s_pgpu_output_version ||
+        !pgpu_holds(s_display_sample.crop[0], s_display_sample.crop[1], s_display_sample.crop[2], s_display_sample.crop[3])) {
         atomic_fetch_add(&s_dr_wait_gpu, 1);
         presentation_display_cancel();
         return 0;
@@ -539,11 +546,6 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
     presentation_display_cancel();
     return 0;
 }
-/* The private target holds this part of VRAM space. */
-static int pgpu_holds(int x,int y,int w,int h) {
-    return w>0 && h>0 && x>=s_pgpu_x && y>=s_pgpu_y && w<=s_pgpu_w && h<=s_pgpu_h &&
-        x-s_pgpu_x<=s_pgpu_w-w && y-s_pgpu_y<=s_pgpu_h-h;
-}
 static int presentation_gpu_wide_source(int x,int y,int w,int h,int repeated) {
     if (!s_pgpu_provider || !pgpu_available() || psx_openxr_session_active()) return 0;
     int crop[4] = {0};
@@ -581,7 +583,7 @@ static int s_pgpu_area[4]={0,0,VRAM_W,VRAM_H};
 static _Atomic int s_pgpu_refused;   /* the scale that area had no room for */
 void psx_presentation_gpu_set_area(int x,int y,int width,int height) {
     GL_RT_SYNC("presentation_area");
-    if(width<=0 || height<=0 || x<0 || y<0 || x>VRAM_W-width || y>VRAM_H-height) {
+    if(width<=0 || height<=0 || x<0 || y<0 || x>(x?VRAM_W:PSX_PRESENTATION_MAX_WIDTH)-width || y>VRAM_H-height) {
         x=y=0;width=VRAM_W;height=VRAM_H;
     }
     /* Fine dither counts the target's pixels in fours, natively VRAM's. */
@@ -642,8 +644,8 @@ static int pgpu_init(void) {
     }
     atomic_store(&s_pgpu_refused,0);
     s_pgpu_x=s_pgpu_area[0];s_pgpu_y=s_pgpu_area[1];
-    const int whole=s_gl_max_dim<=0 || scale<=s_gl_max_dim/VRAM_W;
-    s_pgpu_view_x=whole?0:s_pgpu_x;s_pgpu_view_w=whole?VRAM_W:s_pgpu_w;
+    const int all=s_pgpu_x+w>VRAM_W?s_pgpu_x+w:VRAM_W,whole=s_gl_max_dim<=0 || scale<=s_gl_max_dim/all;
+    s_pgpu_view_x=whole?0:s_pgpu_x;s_pgpu_view_w=whole?all:s_pgpu_w;
     return 1;
 }
 static uint64_t pgpu_snapshot_pool(PgpuVersion *pool,unsigned capacity) {
@@ -846,7 +848,7 @@ static int pgpu_validate(const PsxPresentationTriangle *tri,uint32_t count,
             ((m->flags&PSX_PRESENTATION_PLACED) && (!isfinite(m->scale_x) || m->scale_x<=0 ||
                 m->scale_x>1000 || !isfinite(m->center_x))) ||
             (m->texture_window&~0xFFFFFu) || m->clip[0]<0 || m->clip[1]<0 ||
-            m->clip[2]>=VRAM_W || m->clip[3]>=VRAM_H ||
+            m->clip[2]>=PSX_PRESENTATION_MAX_WIDTH || m->clip[3]>=VRAM_H ||
             ((m->flags&PSX_PRESENTATION_TEXTURED) && (!pgpu_version(m->texture_version) ||
                 ((m->texpage>>7)&3)==3 || m->clut_x>=VRAM_W || m->clut_y>=VRAM_H)))return 0;
         if(m->replacement.alpha_mode && (!(m->flags&PSX_PRESENTATION_TEXTURED) || m->replacement.alpha_mode<0 ||
