@@ -96,6 +96,21 @@ int main(void) {
     assert(g_wide_cur[10 * 426 + 19] == 31); /* HUD can occupy padding. */
     sw_wide_set_view(0, 77, 28, 29);
     assert(wide_dx() == 53 && rt_wide().cx1 == 0 && rt_wide().cx2 == 425);
+
+    /* A trail goes on into the margins from the other picture's, which is on a
+     * surface of its own or on the same one in other rows. */
+    for (int stacked = 0; stacked < 2; ++stacked) {
+        const int from = stacked ? 0 : 320, y = stacked ? 256 : 0;
+        sw_set_draw_area(0, 0, 1023, 511);
+        sw_wide_set_target(from);
+        sw_wide_clear(from, 0, 240, 0x0010);
+        sw_wide_set_target(0);
+        sw_wide_clear(0, y, 240, 0);
+        sw_wide_feedback_rect(from, from - 53, 1, -53, y, 53, 238, 128, 128, 128, 1, 0);
+        const uint16_t *row = g_wide_cur + (y + 5) * 426;
+        assert((row[0] & 0x7FFF) == 0x0008 && (row[52] & 0x7FFF) == 0x0008 && !row[53] && !row[425]);
+        assert(!(g_wide_cur[(y + 238) * 426] & 0x7FFF));
+    }
     puts("ws_view_anchor: geometry, edge pixels, fixed HUD, narrow-room clip, canonical identity PASS");
     return 0;
 }

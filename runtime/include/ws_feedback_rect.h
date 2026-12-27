@@ -35,4 +35,11 @@ static inline int ws_feedback_rect_spans(int32_t x, int32_t w, int32_t src_x0,
     return count;
 }
 
+/* Cut one axis of a copy to where its source of `size` pixels has something. */
+static inline int ws_feedback_rect_cut(int *src, int *dst, int *n, int size) {
+    if (*src < 0) { *dst -= *src; *n += *src; *src = 0; }
+    if (*n > size - *src) *n = size - *src;
+    return *n > 0;
+}
+
 #endif

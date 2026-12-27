@@ -18,6 +18,7 @@
 #include "presentation_gpu.h"
 #include "presentation_wide.h"
 #include "psx_memory.h"
+#include "ws_feedback_rect.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -35,7 +36,7 @@ extern int gpu_ws_background_requires_full_composite(void);
 extern int gpu_ws_local_split_source_width(void);
 
 enum { FRAMES = 6, EPOCHS = 3, MAX_DRAWS = 131072 };
-enum { SHAPE_TRI, SHAPE_LINE };
+enum { SHAPE_TRI, SHAPE_LINE, SHAPE_SIDE };     /* SIDE: a rectangle by two corners, see Side */
 enum { IN_NATIVE = 1, IN_WIDE = 2 };
 
 /* Why a frame has no in-between picture. */
@@ -61,6 +62,7 @@ typedef struct Draw {
     uint8_t wide_space;             /* x already counts wide columns */
     uint8_t fill;                   /* colour is a 5-bit GP0(02h) clear */
     uint8_t depth, depth_test;      /* z is known; the depth buffer tests it */
+    uint8_t side;                   /* SHAPE_SIDE: Frame.side it reads, u and v in its surface */
     float z[3];
     uint32_t run, clear;            /* tested: its run and depth clear, counted */
     /* A polygon's corners as the game sent them: where two are the same, the
@@ -82,6 +84,10 @@ typedef struct Command {
     uint32_t match;                 /* newer frame: 1 + the older command */
 } Command;
 typedef struct Material { PsxPresentationMaterial m; uint32_t epoch; } Material;
+/* What the trails in the wide margins read of the picture on screen, left and
+ * right: columns and rows of its native-wide surface. That picture may be drawn
+ * over before this one's in-betweens are, so a copy is kept. */
+typedef struct Side { Rect r; uint64_t version; } Side;
 
 enum { FRAME_FREE, FRAME_BUILD, FRAME_SENT, FRAME_ORPHAN };
 typedef struct Frame {
@@ -99,6 +105,8 @@ typedef struct Frame {
     uint32_t replacement_count, replacement_room;
     uint32_t draw_count, draw_room, command_count, command_room, material_count, material_room;
     uint64_t version[EPOCHS];
+    Side side[2];
+    int sides_sent;
     uint32_t epoch;
     GlPostPicture post;             /* what the post effects are told about it */
     /* GL owner: the result of pairing with an older frame. */
@@ -236,13 +244,15 @@ static void frame_drop(int why) {
     R.frame = NULL;
     if (!f) return;
     count_why(why);
-    if (f->epoch) atomic_store(&f->state, FRAME_ORPHAN);
+    if (f->epoch || f->sides_sent) atomic_store(&f->state, FRAME_ORPHAN);
     else frame_free(f);
 }
 
 static void frame_release_versions(Frame *f) {
     for (unsigned i = 0; i < EPOCHS; ++i)
         if (f->version[i]) { psx_presentation_gpu_release(f->version[i]); f->version[i] = 0; }
+    for (unsigned i = 0; i < 2; ++i)
+        if (f->side[i].version) { psx_presentation_gpu_release(f->side[i].version); f->side[i].version = 0; }
 }
 static void orphan_ready(void *user, uint64_t version) {
     Frame *f = (Frame *)user;
@@ -714,6 +724,49 @@ static void tap_vram(int x, int y, int w, int h, int after) {
 
 static void tap_unsupported(void) { frame_drop(WHY_UNSUPPORTED); }
 
+/* The rect before this was recorded as any other; here it goes on into a margin
+ * from the surface of the picture it copies (glb_wide_feedback_rect). */
+static void tap_wide_feedback(const GrDrawState *s, int src_base, int src_x, int src_y, int dst_x, int dst_y,
+                              int w, int h, uint32_t c, int raw, int semi) {
+    Frame *f = R.frame;
+    if (!f || !f->ops || w <= 0 || h <= 0 || !s->wide_target || s->wide_base != R.target.x) return;
+    if (dst_y < R.target.y) { src_y += R.target.y - dst_y; h -= R.target.y - dst_y; dst_y = R.target.y; }
+    if (h > R.target.y + R.target.h - dst_y) h = R.target.y + R.target.h - dst_y;
+    const int place = s->wide_offset + s->view_shift;
+    int dx = dst_x - R.target.x + place, sx = src_x - src_base + place;
+    if (!ws_feedback_rect_cut(&sx, &dx, &w, s->wide_width) || !ws_feedback_rect_cut(&src_y, &dst_y, &h, VRAM_H)) return;
+    /* Buffers one above the other have one surface: only the rows tell. */
+    const Rect source = { src_base, src_y, 1, h };
+    if (!R.have_shown || src_base != R.shown.x || !overlap(&source, &R.shown) || overlap(&source, &R.target)) { tap_unsupported(); return; }
+    Draw d;
+    PsxPresentationMaterial m;
+    memset(&d, 0, sizeof d);
+    wide_state(s, &d);
+    if (!(d.where & IN_WIDE)) return;
+    material_state(s, &m);
+    m.flags = PSX_PRESENTATION_WIDE_SOURCE | (raw ? PSX_PRESENTATION_RAW_TEXTURE : 0);
+    m.semi = (int16_t)semi;
+    const int right = 2 * sx + w > s->wide_width;
+    Rect *all = &f->side[right].r;
+    const Rect now = { sx, src_y, w, h };
+    if (!all->w) *all = now;
+    else {
+        const int x0 = sx < all->x ? sx : all->x, y0 = src_y < all->y ? src_y : all->y;
+        const int x1 = sx + w > all->x + all->w ? sx + w : all->x + all->w;
+        const int y1 = src_y + h > all->y + all->h ? src_y + h : all->y + all->h;
+        *all = (Rect){ x0, y0, x1 - x0, y1 - y0 };
+    }
+    d.shape = SHAPE_SIDE;
+    d.where = IN_WIDE; d.wide_space = 1; d.shift = 0; d.stretch = 0;
+    d.side = (uint8_t)right;
+    for (int i = 0; i < 2; ++i) {
+        d.x[i] = (float)(dx + i * w); d.y[i] = (float)(dst_y + i * h);
+        d.u[i] = (float)(sx + i * w); d.v[i] = (float)(src_y + i * h);
+        d.color[i] = c;
+    }
+    draw_push(&d, &m);
+}
+
 static void tap_command(uint32_t address, uint8_t opcode) {
     const Name *n = name_of(address, s_flips + 1u);     /* a list not recorded uses it too */
     if (!R.frame) return;
@@ -761,6 +814,16 @@ static void frame_send(uint32_t shown) {
     f->generation = atomic_load(&s_generation);
     gl_renderer_post_picture(f->region.x, f->region.y, f->region.w, f->region.h, &f->post);
     f->whole = f->whole || gpu_ws_background_requires_full_composite();
+    /* Nobody has drawn onto the picture on screen since the trails read it. */
+    for (int i = 0; i < 2; ++i) {
+        const Rect *r = &f->side[i].r;
+        if (!r->w) continue;
+        if (!psx_presentation_gpu_snapshot_wide_async(R.shown.x, r->x, r->y, r->w, r->h, version_ready, &f->side[i].version)) {
+            frame_drop(WHY_BUSY);
+            return;
+        }
+        f->sides_sent = 1;
+    }
     atomic_store(&f->state, FRAME_SENT);
     if (!psx_presentation_gpu_snapshot_async(frame_ready, f)) {
         atomic_store(&f->state, FRAME_BUILD);
@@ -789,6 +852,8 @@ static void frame_begin(void) {
         f->ops = f->wide = f->wide_width = f->wide_offset = f->whole = 0;
         f->draw_count = f->command_count = f->material_count = f->epoch = f->paired = 0;
         memset(f->version, 0, sizeof f->version);
+        memset(f->side, 0, sizeof f->side);
+        f->sides_sent = 0;
         atomic_store(&f->late, 0);
         atomic_store(&f->state, FRAME_BUILD);
         R.frame = f;
@@ -822,7 +887,8 @@ static void tap_flip(int x, int y, int width, int height) {
 }
 
 static const GrDrawTap s_draw_tap = {
-    tap_triangle, tap_rect, tap_line, tap_fill, tap_wide_clear, tap_vram, tap_unsupported
+    tap_triangle, tap_rect, tap_line, tap_fill, tap_wide_clear, tap_vram, tap_unsupported,
+    tap_wide_feedback
 };
 static const GpuCommandTap s_command_tap = { tap_command, tap_list, tap_flip, tap_unsupported,
                                              tap_beside, tap_beside_end };
@@ -890,6 +956,8 @@ static void frame_ready(void *user, uint64_t version) {
     f->version[f->epoch] = version;
     int ok = f->generation == atomic_load(&s_generation);
     for (uint32_t i = 0; i <= f->epoch; ++i) ok = ok && f->version[i];
+    for (int i = 0; i < 2; ++i)
+        if (ok && f->side[i].r.w && !f->side[i].version) { count_why(WHY_BUSY); ok = 0; }
     if (ok && !find_replacements(f)) { count_why(WHY_TEXTURES); ok = 0; }
     if (!ok) { frame_done(f); return; }
     /* It was sent while frame f->shown was on screen. */
@@ -1085,7 +1153,7 @@ static int pair_frames(const Frame *a, Frame *b) {
         for (uint32_t k = 0; k < c->draws && usable; ++k) {
             const Draw *n = &b->draws[c->first + k], *p = &a->draws[o->first + k];
             usable = n->shape == p->shape && n->where == p->where && n->wide_space == p->wide_space;
-            for (int j = 0; j < (n->shape == SHAPE_LINE ? 2 : 3); ++j)
+            for (int j = 0; j < (n->shape == SHAPE_TRI ? 3 : 2); ++j)
                 if (fabsf(place_x(b, n, j) - place_x(a, p, j)) > limit ||
                     fabsf(place_y(b, n, j) - place_y(a, p, j)) > limit) near_enough = 0;
         }
@@ -1159,6 +1227,7 @@ static int emit_material(Output *out, const Frame *b, const Draw *d, int pass) {
     PsxPresentationMaterial m = source->m;
     int x0 = m.clip[0], x1 = m.clip[2];
     if (m.flags & PSX_PRESENTATION_TEXTURED) m.texture_version = b->version[source->epoch];
+    if (d->shape == SHAPE_SIDE) m.texture_version = b->side[d->side].version;
     if (d->replacement) m.replacement = b->replacements[d->replacement - 1u];
     if (pass == PASS_NATIVE) { x0 += out->ox; x1 += out->ox; }
     if (pass == PASS_WIDE) { x0 = d->clip0; x1 = d->clip1; }
@@ -1197,7 +1266,8 @@ static int emit_material(Output *out, const Frame *b, const Draw *d, int pass) {
 static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d, const Draw *o,
                      const float *move, int pass) {
     PsxPresentationDrawVertex v[3];
-    const int n = d->shape == SHAPE_LINE ? 2 : 3;
+    const int n = d->shape == SHAPE_TRI ? 3 : 2;
+    const Rect *from = d->shape == SHAPE_SIDE ? &b->side[d->side].r : NULL;
     float lo = 0, hi = 0;
     memset(v, 0, sizeof v);
     for (int j = 0; j < n; ++j) {
@@ -1221,7 +1291,7 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
         if (!j || x > hi) hi = x;
         v[j].x = x; v[j].y = y + (float)out->oy;
         v[j].reciprocal_z = d->q[j];
-        v[j].uv[0] = d->u[j]; v[j].uv[1] = d->v[j];
+        v[j].uv[0] = d->u[j] - (from ? (float)from->x : 0); v[j].uv[1] = d->v[j] - (from ? (float)from->y : 0);
         if (d->depth) {
             const float far_z = d->z[j] > 65535.0f ? 2147483648.0f : 65535.0f;
             now[3] = d->z[j] + (o && o->depth ? out->back * (d->z[j] - o->z[j]) : 0);
@@ -1245,7 +1315,7 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
         if (!out->tested || out->clear != d->clear) t->flags |= PSX_PRESENTATION_DEPTH_CLEAR;
         out->tested = 1; out->run = d->run; out->clear = d->clear;
     }
-    if (n == 3) {
+    if (d->shape != SHAPE_LINE) {
         memcpy(t->vertices, v, sizeof v);
         ++out->triangles;
     } else {

@@ -19,6 +19,15 @@ typedef struct PgpuVersion {
 } PgpuVersion;
 static PgpuVersion s_pgpu_versions[PGPU_VERSIONS];
 static PgpuVersion s_pgpu_history[PGPU_HISTORY_VERSIONS];
+/* Rectangles of native-wide surfaces, w x h native pixels at the scale they had. */
+#define PGPU_WIDE_VERSIONS 12
+typedef struct PgpuWideVersion {
+    uint64_t id;
+    GLuint tex, fbo;
+    int w, h, scale;
+    uint32_t references;
+} PgpuWideVersion;
+static PgpuWideVersion s_pgpu_wide[PGPU_WIDE_VERSIONS];
 static void (*s_pgpu_history_preserve)(void);
 static uint64_t s_pgpu_next_id = 1;
 static GLuint s_pgpu_tex_prog, s_pgpu_geo_prog, s_pgpu_tex_vao, s_pgpu_geo_vao;
@@ -40,9 +49,11 @@ typedef struct PgpuCapture {
     void *user;
     uint64_t previous;
     int history;
+    int base, wide[4];      /* wide[2]: a rectangle of a native-wide surface */
 } PgpuCapture;
 static _Atomic unsigned s_pgpu_pending_captures;
 static _Atomic unsigned s_pgpu_pending_history;
+static _Atomic unsigned s_pgpu_pending_wide;
 
 typedef void (APIENTRY *PgpuStencilFuncSeparate)(GLenum,GLenum,GLint,GLuint);
 typedef void (APIENTRY *PgpuStencilMaskSeparate)(GLenum,GLuint);
@@ -198,6 +209,11 @@ static PgpuVersion *pgpu_version(uint64_t id) {
         if(s_pgpu_versions[i].id==id && s_pgpu_versions[i].references)return &s_pgpu_versions[i];
     for(unsigned i=0;i<PGPU_HISTORY_VERSIONS;++i)
         if(s_pgpu_history[i].id==id && s_pgpu_history[i].references)return &s_pgpu_history[i];
+    return NULL;
+}
+static PgpuWideVersion *pgpu_wide_version(uint64_t id) {
+    for(unsigned i=0;id && i<PGPU_WIDE_VERSIONS;++i)
+        if(s_pgpu_wide[i].id==id && s_pgpu_wide[i].references)return &s_pgpu_wide[i];
     return NULL;
 }
 void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *user) {
@@ -659,6 +675,38 @@ static uint64_t pgpu_snapshot_pool(PgpuVersion *pool,unsigned capacity) {
     v->epoch=s_pgpu_raw_epoch;v->id=s_pgpu_next_id++;v->references=1;
     pgpu_state_restore(&saved);return v->id;
 }
+static uint64_t pgpu_snapshot_wide(int base,const int r[4]) {
+    if(!pgpu_available() || r[0]<0 || r[1]<0 || r[2]<=0 || r[3]<=0 || r[0]+r[2]>g_wide_w || r[1]+r[3]>VRAM_H)return 0;
+    flush_flat_batch();flush_tex_batch();hiw_flush_queue();
+    const int si=wide_index_existing(base),s=s_out_scale;
+    PgpuWideVersion *v=NULL;
+    for(unsigned i=0;i<PGPU_WIDE_VERSIONS;++i) {   /* one of this size before another */
+        PgpuWideVersion *p=&s_pgpu_wide[i];
+        if(!p->references && (!v || (p->w==r[2] && p->h==r[3] && p->scale==s)))v=p;
+    }
+    if(si<0 || !v)return 0;
+    PgpuState saved;pgpu_state_save(&saved);
+    p_glBindBuffer(0x88EC,0);
+    p_glActiveTexture(PSXGL_TEXTURE0);
+    if(!v->tex || v->w!=r[2] || v->h!=r[3] || v->scale!=s) {
+        if(v->fbo)p_glDeleteFramebuffers(1,&v->fbo);
+        if(v->tex)glDeleteTextures(1,&v->tex);
+        memset(v,0,sizeof *v);
+        v->tex=make_tex(GL_RGBA8,r[2]*s,r[3]*s,GL_RGBA,GL_UNSIGNED_BYTE);
+        if(!v->tex || !make_fbo(&v->fbo,v->tex,0)) {
+            if(v->fbo)p_glDeleteFramebuffers(1,&v->fbo);
+            if(v->tex)glDeleteTextures(1,&v->tex);
+            memset(v,0,sizeof *v);pgpu_state_restore(&saved);return 0;
+        }
+        v->w=r[2];v->h=r[3];v->scale=s;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER,s_wide_fbo[si]);
+    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER,v->fbo);
+    p_glBlitFramebuffer(r[0]*s,r[1]*s,(r[0]+r[2])*s,(r[1]+r[3])*s,0,0,r[2]*s,r[3]*s,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+    v->id=s_pgpu_next_id++;v->references=1;
+    pgpu_state_restore(&saved);return v->id;
+}
 uint64_t psx_presentation_gpu_snapshot(void) {
     PGPU_VULKAN_RETURN(vk_geometry_snapshot());
     GL_RT_SYNC("presentation_snapshot");
@@ -672,6 +720,10 @@ void psx_presentation_gpu_acquire(void) {
 }
 static void presentation_gpu_capture_record(const void *payload) {
     PgpuCapture capture;memcpy(&capture,payload,sizeof capture);
+    if(capture.wide[2]) {
+        capture.ready(capture.user,pgpu_snapshot_wide(capture.base,capture.wide));
+        atomic_fetch_sub(&s_pgpu_pending_wide,1);return;
+    }
     if(capture.previous)psx_presentation_gpu_release(capture.previous);
     capture.ready(capture.user,capture.history
         ? pgpu_snapshot_pool(s_pgpu_history,PGPU_HISTORY_VERSIONS)
@@ -687,7 +739,7 @@ static int pgpu_snapshot_async(uint64_t previous,int history,
         PgpuCapture *capture=(PgpuCapture *)rt_cmd_begin(RTH_PRESENTATION_CAPTURE,0,sizeof(PgpuCapture));
         if(!capture)return 0;
         capture->ready=ready;capture->user=user;
-        capture->previous=previous;capture->history=history;
+        capture->previous=previous;capture->history=history;capture->wide[2]=0;
         atomic_fetch_add(pending,1);rt_cmd_commit();rt_kick();return 1;
     }
     if(!pgpu_available())return 0;
@@ -734,6 +786,21 @@ int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready,void 
 #endif
     return pgpu_snapshot_async(0,0,ready,user);
 }
+int psx_presentation_gpu_snapshot_wide_async(int base,int x,int y,int w,int h,
+    PsxPresentationSnapshotReady ready,void *user) {
+    PGPU_VULKAN_RETURN(0);
+    if(!ready || w<=0 || h<=0)return 0;
+    const PgpuCapture want={ready,user,0,0,base,{x,y,w,h}};
+    if(rth_record_mode()) {
+        if(atomic_load(&s_pgpu_pending_wide)>=8)return 0;
+        void *p=rt_cmd_begin(RTH_PRESENTATION_CAPTURE,0,sizeof want);
+        if(!p)return 0;
+        memcpy(p,&want,sizeof want);
+        atomic_fetch_add(&s_pgpu_pending_wide,1);rt_cmd_commit();rt_kick();return 1;
+    }
+    if(!pgpu_available())return 0;
+    ready(user,pgpu_snapshot_wide(base,want.wide));return 1;
+}
 int psx_presentation_gpu_history_replace_async(uint64_t previous,
     PsxPresentationSnapshotReady ready,void *user) {
     return pgpu_snapshot_async(previous,1,ready,user);
@@ -763,6 +830,7 @@ void psx_presentation_gpu_release(uint64_t id) {
     if (gr_backend() == GR_BACKEND_VULKAN) { vk_geometry_release(id); return; }
 #endif
     GL_RT_SYNC("presentation_release");PgpuVersion *v=pgpu_version(id);if(v)--v->references;
+    PgpuWideVersion *w=v?NULL:pgpu_wide_version(id);if(w)--w->references;
 }
 static int pgpu_validate(const PsxPresentationTriangle *tri,uint32_t count,
     const PsxPresentationMaterial *mat,uint32_t materials) {
@@ -770,7 +838,9 @@ static int pgpu_validate(const PsxPresentationTriangle *tri,uint32_t count,
     for(uint32_t i=0;i<count;++i) {
         if(tri[i].resource>=materials)return 0;
         const PsxPresentationMaterial *m=&mat[tri[i].resource];
-        if(m->semi< -1 || m->semi>3 || (m->filter&~112u)>3 || (m->flags&~63u) ||
+        if(m->semi< -1 || m->semi>3 || (m->filter&~112u)>3 || (m->flags&~127u) ||
+            ((m->flags&PSX_PRESENTATION_WIDE_SOURCE) && (!pgpu_wide_version(m->texture_version) || !fb_prog_ready() ||
+                (m->flags&(PSX_PRESENTATION_TEXTURED|PSX_PRESENTATION_PLACED)) || (tri[i].flags&PSX_PRESENTATION_DEPTH_TEST))) ||
             ((m->flags&PSX_PRESENTATION_PLACED) && (!isfinite(m->scale_x) || m->scale_x<=0 ||
                 m->scale_x>1000 || !isfinite(m->center_x))) ||
             (m->texture_window&~0xFFFFFu) || m->clip[0]<0 || m->clip[1]<0 ||
@@ -950,6 +1020,23 @@ static void pgpu_place(const GLint u[3],float at[3],const PsxPresentationMateria
     const float want[3]={(float)((placed?m->place_x:0)-s_pgpu_view_x),placed?m->scale_x:1,placed?m->center_x:0};
     for(unsigned i=0;i<3;++i)if(at[i]!=want[i]) { p_glUniform1f(u[i],want[i]);at[i]=want[i]; }
 }
+/* As glb_wide_feedback_rect, with a snapshot for its source. */
+static void pgpu_wide_source(const PsxPresentationTriangle *tri,const PsxPresentationMaterial *m) {
+    const PgpuWideVersion *v=pgpu_wide_version(m->texture_version);
+    const PsxPresentationDrawVertex *a=&tri->vertices[0],*b=&tri->vertices[1];
+    p_glUseProgram(s_fb_prog);p_glBindVertexArray(s_empty_vao);
+    p_glActiveTexture(PSXGL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,v->tex);
+    p_glUniform1i(s_fb_uSrc,0);p_glUniform1f(s_fb_uSrcRows,(float)v->h);
+    p_glUniform4f(s_fb_uRect,(float)a->x-s_pgpu_view_x,(float)a->y,(float)b->x-s_pgpu_view_x,(float)b->y);
+    p_glUniform2f(s_fb_uSize,(float)s_pgpu_view_w,(float)VRAM_H);
+    p_glUniform1f(s_fb_uDstScale,(float)s_pgpu_scale);
+    p_glUniform2f(s_fb_uSrcDelta,a->uv[0]-(float)a->x+s_pgpu_x,a->uv[1]-(float)a->y+s_pgpu_y);
+    p_glUniform3f(s_fb_uMod,floorf(a->color[0]*255+0.5f),floorf(a->color[1]*255+0.5f),floorf(a->color[2]*255+0.5f));
+    p_glUniform1i(s_fb_uRaw,(m->flags&PSX_PRESENTATION_RAW_TEXTURE)!=0);p_glUniform1i(s_fb_uAccurate,s_accurate_blend);
+    glDisable(GL_STENCIL_TEST);
+    if(m->semi<0)glDisable(GL_BLEND);else apply_psx_blend(m->semi);
+    glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+}
 static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     const PsxPresentationMaterial *mat,uint32_t materials,int strict) {
     GL_RT_SYNC("presentation_render");
@@ -982,6 +1069,7 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             (m->clip[2]-m->clip[0]+1)*s_pgpu_scale,(m->clip[3]-m->clip[1]+1)*s_pgpu_scale);
         const int mask=(m->flags&PSX_PRESENTATION_MASK_SET)!=0,check=(m->flags&PSX_PRESENTATION_MASK_CHECK)!=0;
         const int is3d=(tri[i].flags&PSX_PRESENTATION_DEPTH)!=0;
+        if(m->flags&PSX_PRESENTATION_WIDE_SOURCE) { pgpu_wide_source(&tri[i],m);continue; }
         if(tri[i].flags&PSX_PRESENTATION_DEPTH_CLEAR) {
             glDepthMask(GL_TRUE);glClearDepth(1.0);glClear(GL_DEPTH_BUFFER_BIT);glDepthMask(GL_FALSE);
         }
@@ -1144,6 +1232,10 @@ static void presentation_gpu_shutdown(void) {
             if(s_pgpu_history[i].fbo)p_glDeleteFramebuffers(1,&s_pgpu_history[i].fbo);
             if(s_pgpu_history[i].tex)glDeleteTextures(1,&s_pgpu_history[i].tex);
         }
+        for(unsigned i=0;i<PGPU_WIDE_VERSIONS;++i) {
+            if(s_pgpu_wide[i].fbo)p_glDeleteFramebuffers(1,&s_pgpu_wide[i].fbo);
+            if(s_pgpu_wide[i].tex)glDeleteTextures(1,&s_pgpu_wide[i].tex);
+        }
         if(s_pgpu_fbo)p_glDeleteFramebuffers(1,&s_pgpu_fbo);
         if(s_pgpu_color)glDeleteTextures(1,&s_pgpu_color);
         if(s_pgpu_stencil)p_glDeleteRenderbuffers(1,&s_pgpu_stencil);
@@ -1156,6 +1248,7 @@ static void presentation_gpu_shutdown(void) {
     }
     memset(s_pgpu_versions,0,sizeof s_pgpu_versions);
     memset(s_pgpu_history,0,sizeof s_pgpu_history);
+    memset(s_pgpu_wide,0,sizeof s_pgpu_wide);
     s_pgpu_tex_prog=s_pgpu_geo_prog=s_pgpu_tex_vao=s_pgpu_geo_vao=0;
     s_pgpu_tex_vbo=s_pgpu_geo_vbo=s_pgpu_color=s_pgpu_fbo=s_pgpu_stencil=0;
     s_pgpu_marked=s_pgpu_output=s_pgpu_ready=s_pgpu_init_failed=s_pgpu_scale=0;atomic_store(&s_pgpu_refused,0);++s_pgpu_raw_epoch;

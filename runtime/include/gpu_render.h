@@ -204,6 +204,9 @@ typedef struct GrDrawTap {
     void (*vram)(int x, int y, int w, int h, int after);
     /* A draw the observer cannot reproduce from these calls. */
     void (*unsupported)(void);
+    /* gr_wide_feedback_rect, after the rect it continues. */
+    void (*wide_feedback)(const GrDrawState *s, int src_base, int src_x, int src_y, int dst_x, int dst_y,
+                          int w, int h, uint32_t c, int raw, int semi);
 } GrDrawTap;
 void gr_set_draw_tap(const GrDrawTap *tap);
 /* While on, triangles, rectangles and lines and the state set for them reach

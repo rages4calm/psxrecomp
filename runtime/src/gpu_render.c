@@ -400,7 +400,8 @@ void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides) 
 }
 void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
                            int w, int h, int r, int g, int b, int raw, int semi) {
-    if (g_tap) g_tap->unsupported();
+    if (g_tap) g_tap->wide_feedback(&g_ds, src_base, src_x, src_y, dst_x, dst_y, w, h,
+                                    (uint32_t)(r | g << 8 | b << 16), raw, semi);
     if (g_b->wide_feedback_rect)
         g_b->wide_feedback_rect(src_base, src_x, src_y, dst_x, dst_y, w, h, r, g, b,
                                 raw, semi);

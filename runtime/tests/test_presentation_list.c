@@ -88,6 +88,11 @@ int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready, void
     ready(user, ++versions);
     return 1;
 }
+static int sides[4];
+int psx_presentation_gpu_snapshot_wide_async(int base, int x, int y, int w, int h, PsxPresentationSnapshotReady ready, void *user) {
+    (void)base; sides[0] = x; sides[1] = y; sides[2] = w; sides[3] = h;
+    return psx_presentation_gpu_snapshot_async(ready, user);
+}
 void psx_presentation_gpu_release(uint64_t v) { assert(v && live > 0); --live; }
 int psx_presentation_gpu_render(const PsxPresentationTriangle *t, uint32_t n,
                                 const PsxPresentationMaterial *m, uint32_t k) {
@@ -451,6 +456,47 @@ static void drew_on_texels(void) {
     assert(vblank(0) && left(1) == 15.0f && tri_count == 8);
     assert(mats[tris[2].resource].texture_version && mats[tris[6].resource].texture_version);
     assert(mats[tris[2].resource].texture_version != mats[tris[6].resource].texture_version);
+    stop();
+}
+
+/* A trail over the picture on screen goes on into the wide margins: one copy a
+ * side of what its strips read, drawn in the list's order. */
+static void trail(void) {
+    start();
+    for (int i = 0; i < 4; ++i) {
+        const int other = i == 3;           /* copies neither picture's rows */
+        flip(); begin_list();
+        state.wide_target = 1; state.wide_width = 426; state.wide_offset = 53;
+        psx_mod_draw_owner_range(OT, OT + 16, 7, 0);
+        sprite(OT + 4, 10 + i * 10, 50, 0);
+        cmd->command(OT + 32, 0x66);
+        for (int row = 0; row < 2; ++row)
+            for (int right = 0; right < 2; ++right)
+                draw->wide_feedback(&state, 0, right ? 320 : -53, (other ? 485 : buffer * 240) + row * 8, right ? 320 : -53,
+                                    back_y() + 100 + row * 8, 53, 8, 0x201008u, 0, 0);
+        sprite(OT + 48, 200, 50, 0);
+        cmd->list(0);
+        (void)vblank(0);
+        psx_draw_list_vblank(0);
+        int crop[4];
+        const int drawn = provide(NULL, 0, buffer * 240, 426, 240, 1, crop);
+        assert(drawn == (i == 1 || i == 2));
+        if (!drawn) continue;
+        int n = 0;
+        for (uint32_t k = 0; k < tri_count; ++k) {
+            const PsxPresentationMaterial *m = &mats[tris[k].resource];
+            const PsxPresentationDrawVertex *v = tris[k].vertices;
+            if (!(m->flags & PSX_PRESENTATION_WIDE_SOURCE)) continue;
+            const int x = n & 1 ? 373 : 0, y = buffer * 240 + 100 + (n >> 1) * 8;
+            assert(v[0].x == x && v[1].x == x + 53 && v[0].y == y && v[1].y == y + 8);
+            assert(v[0].uv[0] == 0 && v[1].uv[0] == 53 && v[0].uv[1] == (n >> 1) * 8 && m->texture_version && !m->semi);
+            ++n;
+        }
+        assert(n == 4 && !(mats[tris[tri_count - 1].resource].flags & PSX_PRESENTATION_WIDE_SOURCE));
+        assert(sides[0] == 373 && sides[1] == buffer * 240 && sides[2] == 53 && sides[3] == 16);
+    }
+    char json[2048];
+    assert(psx_draw_list_stats_json(json, sizeof json) && strstr(json, "\"unsupported_draw\":1"));
     stop();
 }
 
@@ -854,6 +900,7 @@ int main(void) {
     copy_wraps();
     drew_on_texels();
     ends_at_texels();
+    trail();
 
     /* Display rate: places between the native ones. */
     start();

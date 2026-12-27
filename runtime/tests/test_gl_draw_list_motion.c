@@ -15,11 +15,14 @@
  *   - with HD replacements: each primitive has the one its native draw had, also
  *     when the pack answers something else by then, and none is asked for again;
  *     a picture whose replacement was dropped is not drawn at all
+ *   - a trail that copies the picture on screen goes on into the wide margins
+ *     (gr_wide_feedback_rect), also once that picture has been drawn over
  * Original source-owned scene; no retail payload. */
 #define main rt_fixture_main
 #include "test_gl_render_thread.c"
 #undef main
 #include "presentation_list.c"
+#include "ws_feedback_rect.h"
 
 uint32_t g_psx_ram_size = 2u << 20;
 static const GpuCommandTap *cmd_tap;
@@ -30,6 +33,7 @@ enum { W = 320, H = 240, WIDE = 426, OFF = 53, OT_BASE = 0x80010000 };
 static int s_on, s_res, s_buf, s_wide_on, s_packet;
 static int s_deep;                      /* a scene for the depth buffer */
 static int s_post;                      /* a post effect reads mask and depth */
+static int s_trail;                     /* 1..: blend mode + 1 of a trail, 9 one moved aside, 10 one above raw */
 static int s_down;                      /* the first buffer starts at this line */
 static int s_below;                     /* buffers one above the other, else side by side */
 #define BX(b) (s_below ? 0 : (b) * W)
@@ -164,6 +168,30 @@ static void list(int begin) {
     if (fixture_picture_tap) fixture_picture_tap(begin ? GPU_PICTURE_LIST_BEGIN : GPU_PICTURE_LIST_END, 0, 0, 0, 0);
 }
 
+/* The picture on screen once more over the new background, in strips, as a game
+ * draws a motion trail; the edge ones go on into the margins, as in gpu.c. */
+static void trail(int bx, int by) {
+    const int fx = BX(s_buf), fy = BY(s_buf), semi = s_trail < 5 ? s_trail - 1 : s_trail == 9 ? 0 : -1;
+    const int raw = s_trail == 10, first = s_packet;
+    const int m = s_trail == 9 || semi < 0 ? 96 : 64;
+    gr_set_semi_transparency(semi >= 0, semi < 0 ? 0 : semi);
+    gr_set_color_modulation(m, m + 8, m - 8, raw);
+    for (int k = 0; k < 10; ++k) {
+        const int aside = s_trail == 9 && (s_below || k < 9) ? 6 : 0;    /* never into the buffer drawn to */
+        const int x = fx + k * 32 + aside, u = x & 63, y = fy + 1;
+        if (s_packet % 3 == 2) ++s_packet;      /* not a stretched backdrop */
+        cmd(raw ? 0x65 : 0x66, 1);
+        gr_draw_textured_rect(bx + k * 32, by, 32, 238, u, y & 255, 0, 0, (uint16_t)(x >> 6 | (y >> 8) << 4 | 0x100));
+        WsFeedbackSpan spans[2];
+        const int n = s_wide_on ? ws_feedback_rect_spans(bx + k * 32, 32, x, bx, W, OFF, spans) : 0;
+        for (int i = 0; i < n; ++i)
+            gr_wide_feedback_rect(fx, spans[i].src_x, y, spans[i].dst_x, by, spans[i].w, 238, m, m + 8, m - 8, raw, semi);
+    }
+    gr_set_semi_transparency(0, 0);
+    gr_set_color_modulation(128, 128, 128, 0);
+    while ((s_packet - first) % 3) ++s_packet;      /* the others keep their backdrop tags */
+}
+
 /* One picture into the hidden buffer; m is how far the named things moved. */
 static void picture(int m) {
     const int bx = BX(s_buf ^ 1), by = BY(s_buf ^ 1);
@@ -173,13 +201,14 @@ static void picture(int m) {
     gr_set_draw_offset(bx, by);
     if (s_wide_on) gr_wide_set_target(bx);
     if (s_wide_on == 3) gr_wide_set_view(1, 7, 4, 3);
-    mask_bits(0, 0);
+    mask_bits(s_trail != 0, 0);             /* a trail blends where the picture it copies has bit 15 */
     gr_set_semi_transparency(0, 0);
     gr_set_dither(0);
     cmd(0x02, 0);
     gr_fill_rect(bx, by, W, H, 0x2104);
     if (s_wide_on) gr_wide_clear(bx, by, H, 0x2104);
     gr_set_color_modulation(128, 128, 128, 0);
+    if (s_trail) { cmd(0x60, 0); gr_draw_flat_rect(bx - OFF, by, WIDE, H, 0x2104); s_packet += 2; trail(bx, by); }
     cmd(0x60, 1); gr_draw_flat_rect(bx + 10 + m, by + 20, 16, 16, 0x001F);     /* red, named */
     cmd(0x60, 0); gr_draw_flat_rect(bx + 10 + m, by + 50, 16, 16, 0x03E0);     /* green, unnamed */
     leaving(bx, by, m);
@@ -228,9 +257,9 @@ static void picture(int m) {
     gr_set_semi_transparency(0, 0);
     mask_bits(1, 0);
     cmd(0x60, 1); gr_draw_flat_rect(bx + 240, by + 150, 20, 20, 0x4210);
-    mask_bits(0, !s_unchecked);
+    mask_bits(s_trail != 0, !s_unchecked);
     cmd(0x60, 1); gr_draw_flat_rect(bx + 230, by + 145, 50, 40, 0x7FE0);
-    mask_bits(0, 0);
+    mask_bits(s_trail != 0, 0);
     /* The same texels uploaded twice in one frame, each drawn from. */
     upload(640, 100, 32, 16, (uint16_t)(0x1357 + m));
     cmd(0x64, 1); gr_draw_textured_rect(bx + 20, by + 190, 32, 16, 0, 100, 704, 256, 0x010A);
@@ -424,6 +453,33 @@ static void check_mask_bits(void) {
     check(set == 0, "flat 3D triangles do not set the mask bit");
 }
 
+/* With what the trail copied drawn over: the same picture. */
+static void check_trail(void) {
+    const int bx = BX(s_buf ^ 1);
+    uint8_t *a = grab(s_pgpu_fbo, 0, WIDE);
+    const Side *side = G.shown->side;
+    check(side[0].version && side[1].version, "a copy of either margin");
+    check(side[0].r.w <= OFF + 10 && side[1].r.w <= OFF + 10, "of the margins alone");
+    gr_wide_set_target(bx);
+    gr_wide_clear(bx, BY(s_buf ^ 1), H, 0x7C1F);
+    gr_wide_set_target(BX(s_buf));
+    check(psx_draw_list_write_png("motion.png", 1.0), "picture at t = 1 once more");
+    uint8_t *b = grab(s_pgpu_fbo, 0, WIDE);
+    check(!memcmp(a, b, (size_t)WIDE * H * s_res * s_res * 4), "the trail reads the picture as it was");
+    /* The strips meet the margins without a step. One moved aside reads what lies
+     * beside the picture in VRAM, a raw one keeps every edge. */
+    int step = 0;
+    for (int y = 60 * s_res; y < 180 * s_res; ++y)
+        for (int e = 0; e < 2; ++e) {
+            const int x = ((e ? WIDE - OFF : OFF) + (s_wide_on == 3 ? 7 : 0)) * s_res;
+            const uint8_t *q = b + (size_t)(y * WIDE * s_res + x) * 4;
+            for (int c = 0; c < 3; ++c) step += abs(q[c] - q[c - 4]) > 8;
+        }
+    printf("trail %d: margins %dx%d and %dx%d copied, step %d\n", s_trail, side[0].r.w, side[0].r.h, side[1].r.w,
+           side[1].r.h, step);
+    check(s_trail > 8 || step <= 2 * s_res, "margins and middle fit together");
+    free(a); free(b);
+}
 static uint64_t run(int on, int wide, int scale, int threaded) {
     char stats[2048];
     s_on = on; s_wide_on = wide; s_res = scale; s_buf = 0;
@@ -438,6 +494,11 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
     check((cmd_tap != NULL) == on, "installed only when on");
     const int shift = !wide ? 0 : wide == 3 ? OFF + 7 : OFF;
     psx_present_seq_start(0);
+    for (int b = 0; s_trail && b < 2; ++b) {    /* a trail starts from what is there */
+        gr_set_draw_area(0, 0, 1023, 511);
+        gr_fill_rect(BX(b), BY(b), W, H, 0x2104);
+        if (wide) gr_wide_clear(BX(b), BY(b), H, 0x2104);
+    }
     for (int f = 0; f < 6; ++f) {
         if (threaded && f == 3) { psx_present_seq_start(3); }
         picture(f * 10);
@@ -458,10 +519,11 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
             check(fbo != 0, "wide surface");
             compare("wide replay equals native", fbo, 0, 0, WIDE);
             for (int i = 0; i < WIDE_MAX_SURF; ++i) if (s_wide_fbo[i] && s_wide_base[i] == BX(s_buf ^ 1)) fbo = s_wide_fbo[i];
-            check_left_strips(fbo, 0, 0, WIDE);
+            if (s_trail) check_trail();
+            if (!s_trail) check_left_strips(fbo, 0, 0, WIDE);
         } else {
             compare("replay equals native", s_hr_fbo, BX(s_buf), BX(s_buf), W);
-            check_left_strips(s_hr_fbo, BX(s_buf ^ 1), BX(s_buf), W);
+            if (!s_trail) check_left_strips(s_hr_fbo, BX(s_buf ^ 1), BX(s_buf), W);
         }
         if (s_hd) {                         /* what the pack says by now does not matter */
             const int asked = s_hd_asked;
@@ -479,10 +541,10 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
         printf("half way: named %.2f, unnamed %.2f\n", red - shift, green - shift);
         /* Every third packet is tagged as backdrop; without a 4:3 middle it is stretched. */
         const double still = wide >= 2 ? (60 - 160) * (double)WIDE / W + 160 : 60;
-        check(red - shift == 55 && fabs(green - shift - still) < 0.6, "named quad half way, unnamed as in the newer list");
+        if (s_trail < 2) check(red - shift == 55 && fabs(green - shift - still) < 0.6, "named quad half way, unnamed as in the newer list");
         free(p);
         /* What the window showed: as drawn, half way, as drawn. */
-        if (threaded) check_shown(3, (double[3]){ 30, 35, 40 }, shift);
+        if (threaded && s_trail < 2) check_shown(3, (double[3]){ 30, 35, 40 }, shift);
     }
     if (threaded) {
         /* Two flips between two presents: the same rectangle, a new picture. */
@@ -499,7 +561,7 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
         s_late = 1; vblank(); vblank(); s_late = 0;
         atomic_store(&s_go, 1); rt_drain();
         atomic_store(&s_go, 0);
-        if (on) check_shown(2, (double[2]){ 80, 85 }, shift);
+        if (on && s_trail < 2) check_shown(2, (double[2]){ 80, 85 }, shift);
     }
     psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF);
     psx_draw_list_vblank(0);
@@ -551,6 +613,23 @@ static void dropped(void) {
     psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF);
     psx_draw_list_vblank(0);
 }
+/* Trails: every blend mode, an opaque and a raw one, and one a little aside. */
+static void trails(void) {
+    static const int kinds[] = { 1, 2, 3, 4, 5, 10, 9 };
+    for (int accurate = 0; accurate < 2; ++accurate) {
+        s_below = accurate;                 /* one above the other they share a wide surface */
+        gl_renderer_set_accurate_blending(accurate);
+        for (int k = 0; k < 7; ++k) {
+            s_trail = kinds[k];
+            both(k == 1 ? 3 : 1, k & 1 ? 1 : 4, k >> 1 & 1);
+        }
+        s_trail = 1;
+        both(0, 4, 0); both(2, 4, 1);
+        s_below ^= 1; both(1, 4, 0); both(3, 1, 1);
+    }
+    s_trail = 0;
+    s_below = 1;
+}
 static void replacements(void) {
     s_hd = 1; test_hd_image = hd_picture;
     gl_renderer_set_hd_texture_mode(1);
@@ -574,6 +653,7 @@ static void replacements(void) {
 }
 #ifndef MOTION_FIXTURE_ONLY             /* test_gl_post_picture.c draws with it */
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);       /* in order with the failures */
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
@@ -610,6 +690,7 @@ int main(void) {
     s_down = 0;
     gl_renderer_set_dithering(1);
     no_room();
+    trails();
     replacements();
     const int max_dim = s_gl_max_dim;
     s_gl_max_dim = 2048;                    /* less than all of VRAM at 4x */

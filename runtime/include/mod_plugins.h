@@ -568,8 +568,9 @@ int psx_mod_extend_nclip_for_quad_vertex(const struct CPUState* cpu, uint32_t ve
  * if it sorts before the first shaded polygon. Zero clears a recycled tag. */
 void psx_mod_tag_world_primitive(uint32_t primitive, int is_world);
 /* A 15-bit sprite (P_TAG address) that copies a framebuffer 1:1, such as a
- * motion trail: native-wide continues it into the bands. Tag it each frame
- * after the title built it; inert at native 4:3. */
+ * motion trail: native-wide continues it into the bands, also where the two
+ * buffers lie one above the other. Tag it each frame after the title built it;
+ * inert at native 4:3. */
 void psx_mod_tag_feedback_rect(uint32_t primitive);
 /* Enable aspect-derived column selection for a title that opted into the
  * auto_backdrop detector. No effect on titles that did not opt in. */

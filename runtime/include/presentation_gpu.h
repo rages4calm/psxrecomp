@@ -9,7 +9,12 @@ enum {
     PSX_PRESENTATION_TEXTURED = 1, PSX_PRESENTATION_RAW_TEXTURE = 2,
     PSX_PRESENTATION_MASK_SET = 4, PSX_PRESENTATION_MASK_CHECK = 8,
     PSX_PRESENTATION_DITHER = 16,
-    PSX_PRESENTATION_PLACED = 32 /* OpenGL: place_x, scale_x and center_x below */
+    PSX_PRESENTATION_PLACED = 32, /* OpenGL: place_x, scale_x and center_x below */
+    /* OpenGL: gr_wide_feedback_rect. A triangle of it is one rectangle, its first
+     * two vertices the opposite corners. texture_version is a wide snapshot, uv
+     * its native pixels and color[0..2] of the first vertex the modulation. Of
+     * the material, only RAW_TEXTURE, semi and clip count beside that. */
+    PSX_PRESENTATION_WIDE_SOURCE = 64
 };
 /* Added to a material's filter, OpenGL. LOD: 3D, so [video] texture_lod applies.
  * END_U, END_V: psx_uv_tri_open_ends() of a polygon. */
@@ -81,6 +86,12 @@ uint64_t psx_presentation_gpu_snapshot(void);
  * With no render thread, executes on the current renderer owner. */
 typedef void (*PsxPresentationSnapshotReady)(void *user,uint64_t version);
 int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready,void *user);
+/* OpenGL: the same for a rectangle of the native-wide surface of the buffer at
+ * VRAM column base, in that surface's native pixels, as it is drawn: its margins
+ * are not in VRAM. A pool and a queue (of eight) of its own. ready gets 0 when
+ * there is no such surface. For PSX_PRESENTATION_WIDE_SOURCE only. */
+int psx_presentation_gpu_snapshot_wide_async(int base,int x,int y,int w,int h,
+    PsxPresentationSnapshotReady ready,void *user);
 /* Full-VRAM forensic history owns a separate 64-version pool; the material
  * pool and its four queued captures keep their existing capacity. Replace
  * releases previous on the GL owner, before the ordered new capture. On zero,

@@ -5353,6 +5353,7 @@ static void gpu_line(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1,int sem
 
 /* Shared PS1 uv-sampling model (limits + mirrored-2D compensation) — one
  * implementation for GL/VK/SW, see gpu_uv.h. */
+#include "ws_feedback_rect.h"
 #include "gpu_uv.h"
 
 /* Textured triangle. Always two passes split by the per-texel STP bit so the
@@ -7354,12 +7355,15 @@ static void pass_resources_release(void);
 static void present_image_ring_gl_forget(void);
 static void fmv_hd_release(void);
 static void rthf_forget(void);
-static GLuint s_fb_prog;
+static GLuint s_fb_prog, s_fb_copy_tex, s_fb_copy_fbo;
+static int s_fb_copy_w, s_fb_copy_h;
+static void fb_copy_free(void);
 static int s_restarting = 0;   /* the same session goes on in a new context */
 void gl_renderer_shutdown(void) {
     gl_renderer_render_thread_stop();   /* drains; the context comes back to this thread */
     rthf_forget();
     s_fb_prog = 0;
+    fb_copy_free();
     presentation_gpu_shutdown();
     fmv_hd_release();
     if (!s_restarting) {
@@ -8108,7 +8112,9 @@ static void glb_wide_clear_margins(int base_x, int y, int h, uint16_t color, int
  * sprite copying another framebuffer, sampled from that buffer's wide surface
  * because its band columns exist nowhere in VRAM. Band texels count as bit 15
  * set, as in sw_wide_feedback_rect: the band's own bit 15 is not
- * authoritative, and the centre sits at bit 15 once the trail blends. */
+ * authoritative, and the centre sits at bit 15 once the trail blends.
+ * Framebuffers one above the other share a wide surface: the source is copied
+ * out of it first. */
 static const char *FB_VS =
     "#version 330\n"
     "uniform vec4 u_rect;   /* wide-local native px: x0, y0, x1, y1 */\n"
@@ -8121,6 +8127,7 @@ static const char *FB_FS =
     "#version 330\n"
     "out vec4 frag;\n"
     "uniform sampler2D u_src;\n"
+    "uniform float u_src_rows;  /* native px the source is high */\n"
     "uniform float u_dst_scale; /* target px per native px */\n"
     "uniform vec2 u_src_delta;  /* source minus target, native px */\n"
     "uniform vec3 u_mod;        /* 8-bit modulation colour */\n"
@@ -8128,7 +8135,7 @@ static const char *FB_FS =
     "uniform int u_accurate;    /* the surfaces' colour basis, as TEX_FS */\n"
     "void main(){\n"
     "  vec2 n = gl_FragCoord.xy / u_dst_scale + u_src_delta;\n"
-    "  float ss = float(textureSize(u_src, 0).y) / " PSX_GPU_VRAM_HEIGHT_GLSL ".0;\n"
+    "  float ss = float(textureSize(u_src, 0).y) / u_src_rows;\n"
     "  vec4 c = texelFetch(u_src, ivec2(n * ss), 0);\n"
     "  if (c.a < 0.5 && c.rgb == vec3(0.0)) discard;   /* texel 0x0000 */\n"
     "  /* The centre samples packed 5-bit VRAM (PACK_FS); truncating the same\n"
@@ -8138,7 +8145,7 @@ static const char *FB_FS =
     "  if (u_raw == 0) rgb = clamp(rgb * u_mod / 255.0 * 2.0, 0.0, 1.0);\n"
     "  frag = vec4(rgb, 1.0);\n"
     "}\n";
-static GLint  s_fb_uRect, s_fb_uSize, s_fb_uSrc, s_fb_uDstScale, s_fb_uSrcDelta,
+static GLint  s_fb_uRect, s_fb_uSize, s_fb_uSrc, s_fb_uDstScale, s_fb_uSrcDelta, s_fb_uSrcRows,
               s_fb_uMod, s_fb_uRaw, s_fb_uAccurate;
 
 int gl_renderer_restart_context(void) {
@@ -8175,6 +8182,7 @@ static int fb_prog_ready(void) {
     s_fb_uSrc       = p_glGetUniformLocation(s_fb_prog, "u_src");
     s_fb_uDstScale  = p_glGetUniformLocation(s_fb_prog, "u_dst_scale");
     s_fb_uSrcDelta  = p_glGetUniformLocation(s_fb_prog, "u_src_delta");
+    s_fb_uSrcRows   = p_glGetUniformLocation(s_fb_prog, "u_src_rows");
     s_fb_uMod       = p_glGetUniformLocation(s_fb_prog, "u_mod");
     s_fb_uRaw       = p_glGetUniformLocation(s_fb_prog, "u_raw");
     s_fb_uAccurate  = p_glGetUniformLocation(s_fb_prog, "u_accurate");
@@ -8183,7 +8191,7 @@ static int fb_prog_ready(void) {
 
 /* Program, source texture and uniforms for one band copy (wide-local px). */
 static void fb_bind(GLuint src_tex, int dl, int dy, int w, int h, int sl, int sy,
-                    int r, int g, int b, int raw) {
+                    int rows, int r, int g, int b, int raw) {
     p_glUseProgram(s_fb_prog);
     p_glBindVertexArray(s_empty_vao);
     p_glActiveTexture(PSXGL_TEXTURE0);
@@ -8193,6 +8201,7 @@ static void fb_bind(GLuint src_tex, int dl, int dy, int w, int h, int sl, int sy
     p_glUniform2f(s_fb_uSize, (float)g_wide_w, (float)VRAM_H);
     p_glUniform1f(s_fb_uDstScale, (float)s_out_scale);
     p_glUniform2f(s_fb_uSrcDelta, (float)(sl - dl), (float)(sy - dy));
+    p_glUniform1f(s_fb_uSrcRows, (float)rows);
     p_glUniform3f(s_fb_uMod, (float)r, (float)g, (float)b);
     p_glUniform1i(s_fb_uRaw, raw);
     p_glUniform1i(s_fb_uAccurate, s_accurate_blend);
@@ -8205,6 +8214,31 @@ static int wide_index_existing(int base_x) {
     return -1;
 }
 
+static void fb_copy_free(void) {
+    if (s_ctx && s_fb_copy_fbo) p_glDeleteFramebuffers(1, &s_fb_copy_fbo);
+    if (s_ctx && s_fb_copy_tex) glDeleteTextures(1, &s_fb_copy_tex);
+    s_fb_copy_tex = s_fb_copy_fbo = 0;
+    s_fb_copy_w = s_fb_copy_h = 0;
+}
+/* A copy of a rectangle (native px) of the target's own surface, at 0,0 of
+ * s_fb_copy_tex. Returns that texture's height in native px, 0 on failure. */
+static int fb_copy(int x, int y, int w, int h) {
+    const int S = s_out_scale;
+    if (s_fb_copy_w < w * S || s_fb_copy_h < h * S || s_fb_copy_h % S) {
+        const int tw = w * S > s_fb_copy_w ? w * S : s_fb_copy_w;
+        const int rows = h * S > s_fb_copy_h ? h : (s_fb_copy_h + S - 1) / S;
+        fb_copy_free();
+        s_fb_copy_tex = make_tex(GL_RGBA8, tw, rows * S, GL_RGBA, GL_UNSIGNED_BYTE);
+        if (!make_fbo(&s_fb_copy_fbo, s_fb_copy_tex, 0)) { fb_copy_free(); return 0; }
+        s_fb_copy_w = tw; s_fb_copy_h = rows * S;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, g_wide_cur);
+    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_fb_copy_fbo);
+    p_glBlitFramebuffer(x * S, y * S, (x + w) * S, (y + h) * S, 0, 0, w * S, h * S, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    return s_fb_copy_h / S;
+}
+
 static void glb_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
                                    int w, int h, int r, int g, int b, int raw, int semi) {
     if (!s_raster_ok || !g_wide_cur || w <= 0 || h <= 0 || g_wide_w <= 0) return;
@@ -8212,14 +8246,21 @@ static void glb_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x
     flush_tex_batch();
     hiw_flush_queue();   /* queued mirrors land in both surfaces first */
     const int si = wide_index_existing(src_base);
-    if (si < 0 || s_wide_fbo[si] == g_wide_cur || !fb_prog_ready()) return;
-    const int dl = dst_x + wide_dx();
-    const int sl = src_x - src_base + g_wide_off + view_shift;
+    if (si < 0 || !fb_prog_ready()) return;
+    int dl = dst_x + wide_dx();
+    int sl = src_x - src_base + g_wide_off + view_shift;
+    if (!ws_feedback_rect_cut(&sl, &dl, &w, g_wide_w) || !ws_feedback_rect_cut(&src_y, &dst_y, &h, VRAM_H)) return;
+    GLuint src = s_wide_tex[si];
+    int rows = VRAM_H;
+    if (s_wide_fbo[si] == g_wide_cur) {
+        if (!(rows = fb_copy(sl, src_y, w, h))) return;
+        src = s_fb_copy_tex; sl = src_y = 0;
+    }
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, g_wide_cur);
     glViewport(0, 0, g_wide_w * s_out_scale, VRAM_H * s_out_scale);
     wide_band_scissor_x(view_pad_left, g_wide_w - view_pad_left - view_pad_right);
     glDisable(GL_STENCIL_TEST);
-    fb_bind(s_wide_tex[si], dl, dst_y, w, h, sl, src_y, r, g, b, raw);
+    fb_bind(src, dl, dst_y, w, h, sl, src_y, rows, r, g, b, raw);
     if (semi >= 0) apply_psx_blend(semi);
     else glDisable(GL_BLEND);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);

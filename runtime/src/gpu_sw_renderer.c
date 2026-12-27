@@ -1914,7 +1914,7 @@ static uint16_t *wide_surf_existing(int base_x) {
 void sw_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
                            int w, int h, int r, int g, int b, int raw, int semi) {
     const uint16_t *src = wide_surf_existing(src_base);
-    if (!src || !g_wide_cur || src == g_wide_cur || w <= 0 || h <= 0) return;
+    if (!src || !g_wide_cur || w <= 0 || h <= 0) return;
     RTarget t = rt_wide();
     const int s = t.s;
     const int sx0 = (src_x - src_base + g_wide_off + view_shift) * s;
