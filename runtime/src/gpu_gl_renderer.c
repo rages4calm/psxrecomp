@@ -4026,6 +4026,8 @@ static int   s_tb_n = 0;                    /* verts queued */
 static int   s_tb_semi = -2;
 static int   s_tb_depth = 0;                /* PGXP depth mode (batch key) */
 static int   s_tb_b3d = 0;                  /* bloom on: 3D (bloom source) batch (key) */
+/* Bloom on: the box around the batch's additive 2D primitives (none: x0 > x1). */
+static float s_tb_add_x0 = 1.0f, s_tb_add_y0, s_tb_add_x1 = 0.0f, s_tb_add_y1;
 static int   s_tb_mask = 0, s_tb_filter = 0;
 static GLuint s_tb_bank_tex;
 static GLuint s_tb_hd_tex;
@@ -4232,8 +4234,10 @@ void gl_renderer_batch_diag(uint64_t out[9]) {
  * pixel clears it, then the fragments of 3D primitives (PGXP-proven, so this
  * needs PGXP geometry) and of additive semi-transparent primitives set it.
  * Opaque 2D, sprites and the HUD therefore clear it wherever they draw,
- * painter ordered like the colour; semi-transparent texels and primitives
- * leave it as it was. Bloom off: none of this runs and no state changes. */
+ * painter ordered like the colour, and so do the solid texels (STP=0) of a
+ * semi-transparent textured primitive; blended texels and untextured
+ * semi-transparent primitives leave it as it was. Bloom off: none of this
+ * runs and no state changes. */
 static GLint s_tex_uBcls = -1, s_geo_uBcls = -1, s_geo_uBadd = -1;
 /* No glGet here: on a threaded driver every query is a round trip, and these
  * run per batch. The passes set what they need; the caller's draw state is
@@ -4264,14 +4268,24 @@ static void bcls_end_geo(int semi, int mask, int check) {
 /* Which marking passes a draw needs. b3d: 1 = every primitive of the batch
  * is a 3D source, 0 = none is, -1 = not known. An opaque batch that is all
  * 3D only sets (one pass); one with no 3D (and so no additive texels) only
- * clears (one pass); a semi-transparent one never clears, it only sets its
- * additive or 3D fragments (one pass). Only a batch of unknown make needs
- * both, clear then set. Each pass is a full draw of the batch. */
+ * clears (one pass); an untextured semi-transparent one never clears, it only
+ * sets its additive or 3D fragments (one pass). Only a batch of unknown make
+ * needs both, clear then set. Each pass is a full draw of the batch. */
 enum { BCLS_CLEAR = 1, BCLS_SET = 2 };
 static int bcls_passes(int semi, int b3d) {
     if (semi >= 0) return BCLS_SET;
     if (b3d == 1) return BCLS_SET;
     if (b3d == 0) return BCLS_CLEAR;
+    return BCLS_CLEAR | BCLS_SET;
+}
+/* The same for a textured batch. Its semi keys (0..3, and 4: a run that may
+ * mix opaque primitives with modes 0/1/3) hold solid texels too, which hide
+ * what is under them: unless all of it is 3D it clears under those (TEX_FS
+ * skips the blended ones). Modes 0 and 2 never add, so with no 3D there is
+ * nothing to set. */
+static int bcls_tex_passes(int semi, int b3d) {
+    if (semi < 0 || b3d == 1) return bcls_passes(semi, b3d);
+    if (b3d == 0 && (semi == 0 || semi == 2)) return BCLS_CLEAR;
     return BCLS_CLEAR | BCLS_SET;
 }
 /* Mode 2 is the full draw-area depth rectangle emitted by depth_clear_now.
@@ -4370,7 +4384,7 @@ static void tex_draw_passes_ex(int nverts, int semi, int tb_mask, int check,
         glDrawArrays(GL_TRIANGLES, 0, nverts);
     }
     if (s_bcls_on && !0) {
-        const int bp = bcls_passes(semi, b3d);
+        const int bp = bcls_tex_passes(semi, b3d);
         bcls_begin(1, 0);
         if (bp & BCLS_CLEAR) { bcls_pass(1, 2); glDrawArrays(GL_TRIANGLES, 0, nverts); }
         if (bp & BCLS_SET)   { bcls_pass(1, 1); glDrawArrays(GL_TRIANGLES, 0, nverts); }
@@ -5340,6 +5354,17 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         const int tdmode = pgxp_tri_depth_mode(semi);
         if (tdmode) depth_before_tri();
         int reason = -1;
+        /* Marking a 2D primitive: its box, and whether it adds. */
+        const int mark_2d = s_bcls_on && !pgxp_tri_is_3d(), mark_add = semi == 1 || semi == 3;
+        float bx0 = 0.0f, by0 = 0.0f, bx1 = 0.0f, by1 = 0.0f;
+        if (mark_2d) for (int i = 0; i < 3; i++) {
+            const float x = s_pc_valid ? s_pc_x[i] : (float)xs[i];
+            const float y = s_pc_valid ? s_pc_y[i] : (float)ys[i];
+            if (!i || x < bx0) bx0 = x;
+            if (!i || x > bx1) bx1 = x;
+            if (!i || y < by0) by0 = y;
+            if (!i || y > by1) by1 = y;
+        }
         if (s_tb_n > 0) {
             if (s_tb_bank_tex != s_selected_bank_tex || s_tb_bank_live_clut != s_selected_bank_live_clut || s_tb_hd_tex != hd_tex) reason = 0;
             else if (isolate) reason = 0;
@@ -5357,6 +5382,11 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             /* Bloom marks a batch in two passes (clear, then sources), so
              * one batch holds either 3D sources or not: painter order. */
             else if (s_bcls_on && pgxp_tri_is_3d() != s_tb_b3d) reason = 7;
+            /* For the same reason a primitive that only clears does not join
+             * a batch with an additive one under it. (Additive over additive
+             * stays: particles overlap, and both feed the bloom.) */
+            else if (mark_2d && !mark_add && bx0 <= s_tb_add_x1 && bx1 >= s_tb_add_x0 &&
+                     by0 <= s_tb_add_y1 && by1 >= s_tb_add_y0) reason = 7;
         }
         if (reason >= 0) {
             s_batch_reason[reason]++;
@@ -5367,10 +5397,18 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             s_tb_semi = batch_semi; s_tb_mask = s_mask_set; s_tb_filter = filter; s_tb_gate = gate;
             s_tb_depth = tdmode;
             s_tb_b3d = s_bcls_on && pgxp_tri_is_3d();
+            s_tb_add_x0 = 1.0f; s_tb_add_x1 = 0.0f;
             s_tb_bank_tex = s_selected_bank_tex;
             s_tb_bank_live_clut = s_selected_bank_live_clut;
             s_tb_hd_tex = hd_tex;
             s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
+        }
+        if (mark_2d && mark_add) {
+            const int first = s_tb_add_x0 > s_tb_add_x1;
+            if (first || bx0 < s_tb_add_x0) s_tb_add_x0 = bx0;
+            if (first || bx1 > s_tb_add_x1) s_tb_add_x1 = bx1;
+            if (first || by0 < s_tb_add_y0) s_tb_add_y0 = by0;
+            if (first || by1 > s_tb_add_y1) s_tb_add_y1 = by1;
         }
         /* The prim's window, exact as a float (20 bits). */
         float twin = (float)(twx | (twy << 5) | (tox << 10) | (toy << 15));

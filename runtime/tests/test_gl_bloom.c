@@ -15,9 +15,17 @@
 static uint64_t pfx_fixture_clock(void);
 #define PFX_NOW_TICKS() pfx_fixture_clock()
 static void bloom_capture_hook(int gen);
+#define GL_FIXTURE_BATCH_TIER
 #define main scale_fixture_main
 #include "test_gl_scale_invariance.c"
 #undef main
+/* Both textured-batch tiers in one run (gl_batch_policy.h). */
+static int s_tier_hle;
+GlBatchClass gl_batch_classify(int semi, int mask_check, int bank_batch) {
+    return s_tier_hle ? gl_batch_policy_hle(semi, mask_check, bank_batch)
+                      : gl_batch_policy_lle(semi, mask_check, bank_batch);
+}
+const char *gl_batch_policy_name(void) { return s_tier_hle ? "HLE" : "LLE"; }
 static uint64_t s_pfx_test_clock;
 static uint64_t pfx_fixture_clock(void) {
     return s_pfx_test_clock ? s_pfx_test_clock : SDL_GetPerformanceCounter();
@@ -61,11 +69,50 @@ static void bloom_capture_hook(int gen) {
 }
 
 enum { SC_2D, SC_ADD, SC_3D, SC_HUD_OVER_3D, SC_PARTIAL, SC_N };
-enum { SC_DEPTH_ONLY = 99 };
+enum { SC_DEPTH_ONLY = 99, SC_PLATES };
 static const char *k_scene[SC_N] = { "2d", "additive", "3d", "hud-over-3d", "partial" };
 /* SC_PARTIAL's grey HUD panels (native x, y, w, h): one beside the lamp, one
  * covering part of it. */
 static const int k_hud[2][4] = { { 204, 100, 40, 40 }, { 150, 110, 30, 20 } };
+
+/* SC_PLATES: textured sprites from a 24x16 texture of three 8-wide strips:
+ * solid (STP=0), blended (STP=1), empty (texel 0). k_plate: screen place, blend
+ * mode (-1 opaque) and the mark its strips must end with (-1: as before it).
+ * The last two overlap: solid texels over an additive glow. */
+#define PLATE_PAGE 0x0108   /* 15-bit texels at (512, 0) */
+static const struct { int x, y, semi, check, want[3]; } k_plate[] = {
+    {  20, 20, -1, 0, { 0, 0, 1 } },
+    {  60, 20,  0, 0, { 0, 1, 1 } },
+    { 100, 20,  1, 0, { 0, 1, 1 } },
+    { 140, 20,  2, 0, { 0, 1, 1 } },
+    { 180, 20,  3, 0, { 0, 1, 1 } },
+    {  20, 60,  0, 1, { 0, 1, 1 } },
+    {  60, 60,  1, 1, { 0, 1, 1 } },
+    { 100, 60,  2, 1, { 0, 1, 1 } },
+    /* on the dark 2D panel at (10, 100): only additive texels feed the bloom */
+    {  20, 110,  0, 0, { 0, 0, 0 } },
+    {  60, 110,  1, 0, { 0, 1, 0 } },
+    { 100, 110,  2, 0, { 0, 0, 0 } },
+    { 140, 110,  3, 0, { 0, 1, 0 } },
+    /* over the glow strip (blended texels at x 188..195) of the plate before */
+    { 180, 110,  1, 0, { 0, -1, 0 } },
+    { 188, 110,  0, 0, { 0, 0, 0 } },
+};
+enum { PLATE_N = (int)(sizeof k_plate / sizeof k_plate[0]) };
+static void plates(void) {
+    static uint16_t tex[24 * 16];
+    for (int i = 0; i < 24 * 16; i++) tex[i] = i % 24 < 8 ? 0x4210 : i % 24 < 16 ? 0xc210 : 0;
+    glb_vram_transfer_in(512, 0, 24, 16, tex);
+    glb_set_color_modulation(128, 128, 128, 0);
+    glb_draw_flat_rect(10, 100, 220, 40, 0x0842);
+    for (int i = 0; i < PLATE_N; i++) {
+        glb_set_semi_transparency(k_plate[i].semi >= 0, k_plate[i].semi < 0 ? 0 : k_plate[i].semi);
+        glb_set_mask_bits(0, k_plate[i].check);
+        glb_draw_textured_rect(k_plate[i].x, k_plate[i].y, 24, 16, 0, 0, 0, 0, PLATE_PAGE);
+    }
+    glb_set_mask_bits(0, 0);
+    glb_set_semi_transparency(0, 0);
+}
 
 /* A PGXP-proven triangle: precise positions plus GTE SZ, as gpu.c sends. */
 static void tri3d(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
@@ -102,6 +149,7 @@ static uint8_t *frame(int scene, float bloom, uint64_t *vram_hash) {
     case SC_3D:     /* a lit 3D polygon */
         tri3d(120, 150, 200, 150, 160, 80, 0x7fff);
         break;
+    case SC_PLATES: plates(); break;
     case SC_PARTIAL:       /* a visible lamp with grey HUD panels beside and over it */
         tri3d(120, 150, 200, 150, 160, 80, 0x7fff);
         for (int i = 0; i < 2; i++) glb_draw_flat_rect(k_hud[i][0], k_hud[i][1], k_hud[i][2], k_hud[i][3], 0x4210);
@@ -272,6 +320,29 @@ int main(int argc, char **argv) {
         check(hud_lit == 0, "mask input: HUD panels are unlit");
         check(lit > s_cap_w * s_cap_h / 2, "mask input: the 3D ground and lamp are lit");
         free(m);
+
+        /* Semi-transparent textured primitives: their solid texels hide the 3D
+         * scene like any sprite, the blended ones let it through. */
+        for (int tier = 0; tier < 2; tier++) {
+            if (s_rth_on) gl_renderer_render_thread_sync("tier");
+            s_tier_hle = tier;
+            m = frame(SC_PLATES, 0.0f, &h);
+            for (int i = 0; i < PLATE_N; i++) for (int k = 0; k < 3; k++) {
+                if (k_plate[i].want[k] < 0) continue;
+                long on = 0;
+                for (int y = k_plate[i].y * sy; y < (k_plate[i].y + 16) * sy; y++)
+                    for (int x = (k_plate[i].x + k * 8) * sx; x < (k_plate[i].x + k * 8 + 8) * sx; x++)
+                        on += m[((size_t)(s_cap_h - 1 - y) * s_cap_w + x) * 3] == 255;
+                const long want = k_plate[i].want[k] ? 128L * sx * sy : 0;
+                if (on != want)
+                    fprintf(stderr, "%s %s plate %d (mode %d) strip %d: lit=%ld want=%ld\n", pass ? "rt" : "st",
+                            gl_batch_policy_name(), i, k_plate[i].semi, k, on, want);
+                check(on == want, "mask input: solid texels clear, blended texels keep or add");
+            }
+            free(m);
+        }
+        if (s_rth_on) gl_renderer_render_thread_sync("tier");
+        s_tier_hle = 0;
 
         /* A history input also works on the final window pass. The blue
          * channel observes the shader clock, so reload must reset its origin. */

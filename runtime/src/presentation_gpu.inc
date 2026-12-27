@@ -847,7 +847,7 @@ static void pgpu_depth_vertices(float *vertices,const PsxPresentationTriangle *t
  * stencil bit 1. Leaves the colour writes on, blending and the stencil test off. */
 static void pgpu_marks(int textured,GLsizei vertices,int semi,int is3d) {
     if(!s_bcls_on || !s_pgpu_marked)return;
-    const int passes=bcls_passes(semi,is3d);
+    const int passes=textured?bcls_tex_passes(semi,is3d):bcls_passes(semi,is3d);
     glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);glDisable(GL_BLEND);
     glEnable(GL_STENCIL_TEST);glStencilMask(0x02);glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
     if(!textured)p_glUniform1i(s_pgpu_badd,semi==1 || semi==3);

@@ -82,7 +82,9 @@
 #include "mod_texture_banks.c"
 #include "gl_batch_policy_lle.c"
 #include "gl_batch_policy_hle.c"
+#ifndef GL_FIXTURE_BATCH_TIER   /* an embedding fixture may switch the tier itself */
 #include "gl_batch_policy_select.c"
+#endif
 uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t n,uint32_t a){(void)n;(void)a;return 0;}
 /* mod_texture_banks.c refuses inside a netplay host-output hook (mod_runtime.cpp); none here. */
 int psx_mod_host_output_scope(void){return 0;}

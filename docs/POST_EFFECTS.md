@@ -112,7 +112,10 @@ counters; `"mode"` / `"sharpness"` set them live.
 `mask` is 1 where the last thing drawn was a 3D primitive (proven from GTE
 data, so it needs PGXP geometry) or an additive semi-transparent primitive
 (blend modes 1 and 3). It is 0 where an opaque 2D primitive drew last, such as
-a sprite, a fill or the HUD. Only while an active chain reads `mask` does every
+a sprite, a fill or the HUD. The solid texels (STP=0) of a semi-transparent
+textured 2D primitive count as opaque; its blended texels keep the mark of what
+shows through them (modes 1 and 3 set it), and so does an untextured
+semi-transparent primitive. Only while an active chain reads `mask` does every
 draw keep that mark in stencil bit 1 (bit 0 is the PS1 mask-bit mirror). The
 mark follows the picture through native-wide centre copies and Smooth motion
 surfaces. At a real frame's present it is resolved in the presented surface's
@@ -185,7 +188,8 @@ title makes its objects again. OpenGL only.
 - `postfx_chain_test`: the format, built-in presets, errors and file import.
 - `gl_bloom_test`: bloom on 2D, additive and 3D primitives, plus a HUD beside
   and over a lamp. Also an imported chain (byte-exact invert), the mask input
-  (the HUD unlit, the 3D scene lit), a bad preset, a pass that does not
+  (the HUD unlit, the 3D scene lit; solid, blended and empty texels of
+  semi-transparent sprites in both batching tiers), a bad preset, a pass that does not
   compile, and GL state restored with every stage on. It runs on the caller
   thread and on the render thread.
 - `gl_post_aa_test`: FXAA on the pipeline. Its output is byte-identical to
