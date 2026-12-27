@@ -130,7 +130,15 @@ static uint32_t cdrom_intc_latched_generation;
  *
  * Sized to comfortably outlast an ISR teardown (tens-to-hundreds of cycles)
  * while staying well under the second-response delays (10k-30k), so command
- * throughput is unaffected. */
+ * throughput is unaffected.
+ *
+ * An INT the drive raises on its own clock (a sector's INT1, the end of a
+ * track) answers no store. What can lose it is only the teardown after the
+ * last acknowledge, so its hold runs from that acknowledge (the ack path arms
+ * it) and has normally long passed: it is presented at once, as on hardware.
+ * Holding every INT1 back left its flag set but unseen for 5000 of the 225792
+ * cycles of a sector; a guest that clears the flags before its next command
+ * (PsyQ CD_flush) wiped it there and never got that sector. */
 #define CDROM_IRQ_PRESENT_DELAY 5000
 /* Absolute guest cycle when an armed CD response may be presented to INTC.
  * 0 = no presentation hold. Relative remaining is derived for snaps/digests. */
@@ -981,20 +989,29 @@ static void response_push(uint8_t val) {
     }
 }
 
-static void set_irq(int type) {
+/* An INT from the drive's own clock: held only by the last acknowledge. */
+static void set_irq_from_drive(int type) {
     irq_flag = (uint8_t)type;
     /* New visible CD INT generation: it has not yet been presented to INTC,
      * so re-arm the latch (the delayed present below raises it once). */
     cdrom_irq_generation++;
     cdrom_intc_request_latched = 0;
-    /* Arm the presentation latency: this response must NOT be presented to INTC
-     * synchronously inside the guest store that triggered it (see the
-     * CDROM_IRQ_PRESENT_DELAY note). Absolute due — not a slice-relative
-     * countdown (see pending.due_cyc). */
-    cdrom_irq_present_due = psx_cycle_count + (uint64_t)CDROM_IRQ_PRESENT_DELAY;
     trace_cdrom('I', 0, (uint32_t)type, 0);
     /* DEQUEUE: CD response/data event fired (aux = CD irq type). */
     event_ring_record_aux(EV_DEQ, (uint8_t)SRC_CD_IRQ, (uint32_t)type);
+}
+
+static void hold_irq_presentation(void) {
+    /* Absolute due — not a slice-relative countdown (see pending.due_cyc). */
+    cdrom_irq_present_due = psx_cycle_count + (uint64_t)CDROM_IRQ_PRESENT_DELAY;
+}
+
+static void set_irq(int type) {
+    /* Arm the presentation latency: this response must NOT be presented to INTC
+     * synchronously inside the guest store that triggered it (see the
+     * CDROM_IRQ_PRESENT_DELAY note). */
+    hold_irq_presentation();
+    set_irq_from_drive(type);
 }
 
 static void fire_cdrom_irq(void);
@@ -1103,19 +1120,21 @@ static void cd_timing_flag(uint64_t seq, uint8_t flags) {
     if (r) r->flags |= flags;
 }
 
+static void cd_timing_note_intc(void) {
+    CdTimingRecord *r = cd_timing_lookup(s_cd_timing_irq_seq);
+    if (!r || (r->flags & CDT_INTC)) return;
+    r->flags |= CDT_INTC;
+    r->intc_cycle = psx_cycle_count;
+}
+
 static void cd_timing_arm_irq(uint64_t seq) {
     CdTimingRecord *r = cd_timing_lookup(seq);
     if (!r) return;
     r->flags |= CDT_IRQ_ARMED;
     r->irq_arm_cycle = psx_cycle_count;
     s_cd_timing_irq_seq = seq;
-}
-
-static void cd_timing_note_intc(void) {
-    CdTimingRecord *r = cd_timing_lookup(s_cd_timing_irq_seq);
-    if (!r || (r->flags & CDT_INTC)) return;
-    r->flags |= CDT_INTC;
-    r->intc_cycle = psx_cycle_count;
+    if (irq_flag == CDIRQ_DATA_READY && cdrom_intc_request_latched)
+        cd_timing_note_intc();   /* presented as it was raised */
 }
 
 void cdrom_timing_reset(void) {
@@ -1626,13 +1645,17 @@ static int      pending_dataready_slot;   /* ring slot THIS INT1 announces */
  * emulator fills 109,110,111,112,113.
  *
  * So the notification is always scheduled a little after the ack and never
- * delivered inside it. PSX-SPX cdromdrive, "CDROM Incoming Data / Buffer
- * Overrun Timings", says tentatively, and only about INT1 when further sectors
+ * delivered inside it. Until then the guest sees no flag either: its flag and
+ * its interrupt come together, once the handler that acknowledged the last INT
+ * is over (CDROM_IRQ_PRESENT_DELAY), so neither that handler nor a CD_flush
+ * after it can wipe a sector the guest was never told about.
+ *
+ * PSX-SPX cdromdrive, "CDROM Incoming Data / Buffer Overrun Timings", says tentatively, and only about INT1 when further sectors
  * are already buffered, that "there seems to be a small delay between the
  * acknowledge and the next interrupt"; it gives no length for it. Scheduling
  * after every ack follows a reference emulator's handling; scheduled for
  * replacement, see docs/PROVENANCE.md. */
-#define CDROM_PEND_PRESENT_DELAY 500
+#define CDROM_PEND_PRESENT_DELAY CDROM_IRQ_PRESENT_DELAY
 static uint64_t pending_present_due;
 static uint64_t s_int1_pended;            /* INT1s that had to wait for ack */
 static uint64_t s_int1_lost;              /* pended INT1s replaced unseen */
@@ -1855,7 +1878,7 @@ static void deliver_cdda_data_end(void) {
     cdda_data_end_pending = 0;
     response_clear();
     response_push(stat_reg);
-    set_irq(CDIRQ_DATA_END);
+    set_irq_from_drive(CDIRQ_DATA_END);
     fire_cdrom_irq();
 }
 
@@ -1864,7 +1887,7 @@ static void deliver_xa_data_end(void) {
     xa_data_end_pending = 0;
     response_clear();
     response_push(stat_reg);
-    set_irq(CDIRQ_DATA_END);
+    set_irq_from_drive(CDIRQ_DATA_END);
     fire_cdrom_irq();
 }
 
@@ -1912,7 +1935,7 @@ static void deliver_cdda_report(const int16_t* pcm) {
     }
     response_push((uint8_t)(peak & 0xFF));
     response_push((uint8_t)((peak >> 8) & 0x7F));
-    set_irq(CDIRQ_DATA_READY);
+    set_irq_from_drive(CDIRQ_DATA_READY);
     fire_cdrom_irq();
 }
 
@@ -2038,11 +2061,14 @@ static int deliver_read_sector_with_raw(const uint8_t* supplied_raw) {
     int delivered = read_sector_at_with_raw(read_min, read_sec, read_sect,
                                            supplied_raw);
     advance_msf(&read_min, &read_sec, &read_sect);
+    /* A supplied sector is delivered on the guest's own request, not by the
+     * drive's clock: it is held like an answer to a command. */
+    if (supplied_raw) hold_irq_presentation();
     if (xa_data_end_pending) {
         xa_data_end_pending = 0;
         response_clear();
         response_push(stat_reg);
-        set_irq(CDIRQ_DATA_END);
+        set_irq_from_drive(CDIRQ_DATA_END);
         fire_cdrom_irq();
         return 1;
     }
@@ -2052,7 +2078,7 @@ static int deliver_read_sector_with_raw(const uint8_t* supplied_raw) {
     /* Delivered immediately: this INT1 announces the slot just filled. */
     s_ring_read = s_ring_write;
     load_data_fifo(0);
-    set_irq(CDIRQ_DATA_READY);
+    set_irq_from_drive(CDIRQ_DATA_READY);
     fire_cdrom_irq();
     s_dataready_fires++;
     return 1;
@@ -3007,7 +3033,12 @@ static void process_read_stream(uint32_t cycles) {
     if (read_delay <= 0) {
         uint64_t timing_seq = cd_timing_begin_sector(
             msf_to_lba(read_min, read_sec, read_sect));
-        if (irq_flag == 0) {
+        /* A sector that lands while the handler of the last INT may still be
+         * running waits for its end, like one that found the INT unacked. */
+        const int handler_open = irq_present_rem_cycles() > 0 &&
+                                 !accelerated_read_active() &&
+                                 !dma_cdrom_transfer_active();
+        if (irq_flag == 0 && !handler_open) {
             if (rb_available()) {
                 trace_cdrom('O', 0, (uint32_t)RB_.pos, 0);
             }
@@ -3042,6 +3073,8 @@ static void process_read_stream(uint32_t cycles) {
                 pending_dataready_slot = s_ring_write;
                 s_cd_timing_pending_seq = timing_seq;
                 s_int1_pended++;
+                if (irq_flag == 0 && pending_present_due == 0)
+                    pending_present_due = cdrom_irq_present_due;
             }
         }
         s_accel_block_accum = 0;   /* the pipeline advanced; the next hold
@@ -3069,7 +3102,7 @@ static void present_pending_dataready(void) {
     response_push(pending_dataready_stat);
     s_ring_read = pending_dataready_slot;   /* the slot this INT1 announced */
     load_data_fifo(0);
-    set_irq(CDIRQ_DATA_READY);
+    set_irq_from_drive(CDIRQ_DATA_READY);
     fire_cdrom_irq();
     cd_timing_arm_irq(timing_seq);
     s_dataready_fires++;
@@ -3294,6 +3327,7 @@ void cdrom_write(uint32_t addr, uint32_t value) {
             irq_flag &= ~(val & 0x1F);
             if (had_active_irq && (irq_flag & 0x1F) == 0) {
                 cdrom_intc_request_latched = 0;
+                hold_irq_presentation();   /* this handler's own INTC ack */
                 present_lid_open_irq_if_ready();
             }
             if (val & 0x40) {
@@ -3418,14 +3452,15 @@ void cdrom_advance(uint32_t cycles) {
     process_lid_state();
     refresh_cdrom_irq_line();
     process_pending(cycles);
-    try_execute_queued_command();
     /* Release a scheduled data-ready once its delay has elapsed and the guest
-     * has genuinely finished with the previous INT. */
+     * has genuinely finished with the previous INT. It arrived before a held
+     * command is picked up, so it goes first when both are due. */
     if (pending_present_due != 0 && psx_cycle_count >= pending_present_due) {
         pending_present_due = 0;
         if (pending_dataready && irq_flag == 0)
             present_pending_dataready();
     }
+    try_execute_queued_command();
     process_read_stream(cycles);
     process_cdda_stream(cycles);
     deliver_xa_data_end();

@@ -121,6 +121,79 @@ static void every_full_ack_restarts_the_pickup(void) {
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 }
 
+/* PsyQ CD_flush: clear whatever flag is up before the next command. */
+static void flush(void) {
+    cdrom_write(0x1f801800, 1);
+    while (cdrom_read(0x1f801803) & 7) cdrom_write(0x1f801803, 7);
+    cdrom_write(0x1f801800, 0);
+}
+static void run(uint32_t cycles) { psx_cycle_count += cycles; cdrom_advance(cycles); }
+
+/* A sector's INT1 comes from the drive's own clock, not from a guest store:
+ * its flag and its interrupt appear together, whenever it lands. */
+static void sector_is_never_up_unseen(void) {
+    /* On its own. */
+    setup(); i_stat = 0;
+    read_delay = 1000;
+    run(999);
+    CHECK(irq_flag == 0 && i_stat == 0);
+    run(1);
+    CHECK(irq_flag == CDIRQ_DATA_READY && i_stat);
+
+    /* With the answer to a command, at every distance from it. A guest that
+     * flushes at any moment either has been interrupted for the sector or
+     * still gets it. */
+    for (uint32_t at = 0; at < 14000; at += 100) {
+        for (uint32_t flushed = 0; flushed < 6000; flushed += 500) {
+            setup(); i_stat = 0;
+            cdrom_write(0x1f801800, 0);
+            cdrom_write(0x1f801801, 0x01);        /* GetStat */
+            read_delay = (int)(CDROM_CMD_LATENCY_CYCLES + at);
+            int seen = 0;
+            while (!i_stat) run(100);      /* the answer's interrupt */
+            CHECK(irq_flag == CDIRQ_ACK);
+            i_stat = 0; ack();
+            for (uint32_t n = 0; n < flushed; n += 100) {
+                run(100);
+                if (i_stat) { CHECK(irq_flag == CDIRQ_DATA_READY); seen = 1; }
+            }
+            flush();
+            for (int n = 0; n < 250 && !seen; n++) {
+                run(100);
+                if (i_stat) { CHECK(irq_flag == CDIRQ_DATA_READY); seen = 1; }
+            }
+            CHECK(seen);
+            CHECK(s_int1_lost == 0);
+        }
+    }
+}
+
+/* The interrupt handler acknowledges the drive first and INTC last. A sector
+ * that lands in between keeps its interrupt. */
+static void sector_survives_the_handlers_teardown(void) {
+    setup(); sector(); i_stat = 0;
+    ack();
+    read_delay = 100;
+    run(200);
+    i_stat = 0;                                   /* trailing I_STAT ack */
+    CHECK(irq_flag == 0 && pending_dataready);
+    run(CDROM_IRQ_PRESENT_DELAY - 200);
+    CHECK(irq_flag == CDIRQ_DATA_READY && i_stat && !pending_dataready);
+    request(); drain(101, 512);
+}
+
+/* A pended sector goes before a command that waits for the same acknowledge. */
+static void pended_sector_goes_before_a_held_command(void) {
+    setup(); sector(); hold_readn(); sector();
+    CHECK(pending_dataready);
+    ack(); i_stat = 0;
+    run(CDROM_IRQ_PRESENT_DELAY);
+    CHECK(irq_flag == CDIRQ_DATA_READY && i_stat && queued_cmd.pending);
+    ack();
+    run(CDROM_IRQ_PRESENT_DELAY);
+    CHECK(irq_flag == CDIRQ_ACK && !queued_cmd.pending);
+}
+
 static void parameter_fifo_reset_does_not_restart_pickup(void) {
     setup(); sector(); hold_readn(); ack();
     const uint64_t due = queued_release_due;
@@ -245,6 +318,9 @@ int main(void) {
     command_waits_for_its_latency();
     snapshot_keeps_command_latency();
     held_command_picked_up_after_ack();
+    sector_is_never_up_unseen();
+    sector_survives_the_handlers_teardown();
+    pended_sector_goes_before_a_held_command();
     every_full_ack_restarts_the_pickup();
     parameter_fifo_reset_does_not_restart_pickup();
     blocked_pickup_is_not_a_runnable_deadline();
