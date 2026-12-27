@@ -226,6 +226,18 @@ int func_override_add_package_scoped(const char *id, uint32_t addr, FuncOverride
 
 int func_override_active(void) { return s_active_phys != 0; }
 
+void func_override_scope_save(FuncOverrideScope *out)
+{
+    out->active = s_active_phys;
+    out->bypass = s_bypass_phys;
+}
+
+void func_override_scope_restore(const FuncOverrideScope *in)
+{
+    s_active_phys = in->active;
+    s_bypass_phys = in->bypass;
+}
+
 /* The hook. Runs on EVERY dispatch, so the common path — nothing registered
  * for this address — must stay cheap: one hashed probe that lands on an
  * empty slot, whatever the number of overrides. */

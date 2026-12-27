@@ -146,6 +146,9 @@ static uint64_t s_freeze_limit = 0;
 static void   (*s_freeze_overrun)(void) = 0;
 static int      s_uncharged_active = 0;
 static int      s_uncharged_thawed = 0;
+/* What begin() parked of the caller, for abandon(): end()'s copy is gone. */
+static uint32_t s_uncharged_parked_cycles = 0;
+static int      s_uncharged_parked_service = 0;
 
 static void psx_cycle_freeze_tick(void) {
     extern uint64_t g_psx_cycle_fast_limit;
@@ -1565,8 +1568,10 @@ void psx_cycle_freeze_end(const PsxCycleFreeze *save) {
 }
 
 int psx_cycle_uncharged_begin(PsxCycleFreeze *save, uint64_t budget_cycles) {
-    if (!save || g_psx_guest_time_frozen) return 0;
+    if (!save || g_psx_guest_time_frozen || s_uncharged_active) return 0;
     freeze_save(save);
+    s_uncharged_parked_cycles = save->batch + save->local_acc_value;
+    s_uncharged_parked_service = save->in_device_service;
     s_freeze_limit = budget_cycles;
     s_freeze_overrun = 0;
     s_uncharged_active = 1;
@@ -1579,6 +1584,19 @@ int psx_cycle_uncharged_begin(PsxCycleFreeze *save, uint64_t budget_cycles) {
 uint64_t psx_cycle_uncharged_counted(void) {
     if (!s_uncharged_active) return 0;
     return psx_cycle_count - s_freeze_start + g_psx_cyc_batch;
+}
+
+int psx_cycle_uncharged_active(void) { return s_uncharged_active; }
+
+void psx_cycle_uncharged_abandon(void) {
+    if (!s_uncharged_active) return;
+    if (!s_uncharged_thawed) g_psx_guest_time_frozen = 0;
+    s_uncharged_active = 0;
+    s_uncharged_thawed = 0;
+    s_freeze_limit = 0;
+    psx_cycle_count += s_uncharged_parked_cycles;
+    psx_in_device_service = s_uncharged_parked_service;
+    psx_next_service_cycle = 0;
 }
 
 int psx_cycle_uncharged_end(const PsxCycleFreeze *save) {

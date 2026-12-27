@@ -55,7 +55,9 @@ int main(void) {
     check(psx_irq_resume_context_snapshot_safe_at(pc), "retired interpreter boundary admitted");
     psx_snapshot_host_call_begin();
     check(!psx_irq_resume_context_snapshot_safe_at(pc), "interpreter adapter deferred");
+    check(psx_snapshot_host_call_abandoned() == 0, "returned calls are not counted");
     psx_snapshot_host_call_reset(); /* scheduler longjmp abandoned the adapter */
+    check(psx_snapshot_host_call_abandoned() == 1, "abandoned call is counted");
     check(psx_irq_resume_context_snapshot_safe_at(pc), "scheduler escape releases abandoned scope");
     psx_snapshot_host_call_end(); /* no underflow */
     check(psx_irq_resume_context_snapshot_safe_at(pc), "unmatched end stays safe");

@@ -218,6 +218,9 @@ uint32_t g_psx_cyc_batch = 0;
 uint32_t g_psx_cyc_batch_limit = 0;
 void psx_devices_service_to_now(void) {}
 void psx_advance_cycles_slow(uint32_t cycles) { psx_cycle_count += cycles; }
+static int uncharged_span;
+int psx_cycle_uncharged_active(void) { return uncharged_span; }
+void psx_cycle_uncharged_abandon(void) { uncharged_span = 0; }
 }
 
 extern "C" void dirty_ram_mark_executable_range(uint32_t, uint32_t) {}
@@ -316,6 +319,19 @@ static void test_active_entry(CPUState* cpu, uint32_t address) {
         if (!psx_mod_function_entry_active() || !psx_mod_finish_function(cpu)) failures++;
         entry_test_mode = 6;
     }
+}
+/* An override whose uncharged guest call switches threads. */
+static int escaping_override(CPUState*) { uncharged_span = 1; callback_longjmp(); return 1; }
+/* The same inside an exception handler that interrupted a live override. */
+static int interrupted_override(CPUState* cpu) {
+    uncharged_span = 1;
+    ModFunctionEntryContext interrupted{};
+    mod_runtime_function_entry_context_save(&interrupted);
+    if (callback_setjmp() == 0) g_psx_func_override_hook(cpu, 0x7000u);
+    mod_runtime_function_entry_context_restore(&interrupted);
+    if (!func_override_active() || !uncharged_span) failures++;
+    uncharged_span = 0;
+    return 1;
 }
 static void test_disabled_entry(CPUState*, uint32_t) { disabled_entry_hits++; }
 static void test_unselected_entry(CPUState*, uint32_t) { unselected_entry_hits++; }
@@ -1197,6 +1213,21 @@ int main(int argc, char** argv) {
     mod_runtime_function_entry_context_restore(&no_callback);
     check(!psx_mod_function_entry_active() && !psx_mod_finish_function(&entry_cpu),
           "scheduler landing releases the gate and clears abandoned completion ownership");
+    check(func_override_add_package("escapes", 0x80007000u, escaping_override, nullptr, 0, 0) == FO_OK &&
+          func_override_add_package("interrupted", 0x80007100u, interrupted_override, nullptr, 0, 0) == FO_OK,
+          "register overrides");
+    func_override_install();
+    if (callback_setjmp() == 0) {
+        g_psx_func_override_hook(&entry_cpu, 0x7000u);
+        check(false, "override must escape without its native cleanup");
+    }
+    check(func_override_active() && uncharged_span, "escape strands the override and the frozen clock");
+    mod_runtime_function_entry_context_restore(&no_callback);
+    check(!func_override_active() && !psx_mod_function_entry_active() && !uncharged_span,
+          "scheduler landing releases the override and guest time");
+    check(g_psx_func_override_hook(&entry_cpu, 0x7100u) == 1 && !func_override_active(),
+          "exception landing keeps the interrupted override and span");
+    func_override_reset_package_armed();
     entry_test_mode = 6;
     check(psx_mod_function_entry(&entry_cpu, 0x80003000u) == 1 &&
               entry_cpu.pc == entry_cpu.gpr[31] && !psx_mod_function_entry_active(),

@@ -114,6 +114,8 @@ uint32_t g_psx_cyc_batch = 0;
 uint32_t g_psx_cyc_batch_limit = 0;
 void psx_devices_service_to_now(void) {}
 void psx_advance_cycles_slow(uint32_t amount) { psx_cycle_count += amount; }
+int psx_cycle_uncharged_active(void) { return 0; }
+void psx_cycle_uncharged_abandon(void) {}
 }
 extern "C" void gpu_ws_tag_radial_screen_mask_quad(uint32_t, float) {}
 extern "C" void gpu_ws_tag_feedback_rect(uint32_t) {}

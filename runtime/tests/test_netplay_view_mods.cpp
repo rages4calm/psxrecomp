@@ -68,6 +68,8 @@ uint32_t g_psx_cyc_batch=0, g_psx_cyc_batch_limit=0;
 int g_psx_render_pass_active=0;   /* sio.c's snapshot read; no render pass here */
 void psx_devices_service_to_now(void) { std::abort(); }
 void psx_advance_cycles_slow(uint32_t) { std::abort(); }
+int psx_cycle_uncharged_active(void) { return 0; }
+void psx_cycle_uncharged_abandon(void) {}
 void psx_dispatch_call(CPUState*, uint32_t, uint32_t) { std::abort(); }
 void spu_set_pcm_overlay(PSXModPCMCallback callback) { if (callback) std::abort(); }
 }

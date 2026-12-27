@@ -10541,9 +10541,10 @@ static void handle_snapshot_status(int id, const char *json)
     extern int psx_mod_function_entry_active(void);
     const uint32_t pc = psx_irq_resume_context_snapshot_pc();
     send_fmt("{\"id\":%d,\"ok\":true,\"callback_active\":%s,"
-             "\"host_call_depth\":%u,\"site\":%d,\"pc\":\"0x%08X\",\"safe\":%s}",
+             "\"host_call_depth\":%u,\"host_calls_abandoned\":%u,\"site\":%d,\"pc\":\"0x%08X\",\"safe\":%s}",
              id, psx_mod_function_entry_active() ? "true" : "false",
-             psx_snapshot_host_call_depth(), psx_irq_resume_context_snapshot_site(),
+             psx_snapshot_host_call_depth(), psx_snapshot_host_call_abandoned(),
+             psx_irq_resume_context_snapshot_site(),
              pc, psx_irq_resume_context_snapshot_safe_at(pc) ? "true" : "false");
 }
 

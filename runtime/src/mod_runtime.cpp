@@ -18,6 +18,7 @@
 #include "mod_plugins.h"
 #include "mod_netplay.h"
 #include "mod_immediate.h"
+#include "psx_cycle_freeze.h"
 #include "psx_netplay.h"
 #include "gpu.h"
 #include "gpu_hd_textures.h"
@@ -4799,6 +4800,8 @@ extern "C" void mod_runtime_function_entry_context_save(ModFunctionEntryContext 
     out->plugin = PSXRecompV4::state().current_plugin;
     out->cpu = PSXRecompV4::state().current_function_cpu;
     out->finished = PSXRecompV4::state().current_function_finished;
+    func_override_scope_save(&out->override_scope);
+    out->uncharged = psx_cycle_uncharged_active();
 }
 
 extern "C" void mod_runtime_function_entry_context_restore(const ModFunctionEntryContext *in) {
@@ -4808,6 +4811,8 @@ extern "C" void mod_runtime_function_entry_context_restore(const ModFunctionEntr
         static_cast<const PSXRecompV4::ModResolution::Plugin *>(in->plugin);
     PSXRecompV4::state().current_function_cpu = in->cpu;
     PSXRecompV4::state().current_function_finished = in->finished != 0;
+    func_override_scope_restore(&in->override_scope);
+    if (!in->uncharged) psx_cycle_uncharged_abandon();
 }
 
 /* Apply the committed plan's disc writes and overlays to one sector. The

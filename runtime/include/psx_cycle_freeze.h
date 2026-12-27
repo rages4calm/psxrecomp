@@ -56,13 +56,19 @@ void psx_cycle_freeze_end(const PsxCycleFreeze *save);
  * taken meanwhile. A span that executes more than `budget_cycles` (0 = no
  * limit) thaws: from then on it runs on the live clock and all its cycles are
  * charged, so a callee that waits on a device still completes. begin()
- * returns 0 while time is already frozen (the caller then simply runs the
- * code). end() returns 1 when the span stayed uncharged. Spans do not nest. */
+ * returns 0 while time is already frozen or a thawed span is still open (the
+ * caller then simply runs the code). end() returns 1 when the span stayed
+ * uncharged. Spans do not nest. */
 int  psx_cycle_uncharged_begin(PsxCycleFreeze *save, uint64_t budget_cycles);
 int  psx_cycle_uncharged_end(const PsxCycleFreeze *save);
 /* Guest cycles the current span has executed so far, published or still
  * batched (0 outside a span). Read it before end(), which discards them. */
 uint64_t psx_cycle_uncharged_counted(void);
+/* 1 from begin() to end(), thawed or not. */
+int  psx_cycle_uncharged_active(void);
+/* For a landing whose longjmp skipped end(): time runs again and everything
+ * executed is charged, as for a span over budget. No-op without a span. */
+void psx_cycle_uncharged_abandon(void);
 
 #ifdef __cplusplus
 }

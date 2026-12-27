@@ -143,6 +143,35 @@ int main(void) {
               "device events fired for the whole elapsed time");
     }
 
+    /* 4. A longjmp skipped end(): time runs again, all of it charged, the
+     * caller's parked cycles included, and a new span works. */
+    psx_devices_service_to_now();
+    cyc0 = psx_cycle_count;
+    dev0 = s_cd_phase_total();
+    local = 7;
+    g_psx_cyc_batch = 40;
+    g_psx_cyc_local_acc = &local;
+    CHECK(psx_cycle_uncharged_begin(&save, 0), "span begins");
+    psx_advance_cycles(5000);
+    CHECK(psx_cycle_uncharged_active() && g_psx_guest_time_frozen, "span open");
+    psx_cycle_uncharged_abandon();
+    CHECK(!psx_cycle_uncharged_active() && !g_psx_guest_time_frozen, "abandoned span thaws");
+    psx_devices_service_to_now();
+    CHECK(psx_cycle_count - cyc0 == 5047u && s_cd_phase_total() - dev0 == 5047u,
+          "abandoned span is charged and devices catch up");
+    psx_cycle_uncharged_abandon();
+    CHECK(psx_cycle_count - cyc0 == 5047u, "nothing left to abandon");
+
+    /* 5. Inside a thawed span a second one is refused: its end() would make
+     * the outer one restore the clock over charged time. */
+    cyc0 = psx_cycle_count;
+    CHECK(psx_cycle_uncharged_begin(&save, 1000u), "span begins after an abandoned one");
+    for (int i = 0; i < 40; i++) psx_advance_cycles(1000);
+    CHECK(!g_psx_guest_time_frozen && psx_cycle_uncharged_active(), "thawed, still open");
+    CHECK(!psx_cycle_uncharged_begin(&pass, 0), "no span inside a thawed one");
+    CHECK(psx_cycle_uncharged_end(&save) == 0 && psx_cycle_count - cyc0 == 40000u,
+          "the thawed span stays charged");
+
     printf(failures ? "FAILED (%d)\n" : "ALL PASS\n", failures);
     return failures ? 1 : 0;
 }

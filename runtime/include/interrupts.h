@@ -16,6 +16,9 @@ void psx_snapshot_host_call_end(void);
 void psx_snapshot_host_call_reset(void);
 unsigned psx_snapshot_host_call_depth(void);
 void psx_snapshot_host_call_restore(unsigned depth);
+/* Guest calls from hooks that never returned to the hook (see
+ * psx_mod_call_guest in mod_plugins.h). */
+unsigned psx_snapshot_host_call_abandoned(void);
 
 /* IRQ bit positions in I_STAT/I_MASK */
 #define IRQ_VBLANK  0

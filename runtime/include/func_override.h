@@ -167,7 +167,8 @@ int func_override_add_guarded(const char *id, uint32_t addr, FuncOverrideFn fn,
  * the callee should observe in $ra — pass the original call site's return
  * address when re-creating a call the original code would have made, so
  * callees, fntrace and crash forensics see authentic values. $ra is
- * restored around the call. */
+ * restored around the call. A callee that switches guest threads never
+ * returns here: see psx_mod_call_guest in mod_plugins.h. */
 void func_override_guest_call(struct CPUState *cpu, uint32_t target,
                               uint32_t site_ra);
 
@@ -181,6 +182,9 @@ void func_override_guest_call(struct CPUState *cpu, uint32_t target,
  *         ...inspect / adjust results...
  *         return 1;                            // we handled the call
  *     }
+ *
+ * If the original waits by switching guest threads, the code after
+ * func_override_call_original never runs; the guest carries on at $ra.
  *
  * The bypass is one-shot per invocation: if the original recursively calls
  * itself, the recursive calls consult the override again (matching what a
@@ -206,6 +210,15 @@ int func_override_add_package_scoped(const char *id, uint32_t addr, FuncOverride
 /* Nonzero while a native override stack is live, including nested guest
  * calls. Save/load and rewind must defer until this returns to zero. */
 int func_override_active(void);
+
+/* The running override, for a landing whose longjmp skipped override bodies
+ * (scheduler switch, exception return, render-pass abort): save it before,
+ * restore it there. All zero = no override is running. */
+typedef struct FuncOverrideScope {
+    uint32_t active, bypass;
+} FuncOverrideScope;
+void func_override_scope_save(FuncOverrideScope *out);
+void func_override_scope_restore(const FuncOverrideScope *in);
 
 /* Install the dispatcher hook. Call once at startup AFTER registering (the
  * mod runtime calls it again after arming package-gated overrides — safe).

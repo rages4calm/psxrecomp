@@ -132,6 +132,8 @@ int psx_in_device_service=0, g_event_step_conservative=0, g_ls_replay_active=0;
 uint32_t g_psx_cyc_batch=0, g_psx_cyc_batch_limit=0;
 void psx_devices_service_to_now(void) { std::abort(); }
 void psx_advance_cycles_slow(uint32_t) { std::abort(); }
+int psx_cycle_uncharged_active(void) { return 0; }
+void psx_cycle_uncharged_abandon(void) {}
 }
 extern "C" void psx_dispatch_call(CPUState*, uint32_t, uint32_t) { std::abort(); }
 extern "C" void spu_set_pcm_overlay(PSXModPCMCallback callback) { if (callback) std::abort(); }

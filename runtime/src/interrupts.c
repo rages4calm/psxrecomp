@@ -676,14 +676,19 @@ int psx_irq_resume_context_snapshot_site(void)
     return g_cosim_dirty_pump_site;
 }
 
-static unsigned s_snapshot_host_call_depth;
+static unsigned s_snapshot_host_call_depth, s_snapshot_host_call_abandoned;
 void psx_snapshot_host_call_begin(void) { ++s_snapshot_host_call_depth; }
 void psx_snapshot_host_call_end(void) {
     if (s_snapshot_host_call_depth) --s_snapshot_host_call_depth;
 }
-void psx_snapshot_host_call_reset(void) { s_snapshot_host_call_depth = 0; }
+void psx_snapshot_host_call_reset(void) { psx_snapshot_host_call_restore(0); }
 unsigned psx_snapshot_host_call_depth(void) { return s_snapshot_host_call_depth; }
-void psx_snapshot_host_call_restore(unsigned depth) { s_snapshot_host_call_depth = depth; }
+void psx_snapshot_host_call_restore(unsigned depth) {
+    if (s_snapshot_host_call_depth > depth)
+        s_snapshot_host_call_abandoned += s_snapshot_host_call_depth - depth;
+    s_snapshot_host_call_depth = depth;
+}
+unsigned psx_snapshot_host_call_abandoned(void) { return s_snapshot_host_call_abandoned; }
 
 static void reset_dirty_snapshot_scope(void)
 {

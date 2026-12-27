@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "func_override.h"
 
 #ifdef __cplusplus
 #include <filesystem>
@@ -172,6 +173,8 @@ typedef struct ModFunctionEntryContext {
     const void *plugin;
     struct CPUState *cpu;
     int finished;
+    FuncOverrideScope override_scope;
+    int uncharged;   /* an uncharged guest call is running */
 } ModFunctionEntryContext;
 void mod_runtime_function_entry_context_save(ModFunctionEntryContext *out);
 void mod_runtime_function_entry_context_restore(const ModFunctionEntryContext *in);

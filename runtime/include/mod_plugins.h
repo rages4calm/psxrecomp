@@ -295,6 +295,13 @@ void psx_mod_write_code_word(uint32_t address, uint32_t value);
  * GPRs, PC, HI and LO are restored. COP0, GTE and timing deadlines keep the
  * callee's effects, as they would after an ordinary call. Snapshots wait
  * until the call returns (the host stack holds the continuation). Returns v0.
+ *
+ * The callee must not wait by switching guest threads (ChangeThread, or a
+ * wait loop that yields). A switch drops the host stack, so the call never
+ * returns: the rest of the hook is skipped, the caller's registers are not
+ * restored, and the callee later returns to return_address in guest code.
+ * Call such a function from guest code instead. The debug server's
+ * snapshot_status counts these calls as host_calls_abandoned.
  */
 uint32_t psx_mod_call_guest(struct CPUState* cpu, uint32_t function,
                             uint32_t return_address, uint32_t a0, uint32_t a1,
@@ -310,7 +317,8 @@ uint32_t psx_mod_call_guest(struct CPUState* cpu, uint32_t function,
  * (0 = no limit) is charged in full from then on, so one that waits on a
  * device still completes; *charged (optional) is then set to 1. Inside a
  * render pass or another uncharged call, time is already frozen and this is
- * psx_mod_call_guest. The outcome depends only on guest state, so netplay
+ * psx_mod_call_guest. A callee that switches guest threads never returns
+ * here either, and is charged in full. The outcome depends only on guest state, so netplay
  * peers and rollback re-simulation agree. Returns v0. */
 uint32_t psx_mod_call_guest_uncharged(struct CPUState* cpu, uint32_t function,
                                       uint32_t return_address, uint32_t a0,
