@@ -43,7 +43,9 @@ struct Session {
     std::string root;
     HdTexturePack* beetle = nullptr;
     HashedTexturePack* hashed = nullptr;
-    bool replacements = false;
+    bool replacements = false;   /* either of the two below */
+    bool base = false;           /* the root's pictures */
+    bool extra = false;          /* the extra root's */
     bool native_preview = false;
     bool dump = false;
     bool dump_failed = false;
@@ -51,7 +53,7 @@ struct Session {
     std::vector<std::shared_ptr<Composition>> compositions;
     size_t composition_bytes = 0;
     uint64_t composition_clock = 0;
-    std::string dump_error;
+    std::string dump_error, extra_error;
     std::deque<std::string> diagnostics;
     /* Rectangles of uploads that had a replacement, last seen last, kept so a
      * restage can re-verify them against the restored VRAM (bounded). */
@@ -66,6 +68,8 @@ struct Lease {
     ~Lease() { hd_texture_pixels_release(&beetle); hashed_texture_pixels_release(&hashed); }
 };
 std::unique_ptr<Session> session;
+std::string extra_root;          /* wanted; kept across sessions */
+std::string extra_last;          /* for the debug command, also when off */
 const uint16_t* native_vram = nullptr;
 uint64_t generation = 1;
 uint64_t composition_serial = 0;
@@ -123,7 +127,7 @@ uint8_t replacement_class(const uint8_t* pixel, bool semi) {
     if (pixel[3] <= 242) return 128;
     return (pixel[0] | pixel[1] | pixel[2]) ? 255 : 0;
 }
-void replacement_pixel(const HashedTexturePixels& image, bool semi, bool linear,
+void replacement_pixel(const HashedTexturePixels& image, bool semi,
                        double x, double y, uint8_t* output) {
     const int nx = std::clamp(static_cast<int>(std::floor(x)), 0, static_cast<int>(image.width) - 1);
     const int ny = std::clamp(static_cast<int>(std::floor(y)), 0, static_cast<int>(image.height) - 1);
@@ -131,7 +135,6 @@ void replacement_pixel(const HashedTexturePixels& image, bool semi, bool linear,
     const uint8_t alpha = replacement_class(nearest, semi);
     output[3] = alpha;
     if (!alpha) { output[0] = output[1] = output[2] = 0; return; }
-    if (!linear) { std::memcpy(output, nearest, 3); return; }
     /* Scaling filters colors within the nearest PSX class. Alpha class is
      * discrete: mixing cutout/STP/opaque would alter the primitive's blend. */
     x -= 0.5; y -= 0.5;
@@ -231,10 +234,19 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     result->signature = std::move(signature); result->width = width; result->height = height;
     result->ready_mask = ready_mask;
     result->rgba.resize(bytes);
-    for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x)
-        native_pixel(query, palette, query.u_first + (static_cast<uint64_t>(x) * 2 + 1) * native_width / (width * 2u),
-            query.v_first + (static_cast<uint64_t>(y) * 2 + 1) * native_height / (height * 2u),
-            result->rgba.data() + (static_cast<size_t>(y) * width + x) * 4);
+    /* Built on the render thread: a row that samples the same line as the one
+     * above is a copy of it. */
+    const auto line = [&](uint32_t y) { return result->rgba.data() + static_cast<size_t>(y) * width * 4; };
+    int drawn_line = -1;
+    for (uint32_t y = 0; y < height; ++y) {
+        const int v = query.v_first + static_cast<int>((static_cast<uint64_t>(y) * 2 + 1) * native_height / (height * 2u));
+        if (v == drawn_line) { std::memcpy(line(y), line(y - 1), static_cast<size_t>(width) * 4); continue; }
+        for (uint32_t x = 0; x < width; ++x)
+            native_pixel(query, palette, query.u_first + static_cast<int>((static_cast<uint64_t>(x) * 2 + 1) * native_width / (width * 2u)),
+                v, line(y) + x * 4);
+        drawn_line = v;
+    }
+    std::vector<uint32_t> columns;
     for (size_t i = 0; i < count; ++i) {
         const auto& image = decoded.pixels[i]; const auto& match = matches[i];
         if (!image.rgba) continue;
@@ -242,12 +254,43 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
         const int y0 = std::clamp(static_cast<int>(std::floor((match.clip_v - query.v_first) * static_cast<double>(height) / native_height)), 0, static_cast<int>(height));
         const int x1 = std::clamp(static_cast<int>(std::ceil((match.clip_u + match.clip_width - query.u_first) * static_cast<double>(width) / native_width)), 0, static_cast<int>(width));
         const int y1 = std::clamp(static_cast<int>(std::ceil((match.clip_v + match.clip_height - query.v_first) * static_cast<double>(height) / native_height)), 0, static_cast<int>(height));
+        if (!linear) {
+            /* The columns are the same in every row; u and v grow with x and y. */
+            const auto inside = [&](double at, int32_t first, uint32_t count) { return at >= first && at < static_cast<double>(first) + count; };
+            columns.clear();
+            int first_x = x0;
+            for (int x = x0; x < x1; ++x) {
+                const double u = query.u_first + (x + 0.5) * native_width / width;
+                if (!inside(u, match.clip_u, match.clip_width)) { if (columns.empty()) first_x = x + 1; continue; }
+                columns.push_back(static_cast<uint32_t>(std::clamp(static_cast<int>(std::floor(
+                    (u - match.origin_u) * image.width / match.source_width)), 0, static_cast<int>(image.width) - 1)) * 4u);
+            }
+            const bool semi = match.key.semitransparent != 0;
+            int previous = -1;
+            for (int y = y0; y < y1 && !columns.empty(); ++y) {
+                const double v = query.v_first + (y + 0.5) * native_height / height;
+                if (!inside(v, match.clip_v, match.clip_height)) continue;
+                const int row = std::clamp(static_cast<int>(std::floor(
+                    (v - match.origin_v) * image.height / match.source_height)), 0, static_cast<int>(image.height) - 1);
+                uint8_t* out = line(static_cast<uint32_t>(y)) + static_cast<size_t>(first_x) * 4;
+                if (row == previous) { std::memcpy(out, out - static_cast<size_t>(width) * 4, columns.size() * 4); continue; }
+                previous = row;
+                const uint8_t* source = image.rgba + static_cast<size_t>(row) * image.stride;
+                for (const uint32_t column : columns) {
+                    const uint8_t alpha = replacement_class(source + column, semi);
+                    if (alpha) { std::memcpy(out, source + column, 3); out[3] = alpha; }
+                    else std::memset(out, 0, 4);
+                    out += 4;
+                }
+            }
+            continue;
+        }
         for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
             const double u = query.u_first + (x + 0.5) * native_width / width;
             const double v = query.v_first + (y + 0.5) * native_height / height;
             if (u < match.clip_u || u >= match.clip_u + match.clip_width ||
                 v < match.clip_v || v >= match.clip_v + match.clip_height) continue;
-            replacement_pixel(image, match.key.semitransparent != 0, linear,
+            replacement_pixel(image, match.key.semitransparent != 0,
                 (u - match.origin_u) * image.width / match.source_width,
                 (v - match.origin_v) * image.height / match.source_height,
                 result->rgba.data() + (static_cast<size_t>(y) * width + x) * 4);
@@ -277,27 +320,41 @@ extern "C" void gpu_hd_textures_set_preload_limit(size_t bytes) { preload_limit 
 extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
                                           int dump, char* error, size_t capacity) {
     if (error && capacity) error[0] = 0;
-    if ((!root || !root[0]) && !replacements && !dump) {
+    const bool rootless = !root || !root[0];
+    if (rootless && !replacements && !dump && extra_root.empty()) {
         gpu_hd_textures_shutdown(); return 1;
     }
-    if (!root || !root[0]) { fail(error, capacity, "Select an external texture-pack directory."); return 0; }
+    if (rootless && (dump || extra_root.empty())) { fail(error, capacity, "Select an external texture-pack directory."); return 0; }
     try {
         auto next = std::make_unique<Session>();
-        next->root = root; next->replacements = replacements != 0; next->dump = dump != 0;
-        const bool beetle = is_beetle_root(std::filesystem::u8path(root));
-        if (beetle) {
+        next->root = rootless ? "" : root; next->base = !rootless && replacements; next->dump = dump != 0;
+        if (rootless) {
+            if (!hashed_texture_pack_create_empty(&next->hashed)) { fail(error, capacity, "texture pack allocation failed"); return 0; }
+        } else if (is_beetle_root(std::filesystem::u8path(root))) {
             if (!hd_texture_pack_create(root, &next->beetle, error, capacity)) return 0;
         } else {
             char ignored[256]{};
             hd_texture_pack_create(root, &next->beetle, ignored, sizeof(ignored));
         }
-        if (!next->beetle) {
+        if (!next->beetle && !rootless) {
             auto directory = std::filesystem::u8path(root);
             if (psx_path::utf8(directory.filename()) == "replacements") directory = directory.parent_path();
             std::filesystem::create_directories(directory / "replacements");
             std::filesystem::create_directories(directory / "dumps");
         }
-        if (!hashed_texture_pack_create(root, &next->hashed, error, capacity)) return 0;
+        if (!rootless && !hashed_texture_pack_create(root, &next->hashed, error, capacity)) return 0;
+        hashed_texture_pack_enable_base(next->hashed, next->base);
+        if (!extra_root.empty()) {
+            char reason[512] = "a Beetle-format pack takes no extra texture folder";
+            next->extra = !next->beetle && hashed_texture_pack_set_overlay(next->hashed, extra_root.c_str(),
+                                                                          reason, sizeof(reason));
+            if (!next->extra) {
+                if (rootless) { fail(error, capacity, reason); return 0; }
+                next->extra_error = reason;
+                std::fprintf(stderr, "psxrecomp: texture pack: %s\n", reason);
+            }
+        }
+        next->replacements = next->base || next->extra;
         if (next->replacements && preload_limit) {
             /* Replacements decoded and resident before the game draws, within
              * preload_limit; the rest stays on the budgeted async path. */
@@ -335,7 +392,8 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
                 fail(error, capacity, dump_error); return 0;
             }
         }
-        if (session && (session->replacements || session->dump) && session->root == next->root) {
+        if (session && (session->replacements || session->dump) &&
+            (session->root == next->root || (next->extra && session->extra && (rootless || session->root.empty())))) {
             if (!hashed_texture_pack_copy_tracking(next->hashed, session->hashed)) {
                 fail(error, capacity, "Could not preserve texture-upload tracking during reload."); return 0;
             }
@@ -360,7 +418,7 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         session = std::move(next); ++generation;
         HashedTexturePackInfo info{};
         hashed_texture_pack_get_info(session->hashed, &info);
-        size_t replacements_found = info.replacement_count;
+        size_t replacements_found = info.replacement_count + info.overlay_count;
         size_t ambiguous = info.ambiguous_count;
         if (session->beetle) {
             HdTexturePackInfo beetle_info{};
@@ -369,7 +427,7 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
             ambiguous = beetle_info.ambiguous_key_count;
         }
         std::fprintf(stdout, "psxrecomp: texture pack '%s': %zu replacements, %zu ambiguous, %zu ignored\n",
-                     session->root.c_str(), replacements_found, ambiguous, info.ignored_count);
+                     session->root.empty() ? extra_root.c_str() : session->root.c_str(), replacements_found, ambiguous, info.ignored_count);
         if (info.diagnostic && info.diagnostic[0])
             std::fprintf(stderr, "psxrecomp: texture pack: %s\n", info.diagnostic);
         return 1;
@@ -377,7 +435,7 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         fail(error, capacity, exception.what()); return 0;
     }
 }
-extern "C" void gpu_hd_textures_shutdown(void) {
+extern "C" void gpu_hd_textures_shutdown(void) { /* extra_root stays */
     gl_renderer_set_hd_texture_mode(0);
     gl_renderer_clear_hd_texture_cache();
     session.reset(); ++generation;
@@ -385,10 +443,10 @@ extern "C" void gpu_hd_textures_shutdown(void) {
 extern "C" int gpu_hd_textures_reload(char* error, size_t capacity) {
     if (!session) { fail(error, capacity, "No texture-pack session is active."); return 0; }
     const std::string root = session->root;
-    return gpu_hd_textures_configure(root.c_str(), session->replacements, session->dump, error, capacity);
+    return gpu_hd_textures_configure(root.c_str(), session->base, session->dump, error, capacity);
 }
 extern "C" void gpu_hd_textures_set_dump_enabled(int enabled) {
-    if (!session || session->dump == (enabled != 0)) return;
+    if (!session || session->root.empty() || session->dump == (enabled != 0)) return;
     /* The render thread may be dumping (dump_draw) or tracking residency. */
     gl_renderer_render_thread_sync("hd_set_dump");
     if (enabled && !session->replacements) gpu_hd_textures_reset_tracking();
@@ -416,24 +474,27 @@ extern "C" int gpu_hd_textures_active(void) { return session && (session->replac
 extern "C" void gpu_hd_textures_get_diag(GpuHdTextureDiag* out) {
     if (!out) return;
     *out = {};
+    out->extra_root = extra_last.c_str();
     if (!session) { out->root = ""; out->diagnostic = ""; return; }
     /* Counters and dump queues are written by the GL render thread. */
     gl_renderer_render_thread_sync("hd_diag");
     *out = session->diag;
+    out->extra_root = extra_last.c_str();
     out->root = session->root.c_str(); out->active = gpu_hd_textures_active();
-    out->replacements = session->replacements; out->dump = session->dump && !session->dump_failed;
+    out->replacements = session->base; out->extra = session->extra; out->dump = session->dump && !session->dump_failed;
     out->format = session->beetle ? 1 : 2;
     HashedTexturePackInfo info{}; hashed_texture_pack_get_info(session->hashed, &info);
     out->decoded_images = info.decoded_images;
     out->decode_evictions = info.decode_evictions;
     out->decoded_bytes = info.decoded_bytes;
+    out->extra_count = info.overlay_count;
     out->dumped_textures = info.queued_dump_count; out->pending_dump_sources = info.pending_dump_sources;
     if (session->beetle) { HdTexturePackInfo beetle_info{}; hd_texture_pack_get_info(session->beetle, &beetle_info); out->replacement_count = beetle_info.unique_key_count; }
     else out->replacement_count = info.replacement_count;
     std::string diagnostic = info.diagnostic ? info.diagnostic : "";
-    if (!session->dump_error.empty()) {
+    for (const std::string* text : {&session->dump_error, &session->extra_error}) if (!text->empty()) {
         if (!diagnostic.empty()) diagnostic += "; ";
-        diagnostic += session->dump_error;
+        diagnostic += *text;
     }
     if (session->diagnostics.empty() || session->diagnostics.back() != diagnostic)
         session->diagnostics.push_back(std::move(diagnostic));
@@ -562,6 +623,26 @@ extern "C" void gpu_hd_textures_invalidate(int x, int y, int width, int height) 
     hd_texture_pack_invalidate(session->beetle, x & 1023, y & 511, width, height);
     hashed_texture_pack_invalidate(session->hashed, x & 1023, y & 511, width, height);
 }
+/* Remember a replaced upload for a restage. */
+static void learn(const std::array<uint16_t, 4>& rect) {
+    const auto seen = std::find(session->learned.begin(), session->learned.end(), rect);
+    if (seen != session->learned.end()) {
+        std::rotate(seen, seen + 1, session->learned.end());
+    } else {
+        /* Bounded by count and by area: a restage re-hashes at most one
+         * VRAM's worth of words (~1 MiB of CRC), however large or many
+         * the learned uploads (longest unseen dropped first). */
+        session->learned.push_back(rect);
+        size_t area = 0;
+        for (const auto& r : session->learned) area += size_t(r[2]) * r[3];
+        while (session->learned.size() > 1 &&
+               (session->learned.size() > 256 || area > kVramWords)) {
+            const auto& r = session->learned.front();
+            area -= size_t(r[2]) * r[3];
+            session->learned.erase(session->learned.begin());
+        }
+    }
+}
 extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height,
                                              const uint16_t* words) {
     (void)words;
@@ -586,23 +667,7 @@ extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height
     if (session->beetle ? hd_texture_pack_has_texture(session->beetle, hash)
                         : tracked && hashed_texture_pack_replaced_upload(session->hashed,
                               hashed_texture_pack_upload_count(session->hashed) - 1, rect.data())) {
-        const auto seen = std::find(session->learned.begin(), session->learned.end(), rect);
-        if (seen != session->learned.end()) {
-            std::rotate(seen, seen + 1, session->learned.end());
-        } else {
-            /* Bounded by count and by area: a restage re-hashes at most one
-             * VRAM's worth of words (~1 MiB of CRC), however large or many
-             * the learned uploads (longest unseen dropped first). */
-            session->learned.push_back(rect);
-            size_t area = 0;
-            for (const auto& r : session->learned) area += size_t(r[2]) * r[3];
-            while (session->learned.size() > 1 &&
-                   (session->learned.size() > 256 || area > kVramWords)) {
-                const auto& r = session->learned.front();
-                area -= size_t(r[2]) * r[3];
-                session->learned.erase(session->learned.begin());
-            }
-        }
+        learn(rect);
     }
 }
 extern "C" void gpu_hd_textures_restage(void) {
@@ -626,6 +691,49 @@ extern "C" void gpu_hd_textures_restage(void) {
         if (hd_texture_pack_has_texture(session->beetle, hd_texture_crc32_words_le(words.data(), count)))
             hd_texture_pack_track_upload(session->beetle, r[0], r[1], r[2], r[3], words.data(), count, nullptr);
     }
+}
+extern "C" int gpu_hd_textures_set_extra_root(const char* root, char* error, size_t capacity) {
+    if (error && capacity) error[0] = 0;
+    try {
+        const std::string wanted = root ? root : "";
+        if (session ? wanted == extra_root && session->extra == !wanted.empty() : wanted.empty()) {
+            extra_root = wanted; return 1;
+        }
+        if (!session) {
+            const std::string before = extra_root;
+            extra_root = wanted;
+            if (!gpu_hd_textures_configure("", 0, 0, error, capacity)) { extra_root = before; return 0; }
+            extra_last = wanted;
+            return 1;
+        }
+        if (session->beetle && !wanted.empty()) {
+            fail(error, capacity, "A Beetle-format pack takes no extra texture folder."); return 0;
+        }
+        /* As the preview: draws already queued keep what they were given. */
+        gl_renderer_invalidate_present();
+        if (!hashed_texture_pack_set_overlay(session->hashed, wanted.c_str(), error, capacity)) return 0;
+        const bool was_active = session->replacements || session->dump;
+        extra_root = wanted;
+        if (!wanted.empty()) extra_last = wanted;
+        session->extra = !wanted.empty(); session->extra_error.clear();
+        session->replacements = session->base || session->extra;
+        const bool active = session->replacements || session->dump;
+        if (active != was_active) {
+            gl_renderer_set_hd_texture_mode(active);
+            /* Nothing was tracked while it was off: only what is still in VRAM. */
+            if (active && gl_renderer_hd_texture_mode()) gpu_hd_textures_restage();
+            else if (active) gpu_hd_textures_reset_tracking();
+        } else {
+            uint16_t rect[4];
+            for (size_t i = 0, n = hashed_texture_pack_upload_count(session->hashed); i < n; ++i)
+                if (hashed_texture_pack_replaced_upload(session->hashed, i, rect)) learn({rect[0], rect[1], rect[2], rect[3]});
+        }
+        return 1;
+    } catch (const std::exception& exception) { fail(error, capacity, exception.what()); return 0; }
+}
+static bool covers(const HashedTextureMatch& match, const HdTextureDrawQuery& query) {
+    return match.clip_u <= query.u_first && match.clip_v <= query.v_first &&
+        match.clip_u + match.clip_width > query.u_last && match.clip_v + match.clip_height > query.v_last;
 }
 static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                                             const int limits[4], uint32_t window,
@@ -666,9 +774,18 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
             lease.reset(new (std::nothrow) Lease);
             if (!lease) return 0;
             ++session->diag.matched_draws;
+            /* A picture of the extra root over the whole draw hides all below
+             * it, at its own size; until it is decoded the rest is shown. */
+            while (count > 1 && matches[count - 1].overlay && covers(matches[count - 1], query)) {
+                const auto& top = matches[count - 1];
+                uint32_t w, h;
+                if ((allow_gl_cache && gl_renderer_hd_texture_cached(top.entry_id, generation, &w, &h)) ||
+                    hashed_texture_pack_request_decode(session->hashed, top.entry_id) == HD_TEXTURE_LOOKUP_FOUND) {
+                    matches[0] = top; count = 1;
+                } else --count;
+            }
             const auto& match = matches[0];
-            if (count == 1 && match.clip_u <= query.u_first && match.clip_v <= query.v_first &&
-                match.clip_u + match.clip_width > query.u_last && match.clip_v + match.clip_height > query.v_last) {
+            if (count == 1 && covers(match, query)) {
                 /* The GPU copy outlives the decoder's smaller CPU LRU. A draw
                  * using that copy must not queue another PNG decode. */
                 if (allow_gl_cache && gl_renderer_hd_texture_cached(match.entry_id, generation,

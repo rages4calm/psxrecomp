@@ -437,6 +437,52 @@ static void composition_scene(const char* root) {
     }
 }
 
+/* The 4x4 texture at (4,4), four pixels a texel: which of its columns 0, 1, 8
+ * and 9 are red (1), blue (2) or neither (0). The root alternates red and blue. */
+static int extra_columns(void) {
+    const int at[4]={16,17,24,25};int seen=0;
+    state();gr_fill_rect(0,0,16,16,0x03e0);
+    gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page);
+    gl_renderer_render_thread_frame_boundary();capture();
+    for(int i=0;i<4;++i) {
+        const uint8_t* p=sample(at[i],16);
+        seen=seen*10+(p[0]>200&&p[1]<20&&p[2]<20?1:p[2]>200&&p[0]<20&&p[1]<20?2:0);
+    }
+    return seen;
+}
+static int extra_shows(int want) {
+    int seen=-1;
+    for(int i=0;i<2000 && (seen=extra_columns())!=want;++i) SDL_Delay(1);
+    if(seen!=want) fprintf(stderr,"columns %04d, expected %04d\n",seen,want);
+    return seen==want;
+}
+/* A second folder with solid red for the left half, switched while the render
+ * thread runs. */
+static void extra_root_scene(const char* root) {
+    char extra[2048],error[512]={0};
+    snprintf(extra,sizeof(extra),"%s/extra",root);
+    HashedTextureKey key={0};key.source_hash=hashed_texture_hash_words_le(source_words,16);
+    key.source_width_words=4;key.source_height=4;key.width=2;key.height=4;
+    key.kind=HASHED_TEXTURE_UPLOAD;key.depth=HD_TEXTURE_DEPTH_16BPP;
+    part_png(extra,&key,8,8,2);
+    gpu_hd_textures_shutdown();
+    state();gr_vram_transfer_in(512,0,4,4,source_words);
+    const int native=extra_columns();
+    check(native!=1100+native%100,"the original has no solid red left half");
+    check(gpu_hd_textures_set_extra_root(extra,error,sizeof(error)),"extra root alone opens while rendering");
+    gr_vram_transfer_in(512,0,4,4,source_words);
+    check(extra_shows(1100+native%100),"extra root alone: left replaced, right original");
+    check(gpu_hd_textures_configure(root,1,0,error,sizeof(error)),"root opens below the extra root");
+    check(extra_shows(1112),"extra root on top of the root");
+    check(gpu_hd_textures_set_extra_root(NULL,NULL,0) && extra_shows(1212),"extra root off shows the root's picture");
+    check(gpu_hd_textures_set_extra_root(extra,error,sizeof(error)) && extra_shows(1112),"extra root on again");
+    check(gpu_hd_textures_configure("",0,0,error,sizeof(error)) && extra_shows(1100+native%100),"root off, extra root stays");
+    check(gpu_hd_textures_set_extra_root("",NULL,0) && extra_columns()==native,"both off shows the original");
+    uint16_t back[3];gr_vram_transfer_out(4,4,3,1,back);   /* the fourth is transparent */
+    check(!memcmp(back,source_words,sizeof(back)),"extra root leaves native VRAM alone");
+    gpu_hd_textures_shutdown();
+}
+
 static void cache_pressure_scene(const char* root) {
     uint16_t pressure_words[16]; for(int i=0;i<16;++i) pressure_words[i]=0x1234;
     HashedTextureKey key={0}; key.kind=HASHED_TEXTURE_UPLOAD;key.depth=HD_TEXTURE_DEPTH_16BPP;
@@ -819,6 +865,7 @@ int main(int argc,char** argv) {
     check(!rt_held(),"render thread runs when dumping is disabled");
     gpu_hd_textures_shutdown();
     gl_renderer_set_frame_generation(0);
+    extra_root_scene(argv[1]);
     check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"HD session restored for teardown checks");
     gl_renderer_render_thread_frame_boundary();
     state(); gr_fill_rect(224,96,4,1,0x5678);

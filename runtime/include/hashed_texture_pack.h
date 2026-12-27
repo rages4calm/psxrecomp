@@ -42,6 +42,7 @@ typedef struct HashedTexturePackInfo {
     size_t snapshot_bytes;
     uint64_t decoded_images, decode_evictions;
     size_t decoded_bytes;
+    size_t overlay_count; /* not in replacement_count */
 } HashedTexturePackInfo;
 
 typedef struct HashedTextureMatch {
@@ -60,6 +61,7 @@ typedef struct HashedTextureMatch {
     int32_t clip_v;
     uint16_t clip_width;
     uint16_t clip_height;
+    uint8_t overlay; /* from the overlay folder, see set_overlay */
 } HashedTextureMatch;
 
 typedef struct HashedTextureConfig {
@@ -95,7 +97,19 @@ typedef struct HashedTexturePixels {
  * diagnosed. Upstream config.yaml keys are root-level scalar options. */
 int hashed_texture_pack_create(const char* root, HashedTexturePack** out_pack,
                              char* error, size_t error_capacity);
+/* A pack without a folder, for an overlay alone. It never dumps. */
+int hashed_texture_pack_create_empty(HashedTexturePack** out_pack);
 void hashed_texture_pack_destroy(HashedTexturePack* pack);
+/* A second folder on top of the pack's own, only ever read: its parts come
+ * after all of the pack's in match_parts. Uploads are tracked once for both, by
+ * the pack's config.yaml, or by the overlay's when the pack has none. NULL
+ * turns it off; the same folder again turns it back on without reading its
+ * names. Entry ids are never used twice. Returns 0, with the overlay as it was,
+ * when the folder cannot be read (off when memory ran out half way). */
+int hashed_texture_pack_set_overlay(HashedTexturePack* pack, const char* root,
+                                  char* error, size_t error_capacity);
+/* Whether the pack's own pictures are matched; the overlay is not affected. */
+void hashed_texture_pack_enable_base(HashedTexturePack* pack, int enabled);
 void hashed_texture_pack_get_info(const HashedTexturePack* pack,
                                 HashedTexturePackInfo* out_info);
 void hashed_texture_pack_get_config(const HashedTexturePack* pack,
@@ -167,8 +181,8 @@ int hashed_texture_pack_match(HashedTexturePack* pack,
 int hashed_texture_pack_match_draw(HashedTexturePack* pack,
                                  const HdTextureDrawQuery* query,
                                  int semitransparent, HashedTextureMatch* out_match);
-/* All intersecting parts, in composition order: pages before uploads, larger
- * rectangles before smaller ones. Same-coverage ST variants prefer this draw's
+/* All intersecting parts, in composition order: the pack's own before the
+ * overlay's, in each pages before uploads, larger rectangles before smaller ones. Same-coverage ST variants prefer this draw's
  * convention. An insufficient capacity returns ERROR and zero parts, never a
  * silently truncated composition. At most 64 parts are supported. */
 int hashed_texture_pack_match_parts(HashedTexturePack* pack,

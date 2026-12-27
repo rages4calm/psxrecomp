@@ -14,6 +14,16 @@ extern "C" {
  * Empty root with both options off clears the current session. */
 int gpu_hd_textures_configure(const char* root, int replacements_enabled,
                              int dump_enabled, char* error, size_t capacity);
+/* A second folder on top of the root of configure, hashed names only and only
+ * ever read (docs/HD_TEXTURE_PACKS.md). Where both have a picture for the same
+ * texels this one is shown, elsewhere the root's or the original. It works with
+ * no root (configure with "" and both options off keeps it), with replacements
+ * off and beside dumping, and stays set across configure and shutdown. NULL or
+ * "" turns it off; the same folder again turns it on. Neither reads the names
+ * of the root again. 0 with a message when it cannot be read or the root is a
+ * Beetle-format pack: then nothing changed. Emulation thread. */
+#define PSX_HD_TEXTURES_HAS_EXTRA_ROOT 1
+int gpu_hd_textures_set_extra_root(const char* root, char* error, size_t capacity);
 /* How much of a pack (decoded bytes) the next configure or reload decodes and
  * keeps before it returns. 0: nothing, every picture is decoded when a draw
  * first needs it. For a title whose pack is far larger than the limit, where
@@ -32,6 +42,7 @@ void gpu_hd_textures_set_dump_enabled(int enabled);
 void gpu_hd_textures_toggle_preview(void);
 /* Whether draws currently bypass the configured replacements. */
 int gpu_hd_textures_native_preview(void);
+/* Whether pictures of the root or of the extra root are shown. */
 int gpu_hd_textures_replacements_enabled(void);
 int gpu_hd_textures_dump_enabled(void);
 int gpu_hd_textures_active(void);
@@ -45,6 +56,9 @@ typedef struct GpuHdTextureDiag {
     uint64_t composition_hits, composition_builds, composition_pixels;
     uint64_t gl_uploads, gl_evictions;
     uint64_t decoded_images, decode_evictions, decoded_bytes;
+    const char* extra_root;      /* the last one set, also while it is off */
+    int extra;                   /* on; replacements above is the root's own */
+    size_t extra_count;
 } GpuHdTextureDiag;
 void gpu_hd_textures_get_diag(GpuHdTextureDiag* out);
 void gpu_hd_textures_note_applied(void);

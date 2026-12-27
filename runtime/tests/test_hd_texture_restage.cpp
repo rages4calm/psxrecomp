@@ -18,6 +18,7 @@
 
 extern "C" {
 void gl_renderer_set_hd_texture_mode(int) {}
+int gl_renderer_hd_texture_mode(void) { return 1; }
 void gl_renderer_clear_hd_texture_cache(void) {}
 void gl_renderer_invalidate_present(void) {}
 void gl_renderer_render_thread_sync(const char*) {}

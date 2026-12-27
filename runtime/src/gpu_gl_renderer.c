@@ -7667,6 +7667,7 @@ void gl_renderer_set_cpu_auth_dual(int on) {
     }
 }
 
+int gl_renderer_hd_texture_mode(void) { return s_hd_native_authority; }
 void gl_renderer_set_hd_texture_mode(int on) {
     /* Drain the GPU-authoritative stream before switching authority. */
     GL_RT_SYNC("set_hd_texture_mode");

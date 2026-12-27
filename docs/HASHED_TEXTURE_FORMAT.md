@@ -99,7 +99,8 @@ reference's handling of replacement alpha.
 When ordinary and ST records cover the same identity and rectangle, psxrecomp
 prefers the primitive's convention; if only the other convention exists it can
 still supply the image. Duplicate canonical identities remain ambiguous.
-Distinct matching parts are clipped and composed in a deterministic order.
+Distinct matching parts are clipped and composed in a deterministic order: pages before uploads, and a
+larger rectangle before a smaller one, which ends up on top.
 
 The finalized dumper writes rounded 5-bit-to-8-bit native RGB, reduced CLUT
 ranges by default, alpha

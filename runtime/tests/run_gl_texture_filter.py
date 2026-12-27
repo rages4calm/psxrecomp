@@ -88,6 +88,7 @@ def main():
         arguments=list(args.argument)
         if args.hd_pack:
             pack=out/'pack'; (pack/'replacements').mkdir(parents=True,exist_ok=True)
+            (pack/'extra'/'replacements').mkdir(parents=True,exist_ok=True)
             (pack/'beetle'/'demo-texture-replacements').mkdir(parents=True,exist_ok=True)
             (pack/'beetle-other'/'demo-texture-replacements').mkdir(parents=True,exist_ok=True)
             arguments=[pack]

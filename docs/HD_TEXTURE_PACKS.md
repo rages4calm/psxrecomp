@@ -94,6 +94,28 @@ canonical identity to a friendly PNG/JPEG/WebP filename relative to
 `replacements`; aliases do not alter the matching identity. See the format
 guide for the supported keys and their bounds.
 
+## A second folder on top
+
+A title can put pictures of its own over the player's pack:
+`gpu_hd_textures_set_extra_root` in `gpu_hd_textures.h` names a second folder
+with `replacements` in it (hashed names). Where both have a picture for the
+same texels the second folder's is shown; the pack's, or the original artwork,
+fills the rest. The two can have different scales. A draw that lies inside one
+picture uses it as it is, a draw across several is composed at the largest of
+their scales.
+
+- It works without a pack, with the pack's replacements off, and beside dumping.
+  Nothing is ever written to the second folder; dumps go to the pack.
+- It can be switched while the game runs, without reading the names of the pack
+  again. Its pictures are then decoded when a draw first needs them.
+- Uploads are only recorded while a pack or the second folder is on. When it is
+  the first to be turned on, a texture that is already in VRAM gets its picture
+  at its next upload.
+- The pack's `config.yaml` decides how uploads are tracked. The second folder's
+  is used when there is no pack or the pack has none. Its aliases always count.
+- The original-artwork preview shows the originals for both.
+- A Beetle-format pack takes no second folder; the call fails with a message.
+
 ## Compatibility and diagnostics
 
 Pack artwork is supplied separately. Matching depends on native game pixels

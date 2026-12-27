@@ -7,6 +7,7 @@
 #include "png_write.h"
 
 #include <algorithm>
+#include <new>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -144,7 +145,8 @@ uint64_t palette_hash(const HdTextureDrawQuery& q, unsigned first, unsigned last
     return hashed_texture_hash_words_le(q.vram + q.clut_y * 1024 + q.clut_x, count);
 }
 
-struct Entry { HashedTextureKey key{}; std::string path; bool ambiguous = false; };
+struct Entry { HashedTextureKey key{}; std::string path; bool ambiguous = false, overlay = false, retired = false; };
+constexpr HashedTextureConfig kDefaultConfig{0,0,0,16,16,128,128,0,0,0,1,0,1,0,0};
 struct Observation {
     Rect used{}; /* Original source-space native words. */
     std::array<uint16_t,256> palette{};
@@ -353,7 +355,9 @@ void worker_main(Worker* w) {
 } // namespace
 
 struct HashedTexturePack {
-    std::string root, diagnostic;
+    std::string root, diagnostic, overlay_root;
+    bool base_on = true, overlay_on = false, own_config = false;
+    size_t overlay_count = 0, retired_count = 0;
     mutable std::string reported_diagnostic;
     fs::path replacements, dumps;
     std::vector<Entry> entries;
@@ -369,7 +373,7 @@ struct HashedTexturePack {
     std::vector<RectHash> rect_cache;
     std::vector<MatchCache> match_cache;
     std::shared_ptr<DumpHistory> dump_history = std::make_shared<DumpHistory>();
-    HashedTextureConfig config{0,0,0,16,16,128,128,0,0,0,1,0,1,0,0};
+    HashedTextureConfig config = kDefaultConfig;
     size_t snapshot_bytes = 0, palette_records = 0;
     size_t queued_dumps = 0;
     size_t snapshot_budget = kMaxSnapshots, rect_cache_limit = kMaxRectCache;
@@ -388,8 +392,13 @@ void note(HashedTexturePack& p, const std::string& s) {
     ++p.ignored;
     if (p.diagnostic.size() < 2048) p.diagnostic += (p.diagnostic.empty() ? "" : "; ") + s;
 }
-void add_entry(HashedTexturePack& p, const HashedTextureKey& key, const fs::path& path) {
-    const std::string name = stem(key);
+uint64_t page_geometry(const HashedTextureKey& key) {
+    return (uint64_t(key.offset_x) << 48) | (uint64_t(key.offset_y) << 32) | (uint64_t(key.width) << 16) | key.height;
+}
+std::string name_of(const HashedTextureKey& key, bool overlay) { return (overlay ? "+" : "") + stem(key); }
+bool enabled(const HashedTexturePack& p, const Entry& e) { return e.overlay ? p.overlay_on : p.base_on; }
+void add_entry(HashedTexturePack& p, const HashedTextureKey& key, const fs::path& path, bool overlay) {
+    const std::string name = name_of(key,overlay);
     auto previous = p.by_name.find(name);
     if (previous != p.by_name.end()) {
         auto& entry = p.entries[previous->second];
@@ -400,13 +409,37 @@ void add_entry(HashedTexturePack& p, const HashedTextureKey& key, const fs::path
     p.by_name.emplace(name, p.entries.size());
     if (key.kind == HASHED_TEXTURE_UPLOAD) p.uploads_by_hash[key.depth][key.source_hash].push_back(p.entries.size());
     else {
-        const uint64_t geometry = (uint64_t(key.offset_x) << 48) | (uint64_t(key.offset_y) << 32) |
-                                  (uint64_t(key.width) << 16) | key.height;
-        PageGroup& group = p.page_groups[key.depth][geometry];
+        PageGroup& group = p.page_groups[key.depth][page_geometry(key)];
         group.texels = {key.offset_x, key.offset_y, key.width, key.height};
         group.hashes[key.source_hash].push_back(p.entries.size());
     }
-    p.entries.push_back({key, psx_path::utf8(path), false});
+    p.entries.push_back({key, psx_path::utf8(path), false, overlay});
+    if (overlay) ++p.overlay_count;
+}
+/* The overlay's names are no longer found. The entries stay: their ids may
+ * still name decoded pictures, here and in the renderer. */
+void retire_overlay(HashedTexturePack& p) {
+    for (size_t i = 0; i < p.entries.size(); ++i) {
+        Entry& e = p.entries[i];
+        if (!e.overlay || e.retired) continue;
+        e.retired = true; ++p.retired_count;
+        if (e.ambiguous) --p.ambiguous;
+        p.by_name.erase(name_of(e.key,true));
+        const auto drop = [&](std::unordered_map<uint64_t, std::vector<size_t>>& hashes) {
+            const auto found = hashes.find(e.key.source_hash);
+            if (found == hashes.end()) return;
+            auto& list = found->second;
+            list.erase(std::remove(list.begin(),list.end(),i),list.end());
+            if (list.empty()) hashes.erase(found);
+        };
+        if (e.key.kind == HASHED_TEXTURE_UPLOAD) { drop(p.uploads_by_hash[e.key.depth]); continue; }
+        auto& groups = p.page_groups[e.key.depth];
+        const auto group = groups.find(page_geometry(e.key));
+        if (group == groups.end()) continue;
+        drop(group->second.hashes);
+        if (group->second.hashes.empty()) groups.erase(group);
+    }
+    p.overlay_count = 0; p.overlay_root.clear(); p.overlay_on = false;
 }
 uint64_t cached_hash(HashedTexturePack& p, const HdTextureDrawQuery& q, Rect r) {
     for (const auto& saved : p.rect_cache)
@@ -467,12 +500,16 @@ bool option(HashedTexturePack& p, const std::string& key, const std::string& val
         if (!number(value,parsed)) note(p,"invalid config.yaml cache limit: " + key);
         else if (key == "MaxHashCacheEntries") p.rect_cache_limit = std::min<size_t>(parsed,4096);
         else if (key == "MaxHashCacheVRAMUsageMB") p.snapshot_budget = std::min<uint64_t>(uint64_t(parsed)*1024*1024,kMaxSnapshots);
-        else p.worker.budget = std::min<uint64_t>(uint64_t(parsed)*1024*1024,kDefaultBudget);
+        else {
+            std::lock_guard<std::mutex> lock(p.worker.mutex);
+            p.worker.budget = std::min<uint64_t>(uint64_t(parsed)*1024*1024,kDefaultBudget);
+        }
         return true;
     }
     return false;
 }
-void load_config(HashedTexturePack& p, const fs::path& path) {
+/* options: whether this folder decides, or only its aliases are wanted. */
+void load_config(HashedTexturePack& p, const fs::path& path, const fs::path& replacements, bool overlay, bool options) {
     std::error_code ec;
     if (!fs::exists(path, ec)) return;
     if (fs::file_size(path, ec) > 1024 * 1024 || ec) { note(p, "config.yaml exceeds 1 MiB"); return; }
@@ -488,9 +525,10 @@ void load_config(HashedTexturePack& p, const fs::path& path) {
         const bool indented = line.front() == ' ' || line.front() == '\t';
         if (!indented) {
             aliases = key == "Aliases";
-            if (!aliases && !option(p,key,value)) note(p,"unsupported config.yaml option: " + key);
+            if (!aliases && options && !option(p,key,value)) note(p,"unsupported config.yaml option: " + key);
             continue;
         }
+        if (!aliases && !options) continue;
         if (!aliases) { note(p,"unsupported nested config.yaml option: " + key); continue; }
         HashedTextureKey parsed{};
         if (!hashed_texture_parse_name(key.c_str(), &parsed)) { note(p, "invalid alias key"); continue; }
@@ -502,11 +540,50 @@ void load_config(HashedTexturePack& p, const fs::path& path) {
         bool unsafe = relative.empty() || relative.is_absolute() || relative.has_root_name();
         for (const auto& part : relative) if (part == "..") unsafe = true;
         if (unsafe || !image_extension(relative)) { note(p, "unsupported alias path"); continue; }
-        const fs::path target = p.replacements / relative;
+        const fs::path target = replacements / relative;
         if (!fs::is_regular_file(target, ec) || ec) { note(p, "alias target missing"); ec.clear(); continue; }
-        const auto old = p.by_name.find(stem(parsed));
+        const auto old = p.by_name.find(name_of(parsed,overlay));
         /* A direct canonical filename takes precedence over an alias. */
-        if (old == p.by_name.end()) add_entry(p, parsed, target);
+        if (old == p.by_name.end()) add_entry(p, parsed, target, overlay);
+    }
+}
+bool open_folder(const char* root, fs::path& input, fs::path& replacements, char* error, size_t capacity) {
+    std::error_code ec; input = fs::absolute(fs::u8path(root), ec).lexically_normal();
+    if (ec || (fs::exists(input, ec) && !fs::is_directory(input, ec))) {
+        error_text(error, capacity, "texture pack root is not a directory"); return false;
+    }
+    replacements = input / "replacements";
+    if (lower(psx_path::utf8(input.filename())) == "replacements") { replacements = input; input = input.parent_path(); }
+    return true;
+}
+bool scan_folder(HashedTexturePack& p, const fs::path& replacements, std::vector<fs::path>& paths, char* error, size_t capacity) {
+    std::error_code ec;
+    if (fs::is_directory(replacements, ec)) {
+        size_t scanned = 0;
+        for (fs::recursive_directory_iterator it(replacements, fs::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            if (++scanned > kMaxEntries * 4) throw std::runtime_error("texture replacement directory scan limit exceeded");
+            if (it.depth() >= 16) { if (it->is_directory(ec)) it.disable_recursion_pending(); note(p, "replacement nesting exceeds 16 levels"); }
+            if (it->is_regular_file(ec)) {
+                const std::string name = psx_path::utf8(it->path().filename());
+                if (name.rfind("texupload-", 0) != 0 && name.rfind("texpage-", 0) != 0 && name.rfind("vram-write-", 0) != 0) continue;
+                if (!image_extension(it->path())) { note(p, "unsupported replacement image format"); continue; }
+                if (paths.size() >= kMaxEntries) throw std::runtime_error("texture replacement file limit (262144) exceeded");
+                paths.push_back(it->path());
+            }
+        }
+        if (ec) { error_text(error, capacity, "cannot scan replacement directory: " + ec.message()); return false; }
+    } else if (ec && ec != std::errc::no_such_file_or_directory) {
+        error_text(error, capacity, "cannot inspect replacement directory: " + ec.message()); return false;
+    }
+    std::sort(paths.begin(), paths.end());
+    return true;
+}
+void add_folder(HashedTexturePack& p, const std::vector<fs::path>& paths, bool overlay) {
+    for (const auto& path : paths) {
+        HashedTextureKey k{};
+        if (hashed_texture_parse_name(psx_path::utf8(path.filename()).c_str(), &k)) add_entry(p, k, path, overlay);
+        else note(p, "invalid or unsupported replacement filename");
     }
 }
 
@@ -783,42 +860,61 @@ int hashed_texture_pack_create(const char* root, HashedTexturePack** out, char* 
     if (!out || !root || !root[0]) { error_text(error, capacity, "texture pack root is unset"); return 0; }
     try {
         auto p = std::make_unique<HashedTexturePack>();
-        std::error_code ec; fs::path input = fs::absolute(fs::u8path(root), ec).lexically_normal();
-        if (ec || (fs::exists(input, ec) && !fs::is_directory(input, ec))) {
-            error_text(error, capacity, "texture pack root is not a directory"); return 0;
-        }
-        if (lower(psx_path::utf8(input.filename())) == "replacements") { p->replacements = input; input = input.parent_path(); }
-        else p->replacements = input / "replacements";
+        fs::path input; std::vector<fs::path> paths;
+        if (!open_folder(root, input, p->replacements, error, capacity)) return 0;
         p->root = psx_path::utf8(input); p->dumps = input / "dumps";
-        std::vector<fs::path> paths;
-        if (fs::is_directory(p->replacements, ec)) {
-            size_t scanned = 0;
-            for (fs::recursive_directory_iterator it(p->replacements, fs::directory_options::skip_permission_denied, ec), end;
-                 !ec && it != end; it.increment(ec)) {
-                if (++scanned > kMaxEntries * 4) throw std::runtime_error("texture replacement directory scan limit exceeded");
-                if (it.depth() >= 16) { if (it->is_directory(ec)) it.disable_recursion_pending(); note(*p, "replacement nesting exceeds 16 levels"); }
-                if (it->is_regular_file(ec)) {
-                    const std::string name = psx_path::utf8(it->path().filename());
-                    if (name.rfind("texupload-", 0) != 0 && name.rfind("texpage-", 0) != 0 && name.rfind("vram-write-", 0) != 0) continue;
-                    if (!image_extension(it->path())) { note(*p, "unsupported replacement image format"); continue; }
-                    if (paths.size() >= kMaxEntries) throw std::runtime_error("texture replacement file limit (262144) exceeded");
-                    paths.push_back(it->path());
-                }
-            }
-            if (ec) { error_text(error, capacity, "cannot scan replacement directory: " + ec.message()); return 0; }
-        } else if (ec && ec != std::errc::no_such_file_or_directory) {
-            error_text(error, capacity, "cannot inspect replacement directory: " + ec.message()); return 0;
-        }
-        std::sort(paths.begin(), paths.end());
-        for (const auto& path : paths) {
-            HashedTextureKey k{};
-            if (hashed_texture_parse_name(psx_path::utf8(path.filename()).c_str(), &k)) add_entry(*p, k, path);
-            else note(*p, "invalid or unsupported replacement filename");
-        }
-        load_config(*p, input / "config.yaml");
+        if (!scan_folder(*p, p->replacements, paths, error, capacity)) return 0;
+        add_folder(*p, paths, false);
+        std::error_code ec;
+        p->own_config = fs::exists(input / "config.yaml", ec);
+        load_config(*p, input / "config.yaml", p->replacements, false, true);
         *out = p.release(); return 1;
     } catch (const std::exception& e) { error_text(error, capacity, e.what()); return 0; }
       catch (...) { error_text(error, capacity, "texture pack allocation failed"); return 0; }
+}
+int hashed_texture_pack_create_empty(HashedTexturePack** out) {
+    if (out) *out = new (std::nothrow) HashedTexturePack;
+    return out && *out;
+}
+int hashed_texture_pack_set_overlay(HashedTexturePack* p, const char* root, char* error, size_t capacity) {
+    if (!p) return 0;
+    const auto changed = [&] { p->match_cache.clear(); ++p->revision; };
+    if (!root || !root[0]) { p->overlay_on = false; changed(); return 1; }
+    bool replacing = false;
+    try {
+        fs::path input, replacements; std::vector<fs::path> paths;
+        if (!open_folder(root, input, replacements, error, capacity)) return 0;
+        const std::string name = psx_path::utf8(input);
+        if (name != p->overlay_root) {
+            std::error_code ec;
+            if (!fs::is_directory(replacements, ec)) {
+                error_text(error, capacity, "no replacements folder in " + name); return 0;
+            }
+            if (!scan_folder(*p, replacements, paths, error, capacity)) return 0;
+            if (p->entries.size() + paths.size() > kMaxEntries) {
+                error_text(error, capacity, "texture replacement entry limit (262144) exceeded"); return 0;
+            }
+            replacing = true;
+            retire_overlay(*p);
+            add_folder(*p, paths, true);
+            if (!p->own_config) {
+                p->config = kDefaultConfig;
+                p->snapshot_budget = kMaxSnapshots; p->rect_cache_limit = kMaxRectCache;
+                p->rect_cache.clear();
+                hashed_texture_pack_set_decode_budget(p, kDefaultBudget);
+            }
+            load_config(*p, input / "config.yaml", replacements, true, !p->own_config);
+            p->overlay_root = name;
+        }
+        p->overlay_on = true; changed(); return 1;
+    } catch (const std::exception& e) { error_text(error, capacity, e.what()); }
+      catch (...) { error_text(error, capacity, "texture pack allocation failed"); }
+    if (replacing) { retire_overlay(*p); changed(); }
+    return 0;
+}
+void hashed_texture_pack_enable_base(HashedTexturePack* p, int on) {
+    if (!p || p->base_on == (on != 0)) return;
+    p->base_on = on != 0; p->match_cache.clear(); ++p->revision;
 }
 void hashed_texture_pack_destroy(HashedTexturePack* p) {
     if (p) { hashed_texture_pack_flush_dumps(p,nullptr,0); delete p; }
@@ -834,7 +930,9 @@ void hashed_texture_pack_get_info(const HashedTexturePack* p, HashedTexturePackI
           out->decode_evictions = p->worker.decode_evictions;
           out->decoded_bytes = p->worker.used;
           if (!p->worker.dump_error.empty()) p->reported_diagnostic += "; " + p->worker.dump_error; }
-        out->root = p->root.c_str(); out->diagnostic = p->reported_diagnostic.c_str(); out->replacement_count = p->entries.size();
+        out->root = p->root.c_str(); out->diagnostic = p->reported_diagnostic.c_str();
+        out->replacement_count = p->entries.size() - p->overlay_count - p->retired_count;
+        out->overlay_count = p->overlay_on ? p->overlay_count : 0;
         out->ambiguous_count = p->ambiguous; out->ignored_count = p->ignored; out->queued_dump_count = p->queued_dumps;
         out->snapshot_bytes = p->snapshot_bytes;
         for (const auto& source : p->sources) if (source->dump_owner == p && source->dump_dirty && !source->records.empty()) {
@@ -948,6 +1046,7 @@ int hashed_texture_pack_copy_tracking(HashedTexturePack* destination, const Hash
             const auto found = cloned.find(item.get());
             if (found != cloned.end()) return found->second;
             auto copy = std::make_shared<Source>(*item); copy->dump_owner = destination;
+            if (destination->dumps.empty()) { copy->records.clear(); copy->dump_dirty = false; }
             if (destination->root != source->root && !copy->records.empty()) copy->dump_dirty = true;
             cloned.emplace(item.get(),copy); sources.push_back(copy);
             bytes += copy->words.size()*sizeof(uint16_t); records += copy->records.size();
@@ -1107,6 +1206,7 @@ int hashed_texture_pack_match_parts(HashedTexturePack* p, const HdTextureDrawQue
         const auto consider = [&](size_t index, int u, int v, Rect surviving) {
             if (candidates.size() >= kMaxParts*4) { over_budget = true; return; }
             const Entry& e = p->entries[index]; const auto& k = e.key;
+            if (!enabled(*p,e)) return;
             bool valid = false;
             if (palette_hash(*q,k.palette_min,k.palette_max,valid) != k.palette_hash || !valid) return;
             const int left = std::max({u,(int(surviving.x)-q->page_x)*int(ppw),int(q->u_first)});
@@ -1114,7 +1214,7 @@ int hashed_texture_pack_match_parts(HashedTexturePack* p, const HdTextureDrawQue
             const int right = std::min({u+k.width,(int(surviving.x+surviving.w)-q->page_x)*int(ppw),int(q->u_last)+1});
             const int bottom = std::min({v+k.height,int(surviving.y+surviving.h)-q->page_y,int(q->v_last)+1});
             if (right <= left || bottom <= top) return;
-            HashedTextureMatch part{}; part.key = k; part.entry_id = index+1; part.replacement_path = e.path.c_str();
+            HashedTextureMatch part{}; part.key = k; part.entry_id = index+1; part.overlay = e.overlay; part.replacement_path = e.path.c_str();
             part.origin_u = u; part.origin_v = v; part.source_width = k.width; part.source_height = k.height;
             part.clip_u = left; part.clip_v = top; part.clip_width = static_cast<uint16_t>(right-left); part.clip_height = static_cast<uint16_t>(bottom-top);
             candidates.push_back(part);
@@ -1159,7 +1259,7 @@ int hashed_texture_pack_match_parts(HashedTexturePack* p, const HdTextureDrawQue
         }
         const auto same_coverage = [](const HashedTextureMatch& a, const HashedTextureMatch& b) {
             const auto& x = a.key; const auto& y = b.key;
-            return x.kind == y.kind && x.depth == y.depth && x.source_hash == y.source_hash && x.palette_hash == y.palette_hash &&
+            return a.overlay == b.overlay && x.kind == y.kind && x.depth == y.depth && x.source_hash == y.source_hash && x.palette_hash == y.palette_hash &&
                 x.palette_min == y.palette_min && x.palette_max == y.palette_max && a.origin_u == b.origin_u && a.origin_v == b.origin_v &&
                 a.source_width == b.source_width && a.source_height == b.source_height && a.clip_u == b.clip_u && a.clip_v == b.clip_v &&
                 a.clip_width == b.clip_width && a.clip_height == b.clip_height;
@@ -1176,6 +1276,7 @@ int hashed_texture_pack_match_parts(HashedTexturePack* p, const HdTextureDrawQue
             parts.empty() ? HD_TEXTURE_LOOKUP_NONE : HD_TEXTURE_LOOKUP_FOUND;
         if (status != HD_TEXTURE_LOOKUP_FOUND) parts.clear();
         std::sort(parts.begin(),parts.end(),[](const HashedTextureMatch& a,const HashedTextureMatch& b) {
+            if (a.overlay != b.overlay) return b.overlay != 0;
             if (a.key.kind != b.key.kind) return a.key.kind == HASHED_TEXTURE_PAGE;
             const unsigned area_a = unsigned(a.source_width)*a.source_height, area_b = unsigned(b.source_width)*b.source_height;
             if (area_a != area_b) return area_a > area_b;
@@ -1230,6 +1331,7 @@ int hashed_texture_pack_preload(HashedTexturePack* p, size_t max_bytes, unsigned
         namespace tp = psx_texpreload;
         Worker& w = p->worker;
         std::vector<uint64_t> ids;
+        const auto skip = [&](const Entry& e) { return e.ambiguous || e.retired || !enabled(*p,e); };
         size_t per_image = 0;
         {
             std::lock_guard<std::mutex> lock(w.mutex);
@@ -1240,7 +1342,7 @@ int hashed_texture_pack_preload(HashedTexturePack* p, size_t max_bytes, unsigned
                 if (item.second.pinned && item.second.image)
                     r.bytes += item.second.image->rgba.size();
             for (size_t i = 0; i < p->entries.size(); ++i) {
-                if (p->entries[i].ambiguous) continue;
+                if (skip(p->entries[i])) continue;
                 ++r.requested;
                 const auto it = w.decoded.find(i + 1);
                 if (it != w.decoded.end() && it->second.pinned) ++r.loaded;
@@ -1251,10 +1353,12 @@ int hashed_texture_pack_preload(HashedTexturePack* p, size_t max_bytes, unsigned
                 return -1;  /* A smaller cap cannot discard live pinned data. */
             }
             for (size_t i = 0; i < p->entries.size(); ++i) {
-                if (p->entries[i].ambiguous) continue;
+                if (skip(p->entries[i])) continue;
                 const auto it = w.decoded.find(i + 1);
                 if (it == w.decoded.end() || !it->second.pinned) ids.push_back(i + 1);
             }
+            /* The overlay is on top, and small: first. */
+            std::stable_partition(ids.begin(), ids.end(), [&](uint64_t id) { return p->entries[id - 1].overlay; });
         }
         std::vector<std::shared_ptr<Image>> images(ids.size());
         std::vector<unsigned char> status(ids.size(), tp::kPending);
@@ -1336,6 +1440,7 @@ void hashed_texture_pixels_release(HashedTexturePixels* p) { if (p) { delete sta
 
 int hashed_texture_pack_dump_draw(HashedTexturePack* p, const HdTextureDrawQuery* q, int st, char* error, size_t capacity) {
     if (!p || !q) return HD_TEXTURE_LOOKUP_ERROR;
+    if (p->dumps.empty()) return HD_TEXTURE_LOOKUP_NONE;
     Rect rect{}; if (!query_rect(q,rect)) return HD_TEXTURE_LOOKUP_NONE;
     try {
         { std::lock_guard<std::mutex> lock(p->worker.mutex);

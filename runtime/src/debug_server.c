@@ -11287,6 +11287,16 @@ static void handle_hd_textures(int id, const char *json)
     const int replacements = json_get_int(json, "replacements", -1);
     const int dump = json_get_int(json, "dump", -1);
     const int reload = json_get_int(json, "reload", 0);
+    const int extra = json_get_int(json, "extra", -1);
+    if (extra != -1) {
+        char error[512] = "";
+        char root[4096];
+        snprintf(root, sizeof(root), "%s", extra && info.extra_root ? info.extra_root : "");
+        if (extra < 0 || extra > 1) { send_err(id, "extra must be 0 or 1"); return; }
+        if (extra && !root[0]) { send_err(id, "no extra texture folder was set"); return; }
+        if (!gpu_hd_textures_set_extra_root(root, error, sizeof(error))) { send_err(id, error); return; }
+        gpu_hd_textures_get_diag(&info);
+    }
     if (replacements != -1 || dump != -1 || reload) {
         if ((replacements < -1 || replacements > 1) || (dump < -1 || dump > 1)) {
             send_err(id, "replacements and dump must be 0 or 1"); return;
@@ -11310,6 +11320,8 @@ static void handle_hd_textures(int id, const char *json)
     }
     char root_json[8192];
     json_escape_string(root_json, sizeof(root_json), info.root ? info.root : "");
+    char extra_json[8192];
+    json_escape_string(extra_json, sizeof(extra_json), info.extra_root ? info.extra_root : "");
     char diagnostic_json[4096];
     json_escape_string(diagnostic_json, sizeof(diagnostic_json),
                        info.diagnostic ? info.diagnostic : "");
@@ -11324,6 +11336,7 @@ static void handle_hd_textures(int id, const char *json)
              "\"composition_hits\":%llu,\"composition_builds\":%llu,\"composition_pixels\":%llu,"
              "\"gl_uploads\":%llu,\"gl_evictions\":%llu,"
              "\"decoded_images\":%llu,\"decode_evictions\":%llu,\"decoded_bytes\":%llu,"
+             "\"extra\":%s,\"extra_root\":\"%s\",\"extra_count\":%llu,"
              "\"diagnostic\":\"%s\"}",
              id, root_json, info.active ? "true" : "false",
              info.replacements ? "true" : "false", info.dump ? "true" : "false", info.format,
@@ -11339,7 +11352,8 @@ static void handle_hd_textures(int id, const char *json)
              (unsigned long long)info.composition_pixels,
              (unsigned long long)info.gl_uploads, (unsigned long long)info.gl_evictions,
              (unsigned long long)info.decoded_images, (unsigned long long)info.decode_evictions,
-             (unsigned long long)info.decoded_bytes, diagnostic_json);
+             (unsigned long long)info.decoded_bytes,
+             info.extra ? "true" : "false", extra_json, (unsigned long long)info.extra_count, diagnostic_json);
 }
 
 /* Dynamic internal resolution ([video] dynamic_resolution; docs/TCP_COMMANDS.md).
