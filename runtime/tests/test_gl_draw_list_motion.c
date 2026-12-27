@@ -22,6 +22,7 @@
 #include "test_gl_render_thread.c"
 #undef main
 #include "presentation_list.c"
+const GpuRenderBackend *gr_backend_table(void);
 #include "ws_feedback_rect.h"
 
 uint32_t g_psx_ram_size = 2u << 20;
@@ -34,6 +35,7 @@ static int s_on, s_res, s_buf, s_wide_on, s_packet;
 static int s_deep;                      /* a scene for the depth buffer */
 static int s_post;                      /* a post effect reads mask and depth */
 static int s_trail;                     /* 1..: blend mode + 1 of a trail, 9 one moved aside, 10 one above raw */
+static int s_store, s_kept_seen;        /* the next picture stores the one on screen; margins drawn from it */
 static int s_down;                      /* the first buffer starts at this line */
 static int s_below;                     /* buffers one above the other, else side by side */
 #define BX(b) (s_below ? 0 : (b) * W)
@@ -192,6 +194,43 @@ static void trail(int bx, int by) {
     while ((s_packet - first) % 3) ++s_packet;      /* the others keep their backdrop tags */
 }
 
+/* The picture on screen stored below or beside the buffers in two halves, as a
+ * game does before an effect, and drawn from there: s_trail 11 darkened, 12 over
+ * the picture so far. The copies are the first commands of a list. */
+#define STORE_X (s_below ? 352 : 0)
+enum { STORE_Y = 256 };
+static void store(void) {
+    const int fx = BX(s_buf), fy = BY(s_buf);
+    if (s_wide_on) gr_wide_clear_margins(fx, fy, H, 0x02A0, 3);     /* green, to be seen again later */
+    for (int k = 0; k < 2; ++k) {
+        cmd(0x80, 0);
+        gr_copy_rect(fx + k * 160, fy, STORE_X + k * 176, STORE_Y, 160, H);
+        if (s_wide_on) gr_wide_keep(fx, W, fx + k * 160, fy, STORE_X + k * 176, STORE_Y, 160, H);
+    }
+    ++s_packet;
+}
+static void stored(int bx, int by) {
+    const int semi = s_trail == 12 ? 0 : -1, m = s_trail == 12 ? 128 : 72;
+    gr_set_semi_transparency(semi >= 0, semi < 0 ? 0 : semi);
+    gr_set_color_modulation(m, m, m, 0);
+    for (int k = 0; k < 2; ++k) {
+        const int x = STORE_X + k * 176, u = x & 63;
+        if (s_packet % 3 == 2) ++s_packet;
+        cmd(0x64, 1);
+        gr_draw_textured_rect(bx + k * 160, by, 160, H, u, STORE_Y & 255, 0, 0, (uint16_t)(x >> 6 | (STORE_Y >> 8) << 4 | 0x100));
+        WsFeedbackSpan spans[2];
+        const int n = s_wide_on ? ws_feedback_rect_spans(bx + k * 160, 160, x, bx, W, OFF, spans) : 0;
+        for (int i = 0; i < n; ++i) {
+            const int right = spans[i].dst_x >= bx;
+            s_kept_seen += gr_wide_feedback_kept(right, right ? spans[i].src_x - 1 : spans[i].src_x + OFF, spans[i].src_x, STORE_Y,
+                                                 spans[i].dst_x, by, OFF, H, m, m, m, 0, semi);
+        }
+    }
+    gr_set_semi_transparency(0, 0);
+    gr_set_color_modulation(128, 128, 128, 0);
+    while (s_packet % 3) ++s_packet;
+}
+
 /* One picture into the hidden buffer; m is how far the named things moved. */
 static void picture(int m) {
     const int bx = BX(s_buf ^ 1), by = BY(s_buf ^ 1);
@@ -208,7 +247,8 @@ static void picture(int m) {
     gr_fill_rect(bx, by, W, H, 0x2104);
     if (s_wide_on) gr_wide_clear(bx, by, H, 0x2104);
     gr_set_color_modulation(128, 128, 128, 0);
-    if (s_trail) { cmd(0x60, 0); gr_draw_flat_rect(bx - OFF, by, WIDE, H, 0x2104); s_packet += 2; trail(bx, by); }
+    if (s_trail > 10) { if (s_store) store(); s_store = 0; stored(bx, by); }
+    else if (s_trail) { cmd(0x60, 0); gr_draw_flat_rect(bx - OFF, by, WIDE, H, 0x2104); s_packet += 2; trail(bx, by); }
     cmd(0x60, 1); gr_draw_flat_rect(bx + 10 + m, by + 20, 16, 16, 0x001F);     /* red, named */
     cmd(0x60, 0); gr_draw_flat_rect(bx + 10 + m, by + 50, 16, 16, 0x03E0);     /* green, unnamed */
     leaving(bx, by, m);
@@ -457,17 +497,23 @@ static void check_mask_bits(void) {
 static void check_trail(void) {
     const int bx = BX(s_buf ^ 1);
     uint8_t *a = grab(s_pgpu_fbo, 0, WIDE);
-    const Side *side = G.shown->side;
+    const Side *side = G.shown->side + (s_trail > 10 ? SIDES_SHOWN : 0);
     check(side[0].version && side[1].version, "a copy of either margin");
     check(side[0].r.w <= OFF + 10 && side[1].r.w <= OFF + 10, "of the margins alone");
     gr_wide_set_target(bx);
     gr_wide_clear(bx, BY(s_buf ^ 1), H, 0x7C1F);
+    for (int k = 0; s_trail > 10 && k < WS_KEPT_SIDES; ++k) gr_backend_table()->wide_keep(k, bx, 0, BY(s_buf ^ 1), OFF, H);
     gr_wide_set_target(BX(s_buf));
     check(psx_draw_list_write_png("motion.png", 1.0), "picture at t = 1 once more");
     uint8_t *b = grab(s_pgpu_fbo, 0, WIDE);
     check(!memcmp(a, b, (size_t)WIDE * H * s_res * s_res * 4), "the trail reads the picture as it was");
     /* The strips meet the margins without a step. One moved aside reads what lies
      * beside the picture in VRAM, a raw one keeps every edge. */
+    if (s_trail > 10)
+        for (int e = 0; e < 2; ++e) {
+            const uint8_t *q = b + (size_t)(120 * s_res * WIDE * s_res + (e ? WIDE - 8 : 8) * s_res) * 4;
+            check(q[1] > q[0] + 20 && q[1] > q[2] + 20, "the margins of the stored picture");
+        }
     int step = 0;
     for (int y = 60 * s_res; y < 180 * s_res; ++y)
         for (int e = 0; e < 2; ++e) {
@@ -498,9 +544,11 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
         gr_set_draw_area(0, 0, 1023, 511);
         gr_fill_rect(BX(b), BY(b), W, H, 0x2104);
         if (wide) gr_wide_clear(BX(b), BY(b), H, 0x2104);
+        if (s_trail > 10) gr_fill_rect(STORE_X + b * 176, STORE_Y, 160, H, 0);
     }
     for (int f = 0; f < 6; ++f) {
         if (threaded && f == 3) { psx_present_seq_start(3); }
+        s_store = f == 1;
         picture(f * 10);
         vblank(); vblank();
         flip();
@@ -627,6 +675,31 @@ static void trails(void) {
         both(0, 4, 0); both(2, 4, 1);
         s_below ^= 1; both(1, 4, 0); both(3, 1, 1);
     }
+    for (s_trail = 11; s_trail < 13; ++s_trail)
+        for (s_below = 0; s_below < 2; ++s_below) {
+            s_kept_seen = 0;
+            both(1, s_below ? 4 : 1, s_trail & 1); both(3, s_below ? 1 : 4, s_below);
+            check(s_kept_seen >= 2 * 4 * 5, "both margins of every picture");
+            both(0, 4, 0);
+        }
+    /* Kept until something else is there. */
+    s_below = s_wide_on = 1; s_buf = 0;
+    gr_wide_configure(WIDE, OFF);
+    gr_set_draw_area(0, 0, 1023, 511);
+    for (int k = 0; k < 6; ++k) {
+        store(); s_kept_seen = 0; s_trail = 11; stored(0, 256);
+        check(s_kept_seen == 2, "kept");
+        const int x = STORE_X + 159, y = STORE_Y + H - 1;       /* one pixel of the left half */
+        if (k == 0) gr_fill_rect(x, y, 16, 1, 0);
+        if (k == 1) cpu_upload(x, y, 1, 1, &(uint16_t){ 1 });
+        if (k == 2) gr_copy_rect(0, 0, x, y, 4, 4);
+        if (k == 3) gr_draw_flat_rect(x, y, 2, 2, 0x7FFF);
+        if (k == 4) gr_draw_flat_triangle(x - 8, y - 8, x + 8, y - 8, x, y + 8, 0x7FFF);
+        if (k == 5) gr_wide_forget_kept();
+        s_kept_seen = 0; stored(0, 256);
+        check(s_kept_seen == (k < 5), "only the half drawn over is forgotten");
+    }
+    gr_wide_disable_target();
     s_trail = 0;
     s_below = 1;
 }

@@ -28,6 +28,8 @@
  */
 
 #include "gpu_sw_renderer.h"
+#include "gpu_render.h"      /* GR_WIDE_KEPT */
+#include "ws_kept_sides.h"
 #include "gpu_vram_dirty.h"
 #include "gpu_sw_edges.h"
 #include "native_wide_split.h"
@@ -1809,7 +1811,15 @@ int sw_render_display_hires(uint32_t *out_pixels, int out_pitch,
 /* Native-wide compositor surfaces                                    */
 /* ------------------------------------------------------------------ */
 
+/* Margins kept with stored pictures (gr_wide_keep), at the scale they had. */
+static struct { uint16_t *px; int w, h, s; } g_wide_kept[WS_KEPT_SIDES];
+static void wide_kept_free(int slot) {
+    free(g_wide_kept[slot].px);
+    memset(&g_wide_kept[slot], 0, sizeof g_wide_kept[slot]);
+}
+
 static void wide_free_all(void) {
+    for (int i = 0; i < WS_KEPT_SIDES; i++) wide_kept_free(i);
     for (int i = 0; i < WIDE_MAX_SURF; i++) {
         if (g_wide_surf[i]) { free(g_wide_surf[i]); g_wide_surf[i] = NULL; }
         g_wide_base[i] = -1;
@@ -1908,27 +1918,43 @@ static uint16_t *wide_surf_existing(int base_x) {
     return NULL;
 }
 
+void sw_wide_keep(int slot, int base_x, int x, int y, int w, int h) {
+    if (slot < 0 || slot >= WS_KEPT_SIDES) return;
+    wide_kept_free(slot);
+    const uint16_t *src = wide_surf_existing(base_x);
+    const int s = g_scale;
+    if (!src || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > g_wide_w || y + h > VRAM_HEIGHT) return;
+    uint16_t *px = (uint16_t *)malloc((size_t)w * h * s * s * sizeof *px);
+    if (!px) return;
+    for (int row = 0; row < h * s; row++)
+        memcpy(px + (size_t)row * w * s, src + (size_t)(y * s + row) * g_wide_w * s + x * s, (size_t)w * s * sizeof *px);
+    g_wide_kept[slot].px = px; g_wide_kept[slot].w = w; g_wide_kept[slot].h = h; g_wide_kept[slot].s = s;
+}
+
 /* Band texels count as bit 15 set: the band columns' own bit 15 is not
  * authoritative (margin fills write 0), and a framebuffer trail keeps the
  * centre at bit 15 once it blends, so the bands blend exactly like it. */
 void sw_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
                            int w, int h, int r, int g, int b, int raw, int semi) {
-    const uint16_t *src = wide_surf_existing(src_base);
+    const int slot = GR_WIDE_KEPT(src_base), kept = src_base < 0 && slot < WS_KEPT_SIDES;
+    const uint16_t *src = kept ? g_wide_kept[slot].px : wide_surf_existing(src_base);
     if (!src || !g_wide_cur || w <= 0 || h <= 0) return;
     RTarget t = rt_wide();
     const int s = t.s;
-    const int sx0 = (src_x - src_base + g_wide_off + view_shift) * s;
+    if (kept && g_wide_kept[slot].s != s) return;
+    const int src_w = kept ? g_wide_kept[slot].w * s : t.w, src_h = kept ? g_wide_kept[slot].h * s : t.h;
+    const int sx0 = (kept ? src_x : src_x - src_base + g_wide_off + view_shift) * s;
     const int dx0 = (dst_x + wide_dx()) * s;
     const int saved_enabled = g_semi_trans_enabled, saved_mode = g_semi_trans_mode;
     g_semi_trans_enabled = semi >= 0;
     g_semi_trans_mode = semi >= 0 ? semi : saved_mode;
     for (int row = 0; row < h * s; row++) {
         const int sy = src_y * s + row;
-        if (sy < 0 || sy >= t.h) continue;
+        if (sy < 0 || sy >= src_h) continue;
         for (int col = 0; col < w * s; col++) {
             const int sx = sx0 + col;
-            if (sx < 0 || sx >= t.w) continue;
-            const uint16_t texel = src[(size_t)sy * t.w + sx];
+            if (sx < 0 || sx >= src_w) continue;
+            const uint16_t texel = src[(size_t)sy * src_w + sx];
             if (texel == 0x0000) continue;
             /* Bit 15 is forced: see sw_wide_feedback_rect's comment. put_textured
              * takes the factor sw_set_color_modulation stores. */

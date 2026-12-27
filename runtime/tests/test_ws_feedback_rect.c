@@ -1,4 +1,5 @@
 #include "ws_feedback_rect.h"
+#include "ws_kept_sides.h"
 
 #ifdef NDEBUG
 #undef NDEBUG
@@ -56,6 +57,32 @@ static void test_empty_sprite_rejected(void) {
     assert(ws_feedback_rect_spans(320, 0, 0, LEFT, WIDTH, MARGIN, spans) == 0);
 }
 
+/* A picture at 0,256 stored in two halves at 320,256 and 512,256. */
+static void test_kept_sides(void) {
+    WsKeptSide t[WS_KEPT_SIDES] = {{0}}, e;
+    int32_t from[4];
+    assert(!ws_kept_from_copy(&e, 1, 0, 320, 53, 426, 0, 256, 320, 256, 160, 240, 1024, 512, from));
+    assert(ws_kept_from_copy(&t[0], 0, 0, 320, 53, 426, 0, 256, 320, 256, 160, 240, 1024, 512, from));
+    assert(from[0] == 0 && from[1] == 256 && from[2] == 53 && from[3] == 240);
+    assert(320 + t[0].to_x == 53 && 256 + t[0].to_y == 0);      /* just past its last column */
+    assert(!ws_kept_from_copy(&e, 0, 0, 320, 53, 426, 160, 256, 512, 256, 160, 240, 1024, 512, from));
+    assert(ws_kept_from_copy(&t[1], 1, 0, 320, 53, 426, 160, 256, 512, 256, 160, 240, 1024, 512, from));
+    assert(from[0] == 373 && from[2] == 53 && 512 + 160 + t[1].to_x == 0);
+    /* The middle of a picture, and one that goes on at the other edge of VRAM. */
+    assert(!ws_kept_from_copy(&e, 0, 0, 320, 53, 426, 16, 0, 320, 256, 64, 64, 1024, 512, from));
+    assert(!ws_kept_from_copy(&e, 0, 0, 320, 53, 426, 0, 0, 960, 256, 160, 64, 1024, 512, from));
+    /* A view moved all the way to one side has no margin there. */
+    assert(!ws_kept_from_copy(&e, 0, 0, 320, 0, 426, 0, 0, 320, 256, 160, 64, 1024, 512, from));
+
+    assert(!ws_kept_written(t, 0, 0, 320, 512, 1024, 512) && !ws_kept_written(t, 480, 256, 32, 240, 1024, 512));
+    assert(!ws_kept_written(t, 320, 496, 160, 16, 1024, 512) && !ws_kept_written(t, 672, 0, 352, 512, 1024, 512));
+    assert(ws_kept_written(t, 1000, 500, 400, 30, 1024, 512) == 0);     /* columns to 375, rows to 17 */
+    assert(ws_kept_written(t, 1000, 400, 400, 30, 1024, 512) == 1 && !t[0].w && t[1].w);
+    assert(ws_kept_slot(t) == 0);
+    for (int i = 0; i < WS_KEPT_SIDES; ++i) { t[i].w = 1; t[i].age = (uint32_t)(i + 5) % WS_KEPT_SIDES; }
+    assert(ws_kept_slot(t) == 3);
+}
+
 int main(void) {
     test_left_edge_sprite_gets_left_band();
     test_right_edge_sprite_gets_right_band();
@@ -64,6 +91,7 @@ int main(void) {
     test_offscreen_sprite_gets_no_band();
     test_zero_margin_gets_no_band();
     test_empty_sprite_rejected();
+    test_kept_sides();
     puts("ws_feedback_rect: all tests passed");
     return 0;
 }

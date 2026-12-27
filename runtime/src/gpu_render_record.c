@@ -201,6 +201,9 @@ static void r_wide_feedback_rect(int sb, int sx, int sy, int dx, int dy, int w, 
     op(GRR_UNSUPPORTED);
     g_real->wide_feedback_rect(sb, sx, sy, dx, dy, w, h, r, g, b, raw, semi);
 }
+static void r_wide_keep(int slot, int base, int x, int y, int w, int h) {
+    op(GRR_UNSUPPORTED); g_real->wide_keep(slot, base, x, y, w, h);
+}
 
 int gr_record_active(void) { return g_file != NULL; }
 
@@ -263,6 +266,7 @@ int gr_record_start(const char *path) {
     WRAP(wide_clear, r_wide_clear);
     WRAP(wide_clear_margins, r_wide_clear_margins);
     WRAP(wide_feedback_rect, r_wide_feedback_rect);
+    WRAP(wide_keep, r_wide_keep);
 #undef WRAP
     gr_backend_table_replace(&g_recording);
     gr_record_set_stop_hook(gr_record_stop);

@@ -20,7 +20,7 @@ typedef struct PgpuVersion {
 static PgpuVersion s_pgpu_versions[PGPU_VERSIONS];
 static PgpuVersion s_pgpu_history[PGPU_HISTORY_VERSIONS];
 /* Rectangles of native-wide surfaces, w x h native pixels at the scale they had. */
-#define PGPU_WIDE_VERSIONS 12
+#define PGPU_WIDE_VERSIONS 24
 typedef struct PgpuWideVersion {
     uint64_t id;
     GLuint tex, fbo;
@@ -676,15 +676,17 @@ static uint64_t pgpu_snapshot_pool(PgpuVersion *pool,unsigned capacity) {
     pgpu_state_restore(&saved);return v->id;
 }
 static uint64_t pgpu_snapshot_wide(int base,const int r[4]) {
-    if(!pgpu_available() || r[0]<0 || r[1]<0 || r[2]<=0 || r[3]<=0 || r[0]+r[2]>g_wide_w || r[1]+r[3]>VRAM_H)return 0;
+    if(!pgpu_available() || r[0]<0 || r[1]<0 || r[2]<=0 || r[3]<=0)return 0;
+    const int kept=wide_kept_index(base),si=kept>=0?-1:wide_index_existing(base);
+    const int s=kept>=0?s_wide_kept[kept].scale:s_out_scale;
+    if(r[0]+r[2]>(kept>=0?s_wide_kept[kept].w:g_wide_w) || r[1]+r[3]>(kept>=0?s_wide_kept[kept].h:VRAM_H))return 0;
     flush_flat_batch();flush_tex_batch();hiw_flush_queue();
-    const int si=wide_index_existing(base),s=s_out_scale;
     PgpuWideVersion *v=NULL;
     for(unsigned i=0;i<PGPU_WIDE_VERSIONS;++i) {   /* one of this size before another */
         PgpuWideVersion *p=&s_pgpu_wide[i];
         if(!p->references && (!v || (p->w==r[2] && p->h==r[3] && p->scale==s)))v=p;
     }
-    if(si<0 || !v)return 0;
+    if((kept<0 && si<0) || !v)return 0;
     PgpuState saved;pgpu_state_save(&saved);
     p_glBindBuffer(0x88EC,0);
     p_glActiveTexture(PSXGL_TEXTURE0);
@@ -701,7 +703,7 @@ static uint64_t pgpu_snapshot_wide(int base,const int r[4]) {
         v->w=r[2];v->h=r[3];v->scale=s;
     }
     glDisable(GL_SCISSOR_TEST);
-    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER,s_wide_fbo[si]);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER,kept>=0?s_wide_kept[kept].fbo:s_wide_fbo[si]);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER,v->fbo);
     p_glBlitFramebuffer(r[0]*s,r[1]*s,(r[0]+r[2])*s,(r[1]+r[3])*s,0,0,r[2]*s,r[3]*s,GL_COLOR_BUFFER_BIT,GL_NEAREST);
     v->id=s_pgpu_next_id++;v->references=1;
@@ -792,7 +794,7 @@ int psx_presentation_gpu_snapshot_wide_async(int base,int x,int y,int w,int h,
     if(!ready || w<=0 || h<=0)return 0;
     const PgpuCapture want={ready,user,0,0,base,{x,y,w,h}};
     if(rth_record_mode()) {
-        if(atomic_load(&s_pgpu_pending_wide)>=8)return 0;
+        if(atomic_load(&s_pgpu_pending_wide)>=16)return 0;
         void *p=rt_cmd_begin(RTH_PRESENTATION_CAPTURE,0,sizeof want);
         if(!p)return 0;
         memcpy(p,&want,sizeof want);

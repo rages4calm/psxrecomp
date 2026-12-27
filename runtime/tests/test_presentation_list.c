@@ -500,6 +500,40 @@ static void trail(void) {
     stop();
 }
 
+/* The same from two kept margins; a third in one picture, or one that changes
+ * after it was read, leaves the native picture. */
+static void stored(void) {
+    start();
+    for (int i = 0; i < 6; ++i) {
+        flip(); begin_list();
+        state.wide_target = 1; state.wide_width = 426; state.wide_offset = 53;
+        psx_mod_draw_owner_range(OT, OT + 16, 7, 0);
+        draw->wide_keep(GR_WIDE_KEPT(4));
+        sprite(OT + 4, 10 + i * 10, 50, 0);
+        cmd->command(OT + 32, 0x64);
+        for (int k = 0; k < (i == 3 ? 3 : 2); ++k)
+            draw->wide_feedback(&state, GR_WIDE_KEPT(4 + k), 0, 6, k & 1 ? 320 : -53, back_y() + 10, 53, 200, 0x808080u, 0, -1);
+        draw->wide_keep(GR_WIDE_KEPT(i == 5 ? 5 : 6));
+        cmd->list(0);
+        (void)vblank(0);
+        psx_draw_list_vblank(0);
+        int crop[4], n = 0;
+        const int drawn = provide(NULL, 0, buffer * 240, 426, 240, 1, crop);
+        assert(drawn == (i == 1 || i == 2));
+        for (uint32_t k = 0; drawn && k < tri_count; ++k) {
+            const PsxPresentationDrawVertex *v = tris[k].vertices;
+            if (!(mats[tris[k].resource].flags & PSX_PRESENTATION_WIDE_SOURCE)) continue;
+            assert(v[0].x == (n ? 373 : 0) && v[0].uv[0] == 0 && v[1].uv[0] == 53 && v[0].uv[1] == 0 && v[1].uv[1] == 200);
+            ++n;
+        }
+        assert(n == (drawn ? 2 : 0));
+        if (drawn) assert(sides[0] == 0 && sides[1] == 6 && sides[2] == 53 && sides[3] == 200);
+    }
+    char json[2048];
+    assert(psx_draw_list_stats_json(json, sizeof json) && strstr(json, "\"unsupported_draw\":3"));
+    stop();
+}
+
 /* A drawing area larger than the picture: tiles that end where the texels
  * begin have not drawn over them. */
 static void ends_at_texels(void) {
@@ -901,6 +935,7 @@ int main(void) {
     drew_on_texels();
     ends_at_texels();
     trail();
+    stored();
 
     /* Display rate: places between the native ones. */
     start();

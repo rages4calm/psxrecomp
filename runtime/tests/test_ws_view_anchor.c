@@ -111,6 +111,17 @@ int main(void) {
         assert((row[0] & 0x7FFF) == 0x0008 && (row[52] & 0x7FFF) == 0x0008 && !row[53] && !row[425]);
         assert(!(g_wide_cur[(y + 238) * 426] & 0x7FFF));
     }
+    /* Or from what was kept of it, whatever is there by now. */
+    sw_wide_clear(0, 256, 240, 0x0010);
+    sw_wide_keep(3, 0, 373, 256, 53, 240);
+    sw_wide_clear(0, 0, 512, 0);
+    sw_wide_feedback_rect(GR_WIDE_KEPT(3), 3, 10, 320, 20, 53, 240, 128, 128, 128, 1, -1);
+    for (int y = 19; y < 251; y += 1)
+        for (int x = 372; x < 426; ++x)
+            assert((g_wide_cur[y * 426 + x] & 0x7FFF) == (y >= 20 && y < 250 && x >= 373 && x < 423 ? 0x10 : 0));
+    sw_wide_clear(0, 0, 512, 0);
+    sw_wide_feedback_rect(GR_WIDE_KEPT(2), 0, 0, 320, 20, 53, 240, 128, 128, 128, 1, -1);
+    assert(!g_wide_cur[30 * 426 + 400]);
     puts("ws_view_anchor: geometry, edge pixels, fixed HUD, narrow-room clip, canonical identity PASS");
     return 0;
 }

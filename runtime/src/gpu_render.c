@@ -15,6 +15,9 @@
 #include "gpu_render_record.h"
 #include "gpu_hd_textures.h"
 #include "gpu_uv.h"
+#include "psx_board_config.h"
+#include "ws_feedback_rect.h"
+#include "ws_kept_sides.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -60,6 +63,7 @@ static const GpuRenderBackend SW_BACKEND = {
     .render_wide_display           = sw_render_wide_display,
     .wide_dump_full                = sw_wide_dump_full,
     .wide_feedback_rect            = sw_wide_feedback_rect,
+    .wide_keep                     = sw_wide_keep,
 };
 
 /* Supplied by gpu_gl_renderer.c; returns NULL until the GL backend is ready. */
@@ -83,6 +87,15 @@ static const GrDrawTap *g_tap;
 static GrDrawState g_ds;
 void gr_set_draw_tap(const GrDrawTap *tap) { g_tap = tap; }
 const GrDrawState *gr_draw_state(void) { return &g_ds; }
+/* Margins kept with stored pictures, and whether there are any. */
+enum { KEPT_VRAM_W = 1024, KEPT_VRAM_H = PSX_GPU_VRAM_HEIGHT };
+static WsKeptSide g_kept[WS_KEPT_SIDES];
+static int g_kept_count;
+static uint32_t g_kept_age;
+static void kept_written(int x, int y, int w, int h) {
+    if (g_kept_count) g_kept_count -= ws_kept_written(g_kept, x, y, w, h, KEPT_VRAM_W, KEPT_VRAM_H);
+}
+void gr_wide_forget_kept(void) { memset(g_kept, 0, sizeof g_kept); g_kept_count = 0; }
 static uint32_t tap_555(uint16_t c) {
     return (uint32_t)(c & 0x1F) << 3 | (uint32_t)((c >> 5) & 0x1F) << 11 |
            (uint32_t)((c >> 10) & 0x1F) << 19;
@@ -137,6 +150,12 @@ static void hd_note(int op, int x, int y, int w, int h, const uint16_t *words) {
  * coordinates of every gr_draw_* call include the draw offset already. */
 static void hd_invalidate_draw(int x0, int y0, int x1, int y1) {
     int ax0, ay0, ax1, ay1;
+    if (g_kept_count) {
+        const int *a = g_ds.area;
+        const int kx0 = x0 > a[0] ? x0 : a[0], ky0 = y0 > a[1] ? y0 : a[1];
+        const int kx1 = x1 < a[2] ? x1 : a[2], ky1 = y1 < a[3] ? y1 : a[3];
+        if (kx0 <= kx1 && ky0 <= ky1) kept_written(kx0, ky0, kx1 - kx0 + 1, ky1 - ky0 + 1);
+    }
     if (!gpu_hd_textures_active()) return;
     g_b->get_draw_area(&ax0, &ay0, &ax1, &ay1);
     if (x0 < ax0) x0 = ax0; if (x1 > ax1) x1 = ax1;
@@ -154,6 +173,7 @@ static void hd_invalidate_triangle(int x0, int y0, int x1, int y1, int x2, int y
 }
 
 void gr_set_backend(GrBackend backend) {
+    gr_wide_forget_kept();
     if (g_record_stop) g_record_stop();   /* a recording covers one backend */
     if (backend == GR_BACKEND_OPENGL) {
         const GpuRenderBackend *gl = gl_backend_get();
@@ -193,7 +213,7 @@ void gr_refresh_backend(void) {
 }
 
 /* ---- Dispatch wrappers (one line each; forward to the active backend) ---- */
-void gr_init(uint16_t *vram)                         { gpu_hd_textures_set_vram(vram); g_b->init(vram); memset(&g_ds, 0, sizeof g_ds); g_hd_texture_window = 0; g_hd_semi = g_hd_perspective = 0; }
+void gr_init(uint16_t *vram)                         { gpu_hd_textures_set_vram(vram); g_b->init(vram); memset(&g_ds, 0, sizeof g_ds); g_hd_texture_window = 0; g_hd_semi = g_hd_perspective = 0; gr_wide_forget_kept(); }
 void gr_set_scale(int scale)                         { g_b->set_scale(scale); }
 int  gr_scale(void)                                  { return g_b->scale(); }
 void gr_set_texture_filter(int bilinear)             { g_b->set_texture_filter(bilinear); }
@@ -228,7 +248,7 @@ void gr_set_depth_triangle(int enabled, float z0, float z1, float z2) {
     if (g_b->set_depth_triangle && !g_ds.tap_only)
         g_b->set_depth_triangle(enabled, z0, z1, z2);
 }
-void gr_fill_rect(int x, int y, int w, int h, uint16_t c)  { if (g_tap) g_tap->fill(&g_ds, x, y, w, h, c); g_b->fill_rect(x, y, w, h, c); hd_note(GR_HD_NOTE_INVALIDATE, x, y, w, h, NULL); }
+void gr_fill_rect(int x, int y, int w, int h, uint16_t c)  { if (g_tap) g_tap->fill(&g_ds, x, y, w, h, c); g_b->fill_rect(x, y, w, h, c); kept_written(x, y, w, h); hd_note(GR_HD_NOTE_INVALIDATE, x, y, w, h, NULL); }
 static void copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
     if (!gpu_hd_textures_active()) { g_b->copy_rect(sx, sy, dx, dy, w, h); return; }
     if (g_b->hd_texture_note) {
@@ -247,6 +267,7 @@ static void copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
 void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
     if (g_tap) g_tap->vram(dx, dy, w, h, 0);
     copy_rect(sx, sy, dx, dy, w, h);
+    kept_written(dx, dy, w, h);
     if (g_tap) g_tap->vram(dx, dy, w, h, 1);
 }
 static void tap_triangle(int x0, int y0, int x1, int y1, int x2, int y2, const int *u, const int *v,
@@ -352,9 +373,9 @@ void gr_vram_upload_commit(int x, int y, int w, int h, const uint16_t *d) {
     if (g_b->vram_upload_open) g_b->vram_upload_open(0);
 }
 void gr_vram_upload_set_open(int open) { if (g_b->vram_upload_open) g_b->vram_upload_open(open ? 1 : 0); }
-void gr_vram_write(int x, int y, uint16_t pixel)     { if (g_tap) g_tap->vram(x, y, 1, 1, 0); g_b->vram_write(x, y, pixel); hd_note(GR_HD_NOTE_INVALIDATE, x, y, 1, 1, NULL); if (g_tap) g_tap->vram(x, y, 1, 1, 1); }
+void gr_vram_write(int x, int y, uint16_t pixel)     { if (g_tap) g_tap->vram(x, y, 1, 1, 0); g_b->vram_write(x, y, pixel); kept_written(x, y, 1, 1); hd_note(GR_HD_NOTE_INVALIDATE, x, y, 1, 1, NULL); if (g_tap) g_tap->vram(x, y, 1, 1, 1); }
 uint16_t gr_vram_read(int x, int y)                  { return g_b->vram_read(x, y); }
-void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d)  { if (g_tap) g_tap->vram(x, y, w, h, 0); g_b->vram_transfer_in(x, y, w, h, d); hd_note(GR_HD_NOTE_TRACK_UPLOAD, x, y, w, h, d);
+void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d)  { if (g_tap) g_tap->vram(x, y, w, h, 0); g_b->vram_transfer_in(x, y, w, h, d); kept_written(x, y, w, h); hd_note(GR_HD_NOTE_TRACK_UPLOAD, x, y, w, h, d);
     if (g_effective == GR_BACKEND_OPENGL && gpu_hd_textures_active())
         gpu_hd_textures_ask_palettes(x, y, w, h, d, g_b->hd_palette_note ? g_b->hd_palette_note : gpu_hd_textures_set_palette_original);
     if (g_tap) g_tap->vram(x, y, w, h, 1); }
@@ -371,6 +392,7 @@ void gr_set_draw_offset(int x, int y)                { g_b->set_draw_offset(x, y
 /* Native-wide compositor — present only on backends that supply it. */
 int  gr_wide_supported(void) { return g_b->render_wide_display != 0; }
 void gr_wide_configure(int wide_w, int offset) {
+    if (g_ds.wide_width != wide_w) gr_wide_forget_kept();
     g_ds.wide_width = wide_w; g_ds.wide_offset = offset;
     if (g_b->wide_configure) g_b->wide_configure(wide_w, offset);
 }
@@ -405,6 +427,35 @@ void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int ds
     if (g_b->wide_feedback_rect)
         g_b->wide_feedback_rect(src_base, src_x, src_y, dst_x, dst_y, w, h, r, g, b,
                                 raw, semi);
+}
+void gr_wide_keep(int base, int width, int src_x, int src_y, int dst_x, int dst_y, int w, int h) {
+    if (!g_b->wide_keep || g_ds.wide_width <= 0) return;
+    for (int right = 0; right < 2; ++right) {
+        WsKeptSide e;
+        int32_t from[4];
+        if (!ws_kept_from_copy(&e, right, base, width, g_ds.wide_offset + g_ds.view_shift, g_ds.wide_width,
+                               src_x, src_y, dst_x, dst_y, w, h, KEPT_VRAM_W, KEPT_VRAM_H, from)) continue;
+        const int slot = ws_kept_slot(g_kept);
+        g_kept_count += !g_kept[slot].w;
+        e.age = ++g_kept_age;
+        g_kept[slot] = e;
+        if (g_tap) g_tap->wide_keep(GR_WIDE_KEPT(slot));
+        g_b->wide_keep(slot, base, from[0], from[1], from[2], from[3]);
+    }
+}
+int gr_wide_feedback_kept(int right, int edge_x, int src_x, int src_y, int dst_x, int dst_y,
+                          int w, int h, int r, int g, int b, int raw, int semi) {
+    int found = 0;
+    for (int i = 0; g_kept_count && i < WS_KEPT_SIDES; ++i) {
+        const WsKeptSide *e = &g_kept[i];
+        if (!e->w || e->right != right || edge_x < e->x || edge_x >= e->x + e->w) continue;
+        int sx = src_x + e->to_x, sy = src_y + e->to_y, dx = dst_x, dy = dst_y, n = w, m = h;
+        if (!ws_feedback_rect_cut(&sy, &dy, &m, e->rows)) continue;
+        found = 1;
+        if (ws_feedback_rect_cut(&sx, &dx, &n, e->cols))
+            gr_wide_feedback_rect(GR_WIDE_KEPT(i), sx, sy, dx, dy, n, m, r, g, b, raw, semi);
+    }
+    return found;
 }
 int gr_render_wide_display(uint32_t *out, int pitch, int base_x,
                            int disp_y, int disp_h) {

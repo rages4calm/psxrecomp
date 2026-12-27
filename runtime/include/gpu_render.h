@@ -157,6 +157,18 @@ void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides);
  * is the PS1 mode 0..3 or -1 for opaque. */
 void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
                            int w, int h, int r, int g, int b, int raw, int semi);
+/* A picture stored in VRAM and shown again later (ws_kept_sides.h). gr_wide_keep
+ * goes after the gr_copy_rect that took columns out of the framebuffer at base,
+ * width columns wide. gr_wide_feedback_kept is gr_wide_feedback_rect for a sprite
+ * that shows the stored picture: edge_x is the VRAM column it draws beside the
+ * margin, src_x and src_y continue from there. Returns 0 when nothing was kept. */
+void gr_wide_keep(int base, int width, int src_x, int src_y, int dst_x, int dst_y, int w, int h);
+int  gr_wide_feedback_kept(int right, int edge_x, int src_x, int src_y, int dst_x, int dst_y,
+                           int w, int h, int r, int g, int b, int raw, int semi);
+void gr_wide_forget_kept(void);
+/* What such a margin is called where gr_wide_feedback_rect takes a framebuffer;
+ * its source coordinates are then the kept image's own. */
+#define GR_WIDE_KEPT(slot) (-2 - (slot))
 int  gr_wide_dump_full(uint32_t *out, int cap_pixels, int *ow, int *oh, int base_x);
 int  gr_render_wide_display(uint32_t *out, int pitch, int base_x,
                             int disp_y, int disp_h);
@@ -207,6 +219,8 @@ typedef struct GrDrawTap {
     /* gr_wide_feedback_rect, after the rect it continues. */
     void (*wide_feedback)(const GrDrawState *s, int src_base, int src_x, int src_y, int dst_x, int dst_y,
                           int w, int h, uint32_t c, int raw, int semi);
+    /* The kept margin src_base = GR_WIDE_KEPT(slot) is about to change. */
+    void (*wide_keep)(int src_base);
 } GrDrawTap;
 void gr_set_draw_tap(const GrDrawTap *tap);
 /* While on, triangles, rectangles and lines and the state set for them reach
@@ -315,6 +329,9 @@ typedef struct GpuRenderBackend {
      * GR_HD_NOTE_TRACK_UPLOAD (gpu_hd_textures_ask_palettes). NULL = apply it
      * immediately. */
     void (*hd_palette_note)(int x, int y, int count, const uint16_t *original);
+    /* Appended: keep a rectangle of base_x's wide surface (its own native pixels)
+     * as GR_WIDE_KEPT(slot). NULL = no picture is kept. */
+    void (*wide_keep)(int slot, int base_x, int x, int y, int w, int h);
 } GpuRenderBackend;
 
 enum { GR_HD_NOTE_INVALIDATE = 0, GR_HD_NOTE_TRACK_UPLOAD = 1,

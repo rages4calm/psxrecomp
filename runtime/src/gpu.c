@@ -6833,7 +6833,8 @@ static int ws_fb_base_holding(int32_t vram_x, int width) {
 }
 
 /* A tagged 15-bit sprite copying another framebuffer continues into the
- * bands from that buffer's wide surface (it has no band columns in VRAM). */
+ * bands from that buffer's wide surface (it has no band columns in VRAM), or
+ * from what was kept with a picture stored elsewhere (gr_wide_keep). */
 static void ws_feedback_rect_reveal(int x, int y, int w, int h, int u, int v,
                                     uint32_t color24, int semi_trans,
                                     int raw_texture) {
@@ -6852,16 +6853,21 @@ static void ws_feedback_rect_reveal(int x, int y, int w, int h, int u, int v,
     if (((tp >> 7) & 3) != 2) return;
     int32_t src_x0 = (int32_t)(tp & 0xF) * 64 + u;
     int src_base = ws_fb_base_holding(src_x0, width);
-    if (src_base < 0) return;
     int32_t src_y = (int32_t)((tp >> 4) & 1) * 256 + v;
     WsFeedbackSpan spans[2];
     int count = ws_feedback_rect_spans(x, w, src_x0, (int32_t)draw_area_left,
                                        width, margin, spans);
-    for (int i = 0; i < count; ++i)
+    const int r = (int)(color24 & 0xFF), g = (int)((color24 >> 8) & 0xFF), b = (int)((color24 >> 16) & 0xFF);
+    const int semi = semi_trans ? (int)semi_transparency : -1;
+    for (int i = 0; i < count; ++i) {
+        const int right = spans[i].dst_x >= (int32_t)draw_area_left;
+        /* A stored picture first: it can lie below the framebuffer's columns. */
+        if (gr_wide_feedback_kept(right, right ? spans[i].src_x - 1 : spans[i].src_x + spans[i].w,
+                                  spans[i].src_x, src_y, spans[i].dst_x, y, spans[i].w, h, r, g, b,
+                                  raw_texture, semi) || src_base < 0) continue;
         gr_wide_feedback_rect(src_base, spans[i].src_x, src_y, spans[i].dst_x, y,
-                              spans[i].w, h, (int)(color24 & 0xFF),
-                              (int)((color24 >> 8) & 0xFF), (int)((color24 >> 16) & 0xFF),
-                              raw_texture, semi_trans ? (int)semi_transparency : -1);
+                              spans[i].w, h, r, g, b, raw_texture, semi);
+    }
 }
 
 /* Execute textured rectangle (GP0 0x64-0x67) */
@@ -8627,6 +8633,11 @@ static void gp0_dispatch_command(uint8_t opcode) {
             if (w == 0) w = 0x400;
             if (h == 0) h = PSX_GPU_VRAM_HEIGHT;
             gr_copy_rect(src_x, src_y, dst_x, dst_y, w, h);
+            if (ws_native_wide_active()) {
+                const int width = (int)ws_disp_w();
+                for (int i = 0; i < ws_fb_n; i++)
+                    gr_wide_keep((int)ws_fb_base[i], width, src_x, src_y, dst_x, dst_y, w, h);
+            }
             break;
         }
 
@@ -9388,6 +9399,7 @@ int gpu_snapshot_read(const uint8_t *p, uint32_t len) {
     ws_radial_mask_clear(ws_radial_screen_mask_tags);
     ws_repeat_rect_tag_clear(ws_repeat_rect_tags);
     ws_repeat_rect_tag_clear(ws_feedback_rect_tags);
+    gr_wide_forget_kept();
     gpu_push_draw_settings();
     /* A state saved mid-A0 resumes streaming its payload into the array. */
     gr_vram_upload_set_open(gp0_state == GP0_VRAM_WRITE);

@@ -2277,6 +2277,23 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME ws_reveal_edge_exec_test COMMAND ws_reveal_edge_exec_test)
 
+    # Tagged framebuffer sprites and VRAM copies through the real GP0 handlers.
+    add_executable(ws_feedback_rect_exec_test
+        tests/test_ws_feedback_rect_exec.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c)
+    target_include_directories(ws_feedback_rect_exec_test PRIVATE include src)
+    if(UNIX)
+        target_link_libraries(ws_feedback_rect_exec_test PRIVATE m)
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(ws_feedback_rect_exec_test PRIVATE
+            -ffunction-sections -fdata-sections)
+        target_link_options(ws_feedback_rect_exec_test PRIVATE
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endif()
+    add_test(NAME ws_feedback_rect_exec_test COMMAND ws_feedback_rect_exec_test)
+
     add_executable(mod_gpu_dma_aperture_test
         tests/test_mod_gpu_dma_aperture.c
         src/psx_ram_geometry.c)

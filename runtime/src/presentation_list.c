@@ -84,10 +84,12 @@ typedef struct Command {
     uint32_t match;                 /* newer frame: 1 + the older command */
 } Command;
 typedef struct Material { PsxPresentationMaterial m; uint32_t epoch; } Material;
-/* What the trails in the wide margins read of the picture on screen, left and
- * right: columns and rows of its native-wide surface. That picture may be drawn
- * over before this one's in-betweens are, so a copy is kept. */
-typedef struct Side { Rect r; uint64_t version; } Side;
+/* What tagged sprites read for the wide margins: columns and rows of the
+ * native-wide surface of the picture on screen (left, right), or of a margin
+ * kept with a stored picture (two of those). Either may change before this
+ * picture's in-betweens are drawn, so a copy is kept. */
+enum { SIDES_SHOWN = 2, SIDES = 4 };
+typedef struct Side { Rect r; int base; uint64_t version; } Side;
 
 enum { FRAME_FREE, FRAME_BUILD, FRAME_SENT, FRAME_ORPHAN };
 typedef struct Frame {
@@ -105,7 +107,7 @@ typedef struct Frame {
     uint32_t replacement_count, replacement_room;
     uint32_t draw_count, draw_room, command_count, command_room, material_count, material_room;
     uint64_t version[EPOCHS];
-    Side side[2];
+    Side side[SIDES];
     int sides_sent;
     uint32_t epoch;
     GlPostPicture post;             /* what the post effects are told about it */
@@ -251,7 +253,7 @@ static void frame_drop(int why) {
 static void frame_release_versions(Frame *f) {
     for (unsigned i = 0; i < EPOCHS; ++i)
         if (f->version[i]) { psx_presentation_gpu_release(f->version[i]); f->version[i] = 0; }
-    for (unsigned i = 0; i < 2; ++i)
+    for (unsigned i = 0; i < SIDES; ++i)
         if (f->side[i].version) { psx_presentation_gpu_release(f->side[i].version); f->side[i].version = 0; }
 }
 static void orphan_ready(void *user, uint64_t version) {
@@ -733,11 +735,12 @@ static void tap_wide_feedback(const GrDrawState *s, int src_base, int src_x, int
     if (dst_y < R.target.y) { src_y += R.target.y - dst_y; h -= R.target.y - dst_y; dst_y = R.target.y; }
     if (h > R.target.y + R.target.h - dst_y) h = R.target.y + R.target.h - dst_y;
     const int place = s->wide_offset + s->view_shift;
-    int dx = dst_x - R.target.x + place, sx = src_x - src_base + place;
+    const int kept = src_base < 0;
+    int dx = dst_x - R.target.x + place, sx = kept ? src_x : src_x - src_base + place;
     if (!ws_feedback_rect_cut(&sx, &dx, &w, s->wide_width) || !ws_feedback_rect_cut(&src_y, &dst_y, &h, VRAM_H)) return;
     /* Buffers one above the other have one surface: only the rows tell. */
     const Rect source = { src_base, src_y, 1, h };
-    if (!R.have_shown || src_base != R.shown.x || !overlap(&source, &R.shown) || overlap(&source, &R.target)) { tap_unsupported(); return; }
+    if (!kept && (!R.have_shown || src_base != R.shown.x || !overlap(&source, &R.shown) || overlap(&source, &R.target))) { tap_unsupported(); return; }
     Draw d;
     PsxPresentationMaterial m;
     memset(&d, 0, sizeof d);
@@ -746,8 +749,11 @@ static void tap_wide_feedback(const GrDrawState *s, int src_base, int src_x, int
     material_state(s, &m);
     m.flags = PSX_PRESENTATION_WIDE_SOURCE | (raw ? PSX_PRESENTATION_RAW_TEXTURE : 0);
     m.semi = (int16_t)semi;
-    const int right = 2 * sx + w > s->wide_width;
-    Rect *all = &f->side[right].r;
+    int side = 2 * sx + w > s->wide_width;
+    if (kept) for (side = SIDES_SHOWN; side < SIDES && f->side[side].r.w && f->side[side].base != src_base; ++side) {}
+    if (side == SIDES) { tap_unsupported(); return; }
+    f->side[side].base = src_base;
+    Rect *all = &f->side[side].r;
     const Rect now = { sx, src_y, w, h };
     if (!all->w) *all = now;
     else {
@@ -758,13 +764,19 @@ static void tap_wide_feedback(const GrDrawState *s, int src_base, int src_x, int
     }
     d.shape = SHAPE_SIDE;
     d.where = IN_WIDE; d.wide_space = 1; d.shift = 0; d.stretch = 0;
-    d.side = (uint8_t)right;
+    d.side = (uint8_t)side;
     for (int i = 0; i < 2; ++i) {
         d.x[i] = (float)(dx + i * w); d.y[i] = (float)(dst_y + i * h);
         d.u[i] = (float)(sx + i * w); d.v[i] = (float)(src_y + i * h);
         d.color[i] = c;
     }
     draw_push(&d, &m);
+}
+
+/* What this picture has read of a kept margin is copied when it is handed over. */
+static void tap_wide_keep(int src_base) {
+    for (int i = SIDES_SHOWN; R.frame && i < SIDES; ++i)
+        if (R.frame->side[i].r.w && R.frame->side[i].base == src_base) tap_unsupported();
 }
 
 static void tap_command(uint32_t address, uint8_t opcode) {
@@ -815,10 +827,10 @@ static void frame_send(uint32_t shown) {
     gl_renderer_post_picture(f->region.x, f->region.y, f->region.w, f->region.h, &f->post);
     f->whole = f->whole || gpu_ws_background_requires_full_composite();
     /* Nobody has drawn onto the picture on screen since the trails read it. */
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < SIDES; ++i) {
         const Rect *r = &f->side[i].r;
         if (!r->w) continue;
-        if (!psx_presentation_gpu_snapshot_wide_async(R.shown.x, r->x, r->y, r->w, r->h, version_ready, &f->side[i].version)) {
+        if (!psx_presentation_gpu_snapshot_wide_async(f->side[i].base, r->x, r->y, r->w, r->h, version_ready, &f->side[i].version)) {
             frame_drop(WHY_BUSY);
             return;
         }
@@ -888,7 +900,7 @@ static void tap_flip(int x, int y, int width, int height) {
 
 static const GrDrawTap s_draw_tap = {
     tap_triangle, tap_rect, tap_line, tap_fill, tap_wide_clear, tap_vram, tap_unsupported,
-    tap_wide_feedback
+    tap_wide_feedback, tap_wide_keep
 };
 static const GpuCommandTap s_command_tap = { tap_command, tap_list, tap_flip, tap_unsupported,
                                              tap_beside, tap_beside_end };
@@ -956,7 +968,7 @@ static void frame_ready(void *user, uint64_t version) {
     f->version[f->epoch] = version;
     int ok = f->generation == atomic_load(&s_generation);
     for (uint32_t i = 0; i <= f->epoch; ++i) ok = ok && f->version[i];
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < SIDES; ++i)
         if (ok && f->side[i].r.w && !f->side[i].version) { count_why(WHY_BUSY); ok = 0; }
     if (ok && !find_replacements(f)) { count_why(WHY_TEXTURES); ok = 0; }
     if (!ok) { frame_done(f); return; }

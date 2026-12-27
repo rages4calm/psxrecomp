@@ -84,6 +84,7 @@
 #include "gpu_fmv_hd.h"
 #include "gpu_gl_renderer.h"
 #include "ws_shutter.h"
+#include "ws_kept_sides.h"
 #include "integer_fit.h"
 #include "presentation_gpu.h"
 #include "video_telemetry.h"
@@ -593,7 +594,7 @@ enum {
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
-    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_HD_TAG, RTH_HD_PALETTE
+    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_HD_TAG, RTH_HD_PALETTE, RTH_WIDE_KEEP
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
  * facade's vram_upload_open, emulation thread), tracked whatever the HD
@@ -1134,6 +1135,9 @@ static GLuint s_wide_rb[WIDE_MAX_SURF];      /* depth-stencil RB per surface (ma
                                               * collapsed to 12fps); with the RB
                                               * attached the pass costs ~2us. */
 static int    s_wide_base[WIDE_MAX_SURF];    /* base_x per surface (-1 = free) */
+/* Margins kept with stored pictures (gr_wide_keep): w x h native px at the scale
+ * they had, which a change of the internal scale leaves alone. */
+static struct { GLuint tex, fbo; int w, h, scale, filled; } s_wide_kept[WS_KEPT_SIDES];
 /* Native rows [y0, y1) each surface has presented (dynamic resolution: the
  * rows a scale step rescales; y1 <= y0 = none yet, then all of them). */
 static int    s_dyn_wide_y0[WIDE_MAX_SURF], s_dyn_wide_y1[WIDE_MAX_SURF];
@@ -6991,6 +6995,7 @@ static int init_gpu_raster(void) {
         s_wide_tex[i] = 0; s_wide_fbo[i] = 0; s_wide_rb[i] = 0; s_wide_base[i] = -1;
         s_wide_viewed[i] = 0;
     }
+    memset(s_wide_kept, 0, sizeof s_wide_kept);
     g_wide_w = 0; g_wide_off = 0; g_wide_cur = 0; g_wide_cur_base = 0;
 
     s_raster_ok = 1;
@@ -7893,8 +7898,15 @@ void gl_renderer_diag(int *gpu_dirty, int pending[5], int pack[5]) {
  * 4:3 / non-opted games (gpu.c never calls wide_configure for those).
  * ------------------------------------------------------------------------- */
 
+static void wide_kept_free(int slot) {
+    if (s_wide_kept[slot].fbo) p_glDeleteFramebuffers(1, &s_wide_kept[slot].fbo);
+    if (s_wide_kept[slot].tex) glDeleteTextures(1, &s_wide_kept[slot].tex);
+    memset(&s_wide_kept[slot], 0, sizeof s_wide_kept[slot]);
+}
+
 static void wide_free_all(void) {
     if (s_ctx) hiw_flush_queue();   /* queued mirrors target these surfaces */
+    for (int i = 0; i < WS_KEPT_SIDES; i++) wide_kept_free(i);
     for (int i = 0; i < WIDE_MAX_SURF; i++) {
         if (s_wide_fbo[i]) { p_glDeleteFramebuffers(1, &s_wide_fbo[i]); s_wide_fbo[i] = 0; }
         if (s_wide_tex[i]) { glDeleteTextures(1, &s_wide_tex[i]); s_wide_tex[i] = 0; }
@@ -8239,20 +8251,49 @@ static int fb_copy(int x, int y, int w, int h) {
     return s_fb_copy_h / S;
 }
 
+static void glb_wide_keep(int slot, int base_x, int x, int y, int w, int h) {
+    if (!s_raster_ok || slot < 0 || slot >= WS_KEPT_SIDES) return;
+    s_wide_kept[slot].filled = 0;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > g_wide_w || y + h > VRAM_H) return;
+    flush_flat_batch();
+    flush_tex_batch();
+    hiw_flush_queue();
+    const int si = wide_index_existing(base_x), S = s_out_scale;
+    if (si < 0) return;
+    if (s_wide_kept[slot].w != w || s_wide_kept[slot].h != h || s_wide_kept[slot].scale != S) {
+        wide_kept_free(slot);
+        s_wide_kept[slot].tex = make_tex(GL_RGBA8, w * S, h * S, GL_RGBA, GL_UNSIGNED_BYTE);
+        if (!make_fbo(&s_wide_kept[slot].fbo, s_wide_kept[slot].tex, 0)) { wide_kept_free(slot); return; }
+        s_wide_kept[slot].w = w; s_wide_kept[slot].h = h; s_wide_kept[slot].scale = S;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_wide_fbo[si]);
+    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_wide_kept[slot].fbo);
+    p_glBlitFramebuffer(x * S, y * S, (x + w) * S, (y + h) * S, 0, 0, w * S, h * S, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    s_wide_kept[slot].filled = 1;
+}
+/* The kept margin a feedback source names, -1 when it is a framebuffer's column
+ * or there is nothing in it. */
+static int wide_kept_index(int src_base) {
+    const int slot = GR_WIDE_KEPT(src_base);
+    return src_base < 0 && slot >= 0 && slot < WS_KEPT_SIDES && s_wide_kept[slot].filled ? slot : -1;
+}
+
 static void glb_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
                                    int w, int h, int r, int g, int b, int raw, int semi) {
     if (!s_raster_ok || !g_wide_cur || w <= 0 || h <= 0 || g_wide_w <= 0) return;
     flush_flat_batch();
     flush_tex_batch();
     hiw_flush_queue();   /* queued mirrors land in both surfaces first */
-    const int si = wide_index_existing(src_base);
-    if (si < 0 || !fb_prog_ready()) return;
+    const int kept = wide_kept_index(src_base), si = kept >= 0 ? -1 : wide_index_existing(src_base);
+    if ((kept < 0 && si < 0) || !fb_prog_ready()) return;
     int dl = dst_x + wide_dx();
-    int sl = src_x - src_base + g_wide_off + view_shift;
+    int sl = kept >= 0 ? src_x : src_x - src_base + g_wide_off + view_shift;
     if (!ws_feedback_rect_cut(&sl, &dl, &w, g_wide_w) || !ws_feedback_rect_cut(&src_y, &dst_y, &h, VRAM_H)) return;
-    GLuint src = s_wide_tex[si];
-    int rows = VRAM_H;
-    if (s_wide_fbo[si] == g_wide_cur) {
+    GLuint src = kept >= 0 ? s_wide_kept[kept].tex : s_wide_tex[si];
+    int rows = kept >= 0 ? s_wide_kept[kept].h : VRAM_H;
+    if (kept < 0 && s_wide_fbo[si] == g_wide_cur) {
         if (!(rows = fb_copy(sl, src_y, w, h))) return;
         src = s_fb_copy_tex; sl = src_y = 0;
     }
@@ -10097,7 +10138,7 @@ static void plat_poll_gpu(void) {
  * native frames handed over more than 1.5 ms after their deadline, where the
  * time after the deadline went (per op kind; "other" = idle, wake-up, ticks). */
 enum { OPR_N = 2048, OP_KINDS = 64 };
-static const char *const s_op_names[] = { "pad", "semi","mask","twin","mod","precise","persp","fill","copy","flat_tri","gouraud_tri","tex_tri","shaded_tex_tri","flat_rect","tex_rect","tex_rect_scaled","line","shaded_line","vram_write","xfer_in","area","offset","wide_configure","wide_view","wide_target","wide_disable","wide_clear","wide_clear_margins","proj_tri","wide_recovery","interp_suspended","present_vram","present_wide","state","peek","ring_capture","dyn_step","frame","fg_src","depth","hd_note","dither","wide_feedback","presentation_capture","vram_sync_copy","hd_tag","hd_palette" };
+static const char *const s_op_names[] = { "pad", "semi","mask","twin","mod","precise","persp","fill","copy","flat_tri","gouraud_tri","tex_tri","shaded_tex_tri","flat_rect","tex_rect","tex_rect_scaled","line","shaded_line","vram_write","xfer_in","area","offset","wide_configure","wide_view","wide_target","wide_disable","wide_clear","wide_clear_margins","proj_tri","wide_recovery","interp_suspended","present_vram","present_wide","state","peek","ring_capture","dyn_step","frame","fg_src","depth","hd_note","dither","wide_feedback","presentation_capture","vram_sync_copy","hd_tag","hd_palette","wide_keep" };
 static struct { uint64_t t0, t1; uint32_t op; } s_opr[OPR_N];
 static uint32_t s_opr_n;
 /* Present op stage stamps (render thread): 0 start, 1 batches flushed,
@@ -12172,6 +12213,7 @@ static const GpuRenderBackend GL_BACKEND = {
     .wide_dump_full = glb_wide_dump_full,
     .set_depth_triangle = glb_set_depth_triangle,
     .wide_feedback_rect = glb_wide_feedback_rect,
+    .wide_keep = glb_wide_keep,
     .display_mode_changed = depth24_upload_policy,
 };
 
@@ -12880,6 +12922,10 @@ static void rtb_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x
     }
     glb_wide_feedback_rect(src_base, src_x, src_y, dst_x, dst_y, w, h, r, g, b, raw, semi);
 }
+static void rtb_wide_keep(int slot, int base_x, int x, int y, int w, int h) {
+    if (rth_record_mode()) { RTH_REC(RTH_WIDE_KEEP, 0, slot, base_x, x, y, w, h); return; }
+    glb_wide_keep(slot, base_x, x, y, w, h);
+}
 static int rtb_render_wide_display(uint32_t *out, int pitch, int base_x, int disp_y, int disp_h) {
     GL_RT_SYNC("render_wide_display");
     return glb_render_wide_display(out, pitch, base_x, disp_y, disp_h);
@@ -12930,6 +12976,7 @@ static const GpuRenderBackend GL_RT_BACKEND = {
     .hd_palette_note = rtb_hd_palette_note,
     .vram_upload_open = rtb_vram_upload_open,
     .wide_feedback_rect = rtb_wide_feedback_rect,
+    .wide_keep = rtb_wide_keep,
     .display_mode_changed = rtb_display_mode_changed,
 };
 
@@ -13039,6 +13086,7 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
     case RTH_WIDE_DISABLE: glb_wide_disable_target(); break;
     case RTH_WIDE_CLEAR: glb_wide_clear(v[0], v[1], v[2], (uint16_t)v[3]); break;
     case RTH_WIDE_CLEAR_MARGINS: glb_wide_clear_margins(v[0], v[1], v[2], (uint16_t)v[3], v[4]); break;
+    case RTH_WIDE_KEEP: glb_wide_keep(v[0], v[1], v[2], v[3], v[4], v[5]); break;
     case RTH_WIDE_FEEDBACK:
         glb_wide_feedback_rect(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9],
                                v[10], v[11]);

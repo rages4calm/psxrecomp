@@ -88,7 +88,8 @@ typedef void (*PsxPresentationSnapshotReady)(void *user,uint64_t version);
 int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready,void *user);
 /* OpenGL: the same for a rectangle of the native-wide surface of the buffer at
  * VRAM column base, in that surface's native pixels, as it is drawn: its margins
- * are not in VRAM. A pool and a queue (of eight) of its own. ready gets 0 when
+ * are not in VRAM. base may be a GR_WIDE_KEPT margin. A pool and a queue (of
+ * sixteen) of its own. ready gets 0 when
  * there is no such surface. For PSX_PRESENTATION_WIDE_SOURCE only. */
 int psx_presentation_gpu_snapshot_wide_async(int base,int x,int y,int w,int h,
     PsxPresentationSnapshotReady ready,void *user);
