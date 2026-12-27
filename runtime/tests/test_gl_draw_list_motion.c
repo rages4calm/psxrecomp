@@ -23,6 +23,7 @@
 #undef main
 #include "presentation_list.c"
 const GpuRenderBackend *gr_backend_table(void);
+void gr_backend_table_replace(const GpuRenderBackend *table);
 #include "ws_feedback_rect.h"
 
 uint32_t g_psx_ram_size = 2u << 20;
@@ -35,7 +36,7 @@ static int s_on, s_res, s_buf, s_wide_on, s_packet;
 static int s_deep;                      /* a scene for the depth buffer */
 static int s_post;                      /* a post effect reads mask and depth */
 static int s_trail;                     /* 1..: blend mode + 1 of a trail, 9 one moved aside, 10 one above raw */
-static int s_store, s_kept_seen;        /* the next picture stores the one on screen; margins drawn from it */
+static int s_store;                     /* the next picture stores the one on screen */
 static int s_down;                      /* the first buffer starts at this line */
 static int s_below;                     /* buffers one above the other, else side by side */
 #define BX(b) (s_below ? 0 : (b) * W)
@@ -178,6 +179,13 @@ static void trail(int bx, int by) {
     const int m = s_trail == 9 || semi < 0 ? 96 : 64;
     gr_set_semi_transparency(semi >= 0, semi < 0 ? 0 : semi);
     gr_set_color_modulation(m, m + 8, m - 8, raw);
+    mask_bits(0, 0);
+    for (int k = 0; k < 2; ++k) {           /* a copy onto itself changes nothing, whichever picture it is in */
+        cmd(0x80, 0);
+        gr_copy_rect(BX(k), BY(k) + 1, BX(k), BY(k) + 1, 2, 1);
+        if (s_wide_on) gr_wide_keep(BX(k), W, BX(k), BY(k) + 1, BX(k), BY(k) + 1, 2, 1);
+    }
+    mask_bits(1, 0);
     for (int k = 0; k < 10; ++k) {
         const int aside = s_trail == 9 && (s_below || k < 9) ? 6 : 0;    /* never into the buffer drawn to */
         const int x = fx + k * 32 + aside, u = x & 63, y = fy + 1;
@@ -187,7 +195,11 @@ static void trail(int bx, int by) {
         WsFeedbackSpan spans[2];
         const int n = s_wide_on ? ws_feedback_rect_spans(bx + k * 32, 32, x, bx, W, OFF, spans) : 0;
         for (int i = 0; i < n; ++i)
-            gr_wide_feedback_rect(fx, spans[i].src_x, y, spans[i].dst_x, by, spans[i].w, 238, m, m + 8, m - 8, raw, semi);
+{
+            const int right = spans[i].dst_x >= bx;
+            gr_wide_feedback_side(fx, right, right ? spans[i].src_x - 1 : spans[i].src_x + OFF, spans[i].src_x, y,
+                                  spans[i].dst_x, by, spans[i].w, 238, m, m + 8, m - 8, raw, semi);
+        }
     }
     gr_set_semi_transparency(0, 0);
     gr_set_color_modulation(128, 128, 128, 0);
@@ -222,8 +234,8 @@ static void stored(int bx, int by) {
         const int n = s_wide_on ? ws_feedback_rect_spans(bx + k * 160, 160, x, bx, W, OFF, spans) : 0;
         for (int i = 0; i < n; ++i) {
             const int right = spans[i].dst_x >= bx;
-            s_kept_seen += gr_wide_feedback_kept(right, right ? spans[i].src_x - 1 : spans[i].src_x + OFF, spans[i].src_x, STORE_Y,
-                                                 spans[i].dst_x, by, OFF, H, m, m, m, 0, semi);
+            gr_wide_feedback_side(-1, right, right ? spans[i].src_x - 1 : spans[i].src_x + OFF, spans[i].src_x, STORE_Y,
+                                  spans[i].dst_x, by, OFF, H, m, m, m, 0, semi);
         }
     }
     gr_set_semi_transparency(0, 0);
@@ -662,6 +674,13 @@ static void dropped(void) {
     psx_draw_list_vblank(0);
 }
 /* Trails: every blend mode, an opaque and a raw one, and one a little aside. */
+static int s_calls, s_call[8][4];           /* source, its row, the row drawn to, rows */
+static void count_feedback(int base, int sx, int sy, int dx, int dy, int w, int h, int r, int g, int b, int raw, int semi) {
+    (void)sx; (void)dx; (void)w; (void)r; (void)g; (void)b; (void)raw; (void)semi;
+    const int c[4] = { base, sy, dy, h };
+    if (s_calls < 8) memcpy(s_call[s_calls], c, sizeof c);
+    ++s_calls;
+}
 static void trails(void) {
     static const int kinds[] = { 1, 2, 3, 4, 5, 10, 9 };
     for (int accurate = 0; accurate < 2; ++accurate) {
@@ -677,18 +696,21 @@ static void trails(void) {
     }
     for (s_trail = 11; s_trail < 13; ++s_trail)
         for (s_below = 0; s_below < 2; ++s_below) {
-            s_kept_seen = 0;
             both(1, s_below ? 4 : 1, s_trail & 1); both(3, s_below ? 1 : 4, s_below);
-            check(s_kept_seen >= 2 * 4 * 5, "both margins of every picture");
             both(0, 4, 0);
         }
     /* Kept until something else is there. */
+    const GpuRenderBackend *real = gr_backend_table();
+    GpuRenderBackend counting = *real;
+    counting.wide_feedback_rect = count_feedback;
+    gr_backend_table_replace(&counting);
     s_below = s_wide_on = 1; s_buf = 0;
     gr_wide_configure(WIDE, OFF);
     gr_set_draw_area(0, 0, 1023, 511);
     for (int k = 0; k < 6; ++k) {
-        store(); s_kept_seen = 0; s_trail = 11; stored(0, 256);
-        check(s_kept_seen == 2, "kept");
+        store(); s_calls = 0; s_trail = 11; stored(0, 256);
+        check(s_calls == 2, "kept");
+        gr_copy_rect(STORE_X, STORE_Y, STORE_X, STORE_Y, 2, 1);
         const int x = STORE_X + 159, y = STORE_Y + H - 1;       /* one pixel of the left half */
         if (k == 0) gr_fill_rect(x, y, 16, 1, 0);
         if (k == 1) cpu_upload(x, y, 1, 1, &(uint16_t){ 1 });
@@ -696,9 +718,18 @@ static void trails(void) {
         if (k == 3) gr_draw_flat_rect(x, y, 2, 2, 0x7FFF);
         if (k == 4) gr_draw_flat_triangle(x - 8, y - 8, x + 8, y - 8, x, y + 8, 0x7FFF);
         if (k == 5) gr_wide_forget_kept();
-        s_kept_seen = 0; stored(0, 256);
-        check(s_kept_seen == (k < 5), "only the half drawn over is forgotten");
+        s_calls = 0; stored(0, 256);
+        check(s_calls == (k < 5), "only the half drawn over is forgotten");
     }
+    /* One row kept of a framebuffer: the others are its own. */
+    gr_wide_keep(0, W, 0, 0, 0, 100, 2, 1);
+    s_calls = 0;
+    gr_wide_feedback_side(0, 0, 0, -OFF, 1, -OFF, 256, OFF, 238, 128, 128, 128, 1, -1);
+    check(s_calls == 3 && s_call[0][0] == 0 && s_call[0][1] == 1 && s_call[0][2] == 256 && s_call[0][3] == 99 &&
+          s_call[1][0] < -1 && s_call[1][1] == 0 && s_call[1][2] == 355 && s_call[1][3] == 1 &&
+          s_call[2][0] == 0 && s_call[2][1] == 101 && s_call[2][2] == 356 && s_call[2][3] == 138, "the rows beside a kept one");
+    gr_wide_forget_kept();
+    gr_backend_table_replace(real);
     gr_wide_disable_target();
     s_trail = 0;
     s_below = 1;

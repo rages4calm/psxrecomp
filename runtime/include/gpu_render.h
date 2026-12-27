@@ -159,11 +159,12 @@ void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int ds
                            int w, int h, int r, int g, int b, int raw, int semi);
 /* A picture stored in VRAM and shown again later (ws_kept_sides.h). gr_wide_keep
  * goes after the gr_copy_rect that took columns out of the framebuffer at base,
- * width columns wide. gr_wide_feedback_kept is gr_wide_feedback_rect for a sprite
- * that shows the stored picture: edge_x is the VRAM column it draws beside the
- * margin, src_x and src_y continue from there. Returns 0 when nothing was kept. */
+ * width columns wide. gr_wide_feedback_side is gr_wide_feedback_rect for one
+ * margin of a sprite that may show the stored picture: edge_x is the VRAM column
+ * it draws beside the margin, src_x and src_y continue from there. Rows nothing
+ * was kept for come from src_base as before, or stay where that is -1. */
 void gr_wide_keep(int base, int width, int src_x, int src_y, int dst_x, int dst_y, int w, int h);
-int  gr_wide_feedback_kept(int right, int edge_x, int src_x, int src_y, int dst_x, int dst_y,
+void gr_wide_feedback_side(int src_base, int right, int edge_x, int src_x, int src_y, int dst_x, int dst_y,
                            int w, int h, int r, int g, int b, int raw, int semi);
 void gr_wide_forget_kept(void);
 /* What such a margin is called where gr_wide_feedback_rect takes a framebuffer;

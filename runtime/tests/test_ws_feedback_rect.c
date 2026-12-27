@@ -71,9 +71,17 @@ static void test_kept_sides(void) {
     /* The middle of a picture, and one that goes on at the other edge of VRAM. */
     assert(!ws_kept_from_copy(&e, 0, 0, 320, 53, 426, 16, 0, 320, 256, 64, 64, 1024, 512, from));
     assert(!ws_kept_from_copy(&e, 0, 0, 320, 53, 426, 0, 0, 960, 256, 160, 64, 1024, 512, from));
+    /* A copy onto itself. */
+    assert(!ws_kept_from_copy(&e, 0, 0, 320, 53, 426, 0, 0, 0, 0, 2, 1, 1024, 512, from));
     /* A view moved all the way to one side has no margin there. */
     assert(!ws_kept_from_copy(&e, 0, 0, 320, 0, 426, 0, 0, 320, 256, 160, 64, 1024, 512, from));
 
+    assert(ws_kept_next(t, 0, 320, 256, 240) == 0 && ws_kept_next(t, 0, 479, 0, 257) == 0);
+    assert(ws_kept_next(t, 0, 480, 256, 240) == -1 && ws_kept_next(t, 1, 320, 256, 240) == -1);
+    assert(ws_kept_next(t, 0, 320, 0, 256) == -1 && ws_kept_next(t, 0, 320, 496, 16) == -1);
+    t[2] = t[0]; t[2].y = 100; t[2].h = 1;
+    assert(ws_kept_next(t, 0, 320, 0, 512) == 2 && ws_kept_next(t, 0, 320, 101, 400) == 0);
+    t[2].w = 0;
     assert(!ws_kept_written(t, 0, 0, 320, 512, 1024, 512) && !ws_kept_written(t, 480, 256, 32, 240, 1024, 512));
     assert(!ws_kept_written(t, 320, 496, 160, 16, 1024, 512) && !ws_kept_written(t, 672, 0, 352, 512, 1024, 512));
     assert(ws_kept_written(t, 1000, 500, 400, 30, 1024, 512) == 0);     /* columns to 375, rows to 17 */

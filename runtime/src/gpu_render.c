@@ -265,10 +265,12 @@ static void copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
     gpu_hd_textures_end_copy();
 }
 void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
-    if (g_tap) g_tap->vram(dx, dy, w, h, 0);
+    /* Onto itself: the same picture, and the same words unless they get bit 15. */
+    const int moves = sx != dx || sy != dy, changes = moves || g_ds.mask_set;
+    if (g_tap && changes) g_tap->vram(dx, dy, w, h, 0);
     copy_rect(sx, sy, dx, dy, w, h);
-    kept_written(dx, dy, w, h);
-    if (g_tap) g_tap->vram(dx, dy, w, h, 1);
+    if (moves) kept_written(dx, dy, w, h);
+    if (g_tap && changes) g_tap->vram(dx, dy, w, h, 1);
 }
 static void tap_triangle(int x0, int y0, int x1, int y1, int x2, int y2, const int *u, const int *v,
                          uint32_t c0, uint32_t c1, uint32_t c2, int gouraud,
@@ -443,19 +445,20 @@ void gr_wide_keep(int base, int width, int src_x, int src_y, int dst_x, int dst_
         g_b->wide_keep(slot, base, from[0], from[1], from[2], from[3]);
     }
 }
-int gr_wide_feedback_kept(int right, int edge_x, int src_x, int src_y, int dst_x, int dst_y,
-                          int w, int h, int r, int g, int b, int raw, int semi) {
-    int found = 0;
-    for (int i = 0; g_kept_count && i < WS_KEPT_SIDES; ++i) {
-        const WsKeptSide *e = &g_kept[i];
-        if (!e->w || e->right != right || edge_x < e->x || edge_x >= e->x + e->w) continue;
-        int sx = src_x + e->to_x, sy = src_y + e->to_y, dx = dst_x, dy = dst_y, n = w, m = h;
-        if (!ws_feedback_rect_cut(&sy, &dy, &m, e->rows)) continue;
-        found = 1;
-        if (ws_feedback_rect_cut(&sx, &dx, &n, e->cols))
-            gr_wide_feedback_rect(GR_WIDE_KEPT(i), sx, sy, dx, dy, n, m, r, g, b, raw, semi);
+void gr_wide_feedback_side(int src_base, int right, int edge_x, int src_x, int src_y, int dst_x, int dst_y,
+                           int w, int h, int r, int g, int b, int raw, int semi) {
+    while (h > 0) {
+        int slot = g_kept_count ? ws_kept_next(g_kept, right, edge_x, src_y, h) : -1;
+        const WsKeptSide *e = slot >= 0 ? &g_kept[slot] : NULL;
+        int rows = !e ? h : e->y > src_y ? e->y - src_y : e->y + e->h - src_y;
+        if (rows > h) rows = h;
+        if (e && e->y <= src_y) {
+            int sx = src_x + e->to_x, dx = dst_x, n = w;
+            if (ws_feedback_rect_cut(&sx, &dx, &n, e->cols))
+                gr_wide_feedback_rect(GR_WIDE_KEPT(slot), sx, src_y + e->to_y, dx, dst_y, n, rows, r, g, b, raw, semi);
+        } else if (src_base >= 0) gr_wide_feedback_rect(src_base, src_x, src_y, dst_x, dst_y, w, rows, r, g, b, raw, semi);
+        src_y += rows; dst_y += rows; h -= rows;
     }
-    return found;
 }
 int gr_render_wide_display(uint32_t *out, int pitch, int base_x,
                            int disp_y, int disp_h) {

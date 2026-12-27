@@ -3,7 +3,7 @@
 #endif
 
 /* Tagged framebuffer sprites through the real GP0 handlers: where each margin's
- * source is looked for, among what a VRAM copy kept or in a framebuffer. */
+ * source is looked for, and which copies may keep one. */
 
 #include <assert.h>
 #include <stdint.h>
@@ -13,35 +13,27 @@
 #include "../src/gpu.c"
 
 #define gr_wide_keep stub_keep
-#define gr_wide_feedback_kept stub_kept
-#define gr_wide_feedback_rect stub_feedback
+#define gr_wide_feedback_side stub_side
 #include "gpu_exec_stubs.inc"
 #undef gr_wide_keep
-#undef gr_wide_feedback_kept
-#undef gr_wide_feedback_rect
+#undef gr_wide_feedback_side
 
-typedef struct { int v[8]; } Call;
-static Call keeps[4], kept[4], direct[4];
-static int keep_count, kept_count, direct_count, have_kept;
+typedef struct { int v[9]; } Call;
+static Call keeps[4], sides[4];
+static int keep_count, side_count;
 
 void gr_wide_keep(int base, int width, int sx, int sy, int dx, int dy, int w, int h) {
     assert(keep_count < 4);
     keeps[keep_count++] = (Call){{ base, width, sx, sy, dx, dy, w, h }};
 }
-int gr_wide_feedback_kept(int right, int edge, int sx, int sy, int dx, int dy, int w, int h,
-                          int r, int g, int b, int raw, int semi) {
-    assert(kept_count < 4 && r == 0x10 && g == 0x20 && b == 0x30 && !raw && semi == -1);
-    kept[kept_count++] = (Call){{ right, edge, sx, sy, dx, dy, w, h }};
-    return have_kept;
-}
-void gr_wide_feedback_rect(int base, int sx, int sy, int dx, int dy, int w, int h,
+void gr_wide_feedback_side(int base, int right, int edge, int sx, int sy, int dx, int dy, int w, int h,
                            int r, int g, int b, int raw, int semi) {
-    assert(direct_count < 4 && r == 0x10 && g == 0x20 && b == 0x30 && !raw && semi == -1);
-    direct[direct_count++] = (Call){{ base, sx, sy, dx, dy, w, h, 0 }};
+    assert(side_count < 4 && r == 0x10 && g == 0x20 && b == 0x30 && !raw && semi == -1);
+    sides[side_count++] = (Call){{ base, right, edge, sx, sy, dx, dy, w, h }};
 }
 
 enum { ADDR = 0x10004 };
-static int is(const Call *c, const int v[8]) { return !memcmp(c->v, v, sizeof c->v); }
+static int is(const Call *c, const int v[9]) { return !memcmp(c->v, v, sizeof c->v); }
 
 static void copy(int sx, int sy, int dx, int dy, int w, int h) {
     keep_count = 0;
@@ -55,7 +47,7 @@ static void copy(int sx, int sy, int dx, int dy, int w, int h) {
 /* A 15-bit sprite of 160x240 in the buffer drawn to. */
 static void sprite(int x, int page, int u, int tagged) {
     const uint32_t w[4] = { 0x64302010u, (uint32_t)x, (uint32_t)u, 160u | 240u << 16 };
-    kept_count = direct_count = 0;
+    side_count = 0;
     gp0_cmd_buf[0] = 0xE1000000u | (uint32_t)page;
     gp0_words_needed = 1;
     gp0_execute_command();
@@ -89,33 +81,26 @@ int main(void) {
     assert(W == 320 && M > 0);
 
     copy(0, 256, 320, 256, 160, 240);
-    assert(keep_count == 1 && is(&keeps[0], (int[8]){ 0, W, 0, 256, 320, 256, 160, 240 }));
+    assert(keep_count == 1 && is(&keeps[0], (int[9]){ 0, W, 0, 256, 320, 256, 160, 240 }));
 
-    /* The two halves of the stored picture, each beside one margin. */
-    have_kept = 1;
+    /* The two halves of the stored picture, each beside one margin; no
+     * framebuffer has those columns. */
     sprite(0, 0x115, 0, 1);
-    assert(kept_count == 1 && !direct_count);
-    assert(is(&kept[0], (int[8]){ 0, 320, 320 - M, 256, -M, 0, M, 240 }));
+    assert(side_count == 1 && is(&sides[0], (int[9]){ -1, 0, 320, 320 - M, 256, -M, 0, M, 240 }));
     sprite(160, 0x118, 0, 1);
-    assert(kept_count == 1 && !direct_count);
-    assert(is(&kept[0], (int[8]){ 1, 671, 672, 256, 320, 0, M, 240 }));
-
-    /* Nothing kept: no framebuffer has those columns, the shown one has these. */
-    have_kept = 0;
-    sprite(0, 0x115, 0, 1);
-    assert(kept_count == 1 && !direct_count);
+    assert(side_count == 1 && is(&sides[0], (int[9]){ -1, 1, 671, 672, 256, 320, 0, M, 240 }));
+    /* The shown one has these. */
     sprite(0, 0x110, 0, 1);
-    assert(kept_count == 1 && direct_count == 1);
-    assert(is(&direct[0], (int[8]){ 0, -M, 256, -M, 0, M, 240, 0 }));
+    assert(side_count == 1 && is(&sides[0], (int[9]){ 0, 0, 0, -M, 256, -M, 0, M, 240 }));
 
     /* Only tagged ones, and nothing at 4:3. */
     ws_repeat_rect_tag_clear(ws_feedback_rect_tags);
     sprite(0, 0x115, 0, 0);
-    assert(!kept_count && !direct_count);
+    assert(!side_count);
     picture(0);
     copy(0, 256, 320, 256, 160, 240);
     sprite(0, 0x115, 0, 1);
-    assert(!keep_count && !kept_count && !direct_count);
+    assert(!keep_count && !side_count);
     puts("ws_feedback_rect_exec: all tests passed");
     return 0;
 }

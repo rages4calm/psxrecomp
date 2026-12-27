@@ -6861,12 +6861,9 @@ static void ws_feedback_rect_reveal(int x, int y, int w, int h, int u, int v,
     const int semi = semi_trans ? (int)semi_transparency : -1;
     for (int i = 0; i < count; ++i) {
         const int right = spans[i].dst_x >= (int32_t)draw_area_left;
-        /* A stored picture first: it can lie below the framebuffer's columns. */
-        if (gr_wide_feedback_kept(right, right ? spans[i].src_x - 1 : spans[i].src_x + spans[i].w,
-                                  spans[i].src_x, src_y, spans[i].dst_x, y, spans[i].w, h, r, g, b,
-                                  raw_texture, semi) || src_base < 0) continue;
-        gr_wide_feedback_rect(src_base, spans[i].src_x, src_y, spans[i].dst_x, y,
-                              spans[i].w, h, r, g, b, raw_texture, semi);
+        gr_wide_feedback_side(src_base, right, right ? spans[i].src_x - 1 : spans[i].src_x + spans[i].w,
+                              spans[i].src_x, src_y, spans[i].dst_x, y, spans[i].w, h, r, g, b,
+                              raw_texture, semi);
     }
 }
 

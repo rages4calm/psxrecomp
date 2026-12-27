@@ -41,13 +41,25 @@ static inline int ws_kept_slot(const WsKeptSide *t) {
     return best;
 }
 
+/* The first entry from row y on, within h rows, for a sprite with VRAM column x
+ * beside that margin; -1 when there is none. Entries never share a place. */
+static inline int ws_kept_next(const WsKeptSide *t, int right, int32_t x, int32_t y, int32_t h) {
+    int best = -1;
+    for (int i = 0; i < WS_KEPT_SIDES; ++i)
+        if (t[i].w && t[i].right == right && x >= t[i].x && x < t[i].x + t[i].w && t[i].y < y + h &&
+            t[i].y + t[i].h > y && (best < 0 || t[i].y < t[best].y)) best = i;
+    return best;
+}
+
 /* What a copy keeps: base, width and place are the framebuffer's first column,
  * its width and that column's place in its wide surface of wide columns. Fills
- * e and the surface rectangle from[4] = x, y, w, h; 0 when that margin stays. */
+ * e and the surface rectangle from[4] = x, y, w, h; 0 when that margin stays, as
+ * it does for a copy onto itself. */
 static inline int ws_kept_from_copy(WsKeptSide *e, int right, int32_t base, int32_t width, int32_t place,
                                     int32_t wide, int32_t sx, int32_t sy, int32_t dx, int32_t dy,
                                     int32_t w, int32_t h, int32_t vram_w, int32_t vram_h, int32_t from[4]) {
     const int32_t edge = right ? base + width - 1 : base;
+    if (sx == dx && sy == dy) return 0;
     if (width <= 0 || w <= 0 || h <= 0 || edge < sx || edge >= sx + w) return 0;
     if (dx + w > vram_w || dy + h > vram_h || sy + h > vram_h) return 0;
     from[0] = right ? place + width : 0;
