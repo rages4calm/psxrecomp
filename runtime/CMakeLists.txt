@@ -2050,6 +2050,26 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME gpu_gouraud_colour_exec_test
              COMMAND gpu_gouraud_colour_exec_test)
 
+    # Draws just outside the draw area are offered to the command tap.
+    add_executable(gpu_draw_beside_exec_test
+        tests/test_gpu_draw_beside_exec.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c)
+    target_include_directories(gpu_draw_beside_exec_test PRIVATE
+        include
+        src)
+    if(UNIX)
+        target_link_libraries(gpu_draw_beside_exec_test PRIVATE m)
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(gpu_draw_beside_exec_test PRIVATE
+            -ffunction-sections -fdata-sections)
+        target_link_options(gpu_draw_beside_exec_test PRIVATE
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endif()
+    add_test(NAME gpu_draw_beside_exec_test
+             COMMAND gpu_draw_beside_exec_test)
+
     # The renderer has all drawing settings of the GPU after a state load.
     add_executable(gpu_load_draw_settings_exec_test
         tests/test_gpu_load_draw_settings_exec.c

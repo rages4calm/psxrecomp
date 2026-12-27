@@ -519,6 +519,13 @@ static void depth_state(const GrDrawState *s, int textured, Draw *d) {
     const GlPgxpDepthRules *r = &R.rules;
     d->depth = s->precise && s->depth;
     if (d->depth) memcpy(d->z, s->z, sizeof d->z);
+    if (s->tap_only) {      /* not in the native renderer's runs: it joins the open one */
+        if (!r->on || s->semi || !d->depth || fminf(d->z[0], fminf(d->z[1], d->z[2])) < r->near_sz) return;
+        if (!R.run_open) ++R.run;
+        d->depth_test = 1;
+        d->run = R.run; d->clear = R.clear;
+        return;
+    }
     if (!r->on || s->semi || !d->depth || fminf(d->z[0], fminf(d->z[1], d->z[2])) < r->near_sz) {
         R.run_open = 0;
         return;
@@ -541,6 +548,12 @@ static void depth_state(const GrDrawState *s, int textured, Draw *d) {
     R.key.window = window; R.key.breaks = s->breaks;
     d->depth_test = 1;
     d->run = R.run; d->clear = R.clear;
+}
+
+/* Which replacement the pack has for this draw. */
+static uint32_t replacement_tag(const GrDrawState *s, const PsxPresentationMaterial *m, const int limits[4]) {
+    return s->tap_only ? psx_presentation_gpu_tag_texture(m->texpage, m->clut_x, m->clut_y, limits, s->semi)
+                       : psx_presentation_gpu_tag_draw();
 }
 
 static void tap_triangle(const GrDrawState *s, const int x[3], const int y[3], const int *u, const int *v,
@@ -572,10 +585,10 @@ static void tap_triangle(const GrDrawState *s, const int x[3], const int y[3], c
             d.q[i] = d.perspective ? s->q[i] : 0;
         }
         if (!material_texture(s, &m, clut_x, clut_y, texpage, raw, 0, limits)) {
-            frame_drop(WHY_FEEDBACK);
+            if (!s->tap_only) frame_drop(WHY_FEEDBACK);
             return;
         }
-        d.replacement = psx_presentation_gpu_tag_draw();
+        d.replacement = replacement_tag(s, &m, limits);
         m.filter |= (uint8_t)(ends * PSX_PRESENTATION_FILTER_END_U);
     } else if (gouraud && s->dither) m.flags |= PSX_PRESENTATION_DITHER;
     draw_push(&d, &m);
@@ -585,7 +598,7 @@ static void tap_rect(const GrDrawState *s, int x, int y, int w, int h, const int
                      uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
     if (w <= 0 || h <= 0) return;
     const Rect r = { x, y, w, h };
-    R.run_open = 0;
+    if (!s->tap_only) R.run_open = 0;
     if (!begin_draw(s, r, !uv && !s->semi && !s->mask_check && contains(&r, &R.target))) return;
     Draw d;
     PsxPresentationMaterial m;
@@ -598,10 +611,10 @@ static void tap_rect(const GrDrawState *s, int x, int y, int w, int h, const int
         psx_uv_rect_mirror_offset(&u0, &v0, &u1, &v1);
         const int shifted[4] = { u0, v0, u1, v1 };
         if (!material_texture(s, &m, clut_x, clut_y, texpage, s->mod_raw, 1, limits)) {
-            frame_drop(WHY_FEEDBACK);
+            if (!s->tap_only) frame_drop(WHY_FEEDBACK);
             return;
         }
-        d.replacement = psx_presentation_gpu_tag_draw();
+        d.replacement = replacement_tag(s, &m, limits);
         quad_push(x, y, w, h, shifted, c, d, &m);
         return;
     }
@@ -621,7 +634,7 @@ static void tap_rect(const GrDrawState *s, int x, int y, int w, int h, const int
 static void tap_line(const GrDrawState *s, int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1,
                      int gouraud) {
     const int x[2] = { x0, x1 }, y[2] = { y0, y1 };
-    R.run_open = 0;
+    if (!s->tap_only) R.run_open = 0;
     if (!begin_draw(s, bounds_of(x, y, 2, 1), 0)) return;
     Draw d;
     PsxPresentationMaterial m;
@@ -711,6 +724,17 @@ static void tap_command(uint32_t address, uint8_t opcode) {
                                                                  : psx_ws_prim_in_backdrop());
 }
 
+/* A draw beside the picture. The picture on the way back can show it when it
+ * is named, moves, and is no further away than it may have come. */
+static int tap_beside(int distance) {
+    const GrDrawState *s = gr_draw_state();
+    const Rect area = rect_of(s->area[0], s->area[1], s->area[2], s->area[3]);
+    if (!R.frame || !R.frame->ops || !R.named || (R.name_flags & (PSX_MOD_DRAW_CUT | PSX_MOD_DRAW_HOLD)) ||
+        distance > (int)s_max_move || !overlap(&area, &R.target)) return 0;
+    gr_set_tap_only(1);
+    return 1;
+}
+static void tap_beside_end(void) { gr_set_tap_only(0); }
 static void tap_list(int begin) {
     R.list_open = begin;
     if (!begin) ++R.lists;
@@ -791,7 +815,8 @@ static void tap_flip(int x, int y, int width, int height) {
 static const GrDrawTap s_draw_tap = {
     tap_triangle, tap_rect, tap_line, tap_fill, tap_wide_clear, tap_vram, tap_unsupported
 };
-static const GpuCommandTap s_command_tap = { tap_command, tap_list, tap_flip, tap_unsupported };
+static const GpuCommandTap s_command_tap = { tap_command, tap_list, tap_flip, tap_unsupported,
+                                             tap_beside, tap_beside_end };
 
 /* ---- pictures (GL owner) ------------------------------------------------ */
 static struct {

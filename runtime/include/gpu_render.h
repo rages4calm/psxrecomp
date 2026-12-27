@@ -184,6 +184,7 @@ typedef struct GrDrawState {
     int wide_target;                 /* a wide surface is the mirror target */
     int wide_base;
     int view_enabled, view_shift, view_pad_left, view_pad_right;
+    int tap_only;                    /* the native renderer does not get this draw */
 } GrDrawState;
 typedef struct GrDrawTap {
     /* uv is NULL for an untextured triangle; colours are 0x00BBGGRR (texture
@@ -205,6 +206,10 @@ typedef struct GrDrawTap {
     void (*unsupported)(void);
 } GrDrawTap;
 void gr_set_draw_tap(const GrDrawTap *tap);
+/* While on, triangles, rectangles and lines and the state set for them reach
+ * the tap only: the backend, VRAM and the state after it are as if they had
+ * never been sent. For what lies just beside the picture. */
+void gr_set_tap_only(int on);
 const GrDrawState *gr_draw_state(void);
 
 /* ---- Backend vtable -----------------------------------------------------

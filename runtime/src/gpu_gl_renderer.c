@@ -593,7 +593,7 @@ enum {
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
-    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY
+    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_HD_TAG
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
  * facade's vram_upload_open, emulation thread), tracked whatever the HD
@@ -4187,6 +4187,26 @@ static void hd_tag_note(const GpuHdTextureImage *image) {
     t->used.origin_u = image->origin_u; t->used.origin_v = image->origin_v;
     t->used.source_width = image->source_width; t->used.source_height = image->source_height;
     t->used.alpha_mode = image->alpha_mode;
+}
+/* Its picture on the GPU, for a primitive that is not drawn here. */
+static void hd_tag_lookup(uint32_t tag, uint16_t texpage, uint16_t clut_x, uint16_t clut_y, const int lim[4], int semi) {
+    GpuHdTextureImage hd = {0};
+    const uint32_t window = (uint32_t)(s_tw_mask_x | s_tw_mask_y << 5 | s_tw_off_x << 10 | s_tw_off_y << 15);
+    if (!s_raster_ok || !s_hd_native_authority) return;
+    if (gpu_hd_textures_acquire_gl_draw(texpage, clut_x, clut_y, lim, window, semi, &hd) && !hd_gl_texture(&hd))
+        hd.alpha_mode = 0;
+    s_hd_tag_drawn = tag;
+    hd_tag_note(&hd);
+    s_hd_tag_drawn = 0;
+    gpu_hd_textures_release_image(&hd);
+}
+uint32_t psx_presentation_gpu_tag_texture(uint16_t texpage, uint16_t clut_x, uint16_t clut_y, const int lim[4], int semi) {
+    if (!s_hd_native_authority) return 0;
+    if (!++s_hd_tag_last) ++s_hd_tag_last;
+    if (rth_record_mode())
+        RTH_REC(RTH_HD_TAG, 0, (int32_t)s_hd_tag_last, texpage, clut_x, clut_y, lim[0], lim[1], lim[2], lim[3], semi != 0);
+    else hd_tag_lookup(s_hd_tag_last, texpage, clut_x, clut_y, lim, semi != 0);
+    return s_hd_tag_last;
 }
 int psx_presentation_gpu_tagged_replacement(uint32_t tag, PsxPresentationReplacement *out) {
     if (!tag || !s_hd_tagged || s_hd_tagged[tag % HD_TAGS].tag != tag) return 0;
@@ -12932,6 +12952,11 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
         break;
     case RTH_VRAM_WRITE: glb_vram_write(v[0], v[1], (uint16_t)v[2]); break;
     case RTH_XFER_IN:   glb_vram_transfer_in(v[0], v[1], v[2], v[3], (const uint16_t *)(v + 4)); break;
+    case RTH_HD_TAG: {
+        const int lim[4] = { v[4], v[5], v[6], v[7] };
+        hd_tag_lookup((uint32_t)v[0], (uint16_t)v[1], (uint16_t)v[2], (uint16_t)v[3], lim, v[8]);
+        break;
+    }
     case RTH_HD_NOTE:   hd_note_exec(v[0], v[1], v[2], v[3], v[4], v[5], v[6]); break;
     case RTH_AREA:      glb_set_draw_area(v[0], v[1], v[2], v[3]); break;
     case RTH_OFFSET:    glb_set_draw_offset(v[0], v[1]); break;

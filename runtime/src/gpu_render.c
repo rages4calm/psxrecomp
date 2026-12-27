@@ -96,6 +96,15 @@ static void tap_consumed(void) { g_ds.precise = g_ds.perspective = g_ds.depth = 
 
 static uint32_t g_hd_texture_window;
 static int g_hd_semi, g_hd_perspective;
+void gr_set_tap_only(int on) {
+    static GrDrawState state;
+    static int semi, perspective;
+    if (!g_ds.tap_only == !on) return;
+    if (on) {
+        state = g_ds; semi = g_hd_semi; perspective = g_hd_perspective;
+        g_ds.tap_only = 1;
+    } else { g_ds = state; g_hd_semi = semi; g_hd_perspective = perspective; }
+}
 static void hd_observe_triangle(int x0,int y0,int u0,int v0,int x1,int y1,int u1,int v1,
     int x2,int y2,int u2,int v2,uint16_t cx,uint16_t cy,uint16_t tp) {
     if (g_effective == GR_BACKEND_OPENGL || !gpu_hd_textures_dump_enabled()) return;
@@ -189,10 +198,10 @@ void gr_set_scale(int scale)                         { g_b->set_scale(scale); }
 int  gr_scale(void)                                  { return g_b->scale(); }
 void gr_set_texture_filter(int bilinear)             { g_b->set_texture_filter(bilinear); }
 int  gr_texture_filter(void)                         { return g_b->texture_filter(); }
-void gr_set_semi_transparency(int e, int m)          { g_b->set_semi_transparency(e, m); g_hd_semi=e; g_ds.semi=e; g_ds.semi_mode=m; }
+void gr_set_semi_transparency(int e, int m)          { if (!g_ds.tap_only) g_b->set_semi_transparency(e, m); g_hd_semi=e; g_ds.semi=e; g_ds.semi_mode=m; }
 void gr_set_mask_bits(int s, int c)                  { g_b->set_mask_bits(s, c); g_ds.breaks += !g_ds.mask_check != !c; g_ds.mask_set=s; g_ds.mask_check=c; }
 void gr_set_texture_window(uint32_t raw)             { g_b->set_texture_window(raw); g_hd_texture_window=raw; g_ds.texture_window=raw; }
-void gr_set_color_modulation(int r, int g, int b, int raw) { g_b->set_color_modulation(r, g, b, raw); g_ds.mod_r=r; g_ds.mod_g=g; g_ds.mod_b=b; g_ds.mod_raw=raw; }
+void gr_set_color_modulation(int r, int g, int b, int raw) { if (!g_ds.tap_only) g_b->set_color_modulation(r, g, b, raw); g_ds.mod_r=r; g_ds.mod_g=g; g_ds.mod_b=b; g_ds.mod_raw=raw; }
 void gr_set_precise_triangle(int enabled, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                              int32_t x2, int32_t y2) {
     g_ds.precise = enabled;
@@ -200,13 +209,13 @@ void gr_set_precise_triangle(int enabled, int32_t x0, int32_t y0, int32_t x1, in
         const int32_t xy[6] = { x0, y0, x1, y1, x2, y2 };
         memcpy(g_ds.precise_xy, xy, sizeof xy);
     }
-    if (g_b->set_precise_triangle)
+    if (g_b->set_precise_triangle && !g_ds.tap_only)
         g_b->set_precise_triangle(enabled, x0, y0, x1, y1, x2, y2);
 }
 void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2) {
     g_hd_perspective = enabled && q0 > 0 && q1 > 0 && q2 > 0;
     g_ds.perspective = enabled; g_ds.q[0] = q0; g_ds.q[1] = q1; g_ds.q[2] = q2;
-    if (g_b->set_perspective_triangle)
+    if (g_b->set_perspective_triangle && !g_ds.tap_only)
         g_b->set_perspective_triangle(enabled, q0, q1, q2);
 }
 void gr_set_dither(int enabled) {
@@ -216,7 +225,7 @@ void gr_set_dither(int enabled) {
 void gr_set_depth_triangle(int enabled, float z0, float z1, float z2) {
     g_ds.depth = enabled && z0 > 0 && z1 > 0 && z2 > 0;
     g_ds.z[0] = z0; g_ds.z[1] = z1; g_ds.z[2] = z2;
-    if (g_b->set_depth_triangle)
+    if (g_b->set_depth_triangle && !g_ds.tap_only)
         g_b->set_depth_triangle(enabled, z0, z1, z2);
 }
 void gr_fill_rect(int x, int y, int w, int h, uint16_t c)  { if (g_tap) g_tap->fill(&g_ds, x, y, w, h, c); g_b->fill_rect(x, y, w, h, c); hd_note(GR_HD_NOTE_INVALIDATE, x, y, w, h, NULL); }
@@ -251,6 +260,7 @@ void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint1
     if (g_tap) tap_triangle(x0, y0, x1, y1, x2, y2, NULL, NULL,
                             tap_555(c), tap_555(c), tap_555(c), 0, 0, 0, 0, 0);
     tap_consumed();
+    if (g_ds.tap_only) return;
     g_b->draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
@@ -259,6 +269,7 @@ void gr_draw_gouraud_triangle(int x0, int y0, uint32_t c0, int x1, int y1, uint3
                               int x2, int y2, uint32_t c2) {
     if (g_tap) tap_triangle(x0, y0, x1, y1, x2, y2, NULL, NULL, c0, c1, c2, 1, 0, 0, 0, 0);
     tap_consumed();
+    if (g_ds.tap_only) return;
     g_b->draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
@@ -272,6 +283,7 @@ void gr_draw_textured_triangle(int x0, int y0, int u0, int v0, int x1, int y1, i
         tap_triangle(x0, y0, x1, y1, x2, y2, u, v, c, c, c, 0, clut_x, clut_y, texpage, g_ds.mod_raw);
     }
     tap_consumed();
+    if (g_ds.tap_only) return;
     hd_observe_triangle(x0,y0,u0,v0,x1,y1,u1,v1,x2,y2,u2,v2,clut_x,clut_y,texpage);
     g_b->draw_textured_triangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2,
                                 clut_x, clut_y, texpage);
@@ -288,19 +300,21 @@ void gr_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0, uint32_t c
         tap_triangle(x0, y0, x1, y1, x2, y2, u, v, c0, c1, c2, 1, clut_x, clut_y, texpage, raw);
     }
     tap_consumed();
+    if (g_ds.tap_only) return;
     hd_observe_triangle(x0,y0,u0,v0,x1,y1,u1,v1,x2,y2,u2,v2,clut_x,clut_y,texpage);
     g_b->draw_shaded_textured_triangle(x0, y0, u0, v0, c0, x1, y1, u1, v1, c1,
                                        x2, y2, u2, v2, c2, clut_x, clut_y, texpage, raw);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
 }
-void gr_draw_flat_rect(int x, int y, int w, int h, uint16_t c) { if (g_tap) g_tap->rect(&g_ds, x, y, w, h, NULL, tap_555(c), 0, 0, 0); g_b->draw_flat_rect(x, y, w, h, c); if (w > 0 && h > 0) hd_invalidate_draw(x,y,x+w-1,y+h-1); }
+void gr_draw_flat_rect(int x, int y, int w, int h, uint16_t c) { if (g_tap) g_tap->rect(&g_ds, x, y, w, h, NULL, tap_555(c), 0, 0, 0); if (g_ds.tap_only) return; g_b->draw_flat_rect(x, y, w, h, c); if (w > 0 && h > 0) hd_invalidate_draw(x,y,x+w-1,y+h-1); }
 void gr_draw_textured_rect(int x, int y, int w, int h, int u, int v,
                            uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
     if (g_tap) {
         const int uv[4] = { u, v, u + w, v + h };
         g_tap->rect(&g_ds, x, y, w, h, uv, tap_mod(), clut_x, clut_y, texpage);
     }
+    if (g_ds.tap_only) return;
     hd_observe_rect(u,v,u+w,v+h,clut_x,clut_y,texpage);
     g_b->draw_textured_rect(x, y, w, h, u, v, clut_x, clut_y, texpage);
     if (w > 0 && h > 0) hd_invalidate_draw(x,y,x+w-1,y+h-1);
@@ -311,13 +325,15 @@ void gr_draw_textured_rect_scaled(int x, int y, int w, int h, int u0, int v0, in
         const int uv[4] = { u0, v0, u1, v1 };
         g_tap->rect(&g_ds, x, y, w, h, uv, tap_mod(), clut_x, clut_y, texpage);
     }
+    if (g_ds.tap_only) return;
     hd_observe_rect(u0,v0,u1,v1,clut_x,clut_y,texpage);
     g_b->draw_textured_rect_scaled(x, y, w, h, u0, v0, u1, v1, clut_x, clut_y, texpage);
     if (w > 0 && h > 0) hd_invalidate_draw(x,y,x+w-1,y+h-1);
 }
-void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t c) { if (g_tap) g_tap->line(&g_ds, x0, y0, tap_555(c), x1, y1, tap_555(c), 0); g_b->draw_line(x0, y0, x1, y1, c); hd_invalidate_triangle(x0,y0,x1,y1,x1,y1); }
+void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t c) { if (g_tap) g_tap->line(&g_ds, x0, y0, tap_555(c), x1, y1, tap_555(c), 0); if (g_ds.tap_only) return; g_b->draw_line(x0, y0, x1, y1, c); hd_invalidate_triangle(x0,y0,x1,y1,x1,y1); }
 void gr_draw_shaded_line(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1) {
     if (g_tap) g_tap->line(&g_ds, x0, y0, c0, x1, y1, c1, 1);
+    if (g_ds.tap_only) return;
     g_b->draw_shaded_line(x0, y0, c0, x1, y1, c1);
     hd_invalidate_triangle(x0,y0,x1,y1,x1,y1);
 }

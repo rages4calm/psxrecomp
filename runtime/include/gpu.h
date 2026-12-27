@@ -36,6 +36,10 @@ typedef struct GpuCommandTap {
     void (*flip)(int x, int y, int width, int height);
     /* The next draw goes around the renderer facade. */
     void (*unsupported)(void);
+    /* The current command misses the picture by this many native pixels. 1: the
+     * draw taps still want it; until beside_end its draws go to them alone. */
+    int  (*beside)(int distance);
+    void (*beside_end)(void);
 } GpuCommandTap;
 void gpu_set_command_tap(const GpuCommandTap *tap);
 /* A second observer, for what belongs to the picture being drawn (gl_postfx.inc):

@@ -31,6 +31,7 @@ static GrDrawState state;
 static int backend = GR_BACKEND_OPENGL, scale = 1;
 void gr_set_draw_tap(const GrDrawTap *t) { draw = t; }
 const GrDrawState *gr_draw_state(void) { return &state; }
+void gr_set_tap_only(int on) { state.tap_only = on; }
 GrBackend gr_backend(void) { return (GrBackend)backend; }
 int gr_texture_filter(void) { return 0; }
 void gpu_set_command_tap(const GpuCommandTap *t) { cmd = t; }
@@ -60,6 +61,12 @@ uint32_t psx_presentation_gpu_tag_draw(void) {
     memset(&tagged[tags % 256], 0, sizeof *tagged);
     tagged[tags % 256].key = (uint64_t)pack; tagged[tags % 256].alpha_mode = pack == 9 ? 0 : 1;
     return tags;
+}
+static int looked_up;
+uint32_t psx_presentation_gpu_tag_texture(uint16_t texpage, uint16_t clut_x, uint16_t clut_y, const int limits[4], int semi) {
+    assert(state.tap_only && texpage == 10 && clut_x == 640 && !clut_y && limits[2] == 7 && !semi);
+    ++looked_up;
+    return psx_presentation_gpu_tag_draw();
 }
 int psx_presentation_gpu_tagged_replacement(uint32_t tag, PsxPresentationReplacement *out) {
     if (tags - tag >= 256) return 0;
@@ -245,6 +252,99 @@ static void used_again(uint32_t late) {
     }
     if (!late) assert(!vblank(0));
     assert(vblank(0) && left(1) == 130.0f && left(2) == 15.0f);
+    stop();
+}
+/* What gpu.c does with a sprite whose place misses the draw area by this many
+ * pixels: 1 when the list took it. */
+static int beside(uint32_t address, int distance, int x, int y, int textured) {
+    const int uv[4] = { 0, 0, 8, 8 };
+    cmd->command(address, textured ? 0x64 : 0x60);
+    if (!cmd->beside(distance)) { assert(!state.tap_only); return 0; }
+    draw->rect(&state, x, y + back_y(), 8, 8, textured ? uv : NULL, 0x808080u, textured ? 640 : 0, 0, textured ? 10 : 0);
+    cmd->beside_end();
+    assert(!state.tap_only);
+    return 1;
+}
+/* What has just left the picture is still in the one on the way to there. */
+static void just_outside(void) {
+    start();
+    assert(!cmd->beside(1));                /* no list yet */
+    for (int i = 0; i < 4; ++i) {
+        flip(); begin_list();
+        psx_mod_draw_owner_range(OT, OT + 16, 7, 0);
+        psx_mod_draw_owner_range(OT + 16, OT + 32, 8, 0);
+        psx_mod_draw_owner_range(OT + 32, OT + 48, 9, PSX_MOD_DRAW_HOLD);
+        psx_mod_draw_owner_range(OT + 48, OT + 64, 10, PSX_MOD_DRAW_CUT);
+        if (i & 1) {
+            assert(beside(OT + 4, 12, 331, 50, 0));             /* right */
+            assert(beside(OT + 20, 2, 60, 241, 1));             /* below, textured */
+        } else {
+            sprite(OT + 4, 291, 50, 0);
+            const int uv[4] = { 0, 0, 8, 8 };
+            cmd->command(OT + 20, 0x64);
+            draw->rect(&state, 60, 231 + back_y(), 8, 8, uv, 0x808080u, 640, 0, 10);
+        }
+        assert(!beside(OT + 36, 1, 320, 90, 0));                /* stays where it is */
+        assert(!beside(OT + 52, 1, 320, 90, 0));
+        assert(!beside(OT + 68, 1, 320, 90, 0));                /* not named */
+        assert(!beside(OT + 8, 49, 368, 90, 0));                /* cannot have come from inside */
+        assert(beside(OT + 8, 48, 367, 90, 0));
+        state.area[0] = 512; state.area[2] = 800;
+        assert(!beside(OT + 12, 1, 801, 90, 0));                /* not of the picture */
+        state.area[0] = 0; state.area[2] = 319;
+        cmd->list(0);
+        const int first = vblank(0), second = vblank(0);
+        assert(!first && second == (i > 0));
+        if (second) assert(left(1) == 311.0f && top(2) == 236.0f);
+    }
+    assert(looked_up == 2);
+
+    /* It reads the frame's own picture: not kept, and no reason to stop. */
+    for (int i = 0; i < 2; ++i) {
+        flip(); begin_list();
+        const int v = back_y() ? 240 : 0, uv[4] = { 0, v, 8, v + 8 };
+        psx_mod_draw_owner_range(OT, OT + 16, 7, 0);
+        sprite(OT + 4, 10 + i * 10, 50, 0);
+        cmd->command(OT + 8, 0x64);
+        assert(cmd->beside(1));
+        draw->rect(&state, 320, back_y(), 8, 8, uv, 0x808080u, 0, 256, 2 << 7);
+        cmd->beside_end();
+        cmd->list(0);
+        assert(!vblank(0) && vblank(0) == i);
+    }
+    assert(left(1) == 15.0f);
+
+    /* The depth buffer: with the run that is open, and nothing after it is
+     * drawn otherwise than without it. */
+    rules.on = 1;
+    uint32_t flags[2][4];
+    for (int with = 0; with < 2; ++with) {
+        for (int m = 0; m < 2; ++m) {
+            flip(); begin_list();
+            psx_mod_draw_owner_range(OT, OT + 512, 40, 0);
+            ++areas;
+            world(OT, 10 + m * 10, 2000, 1);
+            world(OT + 32, 40, 2000, 1);
+            if (with) {
+                psx_mod_draw_owner_range(OT + 512, OT + 544, 41, 0);
+                cmd->command(OT + 512, 0x20);
+                assert(cmd->beside(6));
+                world(OT + 512, 325, 9000, 1);
+                cmd->beside_end();
+            }
+            world(OT + 64, 70, 2000, 1);
+            world(OT + 96, 100, 2000, 1);
+            cmd->list(0);
+            (void)vblank(0);
+            const int between_two = vblank(0);
+            assert(between_two || !m);
+        }
+        assert(tri_count == 6u + (uint32_t)with);
+        for (int i = 0, n = 0; i < 4 + with; ++i) if (!with || i != 2) flags[with][n++] = deep(i);
+        if (with) assert(deep(2) == (PSX_PRESENTATION_DEPTH | PSX_PRESENTATION_DEPTH_TEST));
+    }
+    assert(!memcmp(flags[0], flags[1], sizeof flags[0]));
+    rules.on = 0;
     stop();
 }
 /* Named before the flip and drawn after it: still named. */
@@ -694,6 +794,7 @@ int main(void) {
     used_again(0);
     used_again(PSX_MOD_DRAW_INTERPOLATION_LATE);
     named_before_flip();
+    just_outside();
     drew_on_shown(0);
     drew_on_shown(PSX_MOD_DRAW_INTERPOLATION_LATE);
     drew_on_texels();

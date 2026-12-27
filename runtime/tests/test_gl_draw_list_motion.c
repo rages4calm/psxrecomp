@@ -5,6 +5,8 @@
  *   - half way, a named quad at x 10 then 20 is at 15 and an unnamed one is
  *     where the newer list has it, also in the pictures the window shows
  *   - guest VRAM is the same words with smooth motion on and off
+ *   - what has just left the picture on the right or below is still there on the
+ *     way back, as the older picture had it, though the renderer never drew it
  *   - with the PGXP depth buffer, perspective colours and widened seams too,
  *     and with mipmapped, anisotropic textures
  *   - the private target is no larger than the picture, also with a graphics card
@@ -108,6 +110,50 @@ static void depth_scene(int bx, int by, int m) {
     }
 }
 
+/* Right edge of what is seen of the picture, and the last column gpu.c still
+ * sends: a view moved to the side sees less than that. */
+static int seen_end(void) { return !s_wide_on ? W : s_wide_on == 3 ? WIDE - OFF - 7 - 3 : WIDE - OFF; }
+static int sent_last(void) { return !s_wide_on ? W - 1 : WIDE - OFF - 1 + (s_wide_on == 3 ? 7 : 0); }
+/* As gpu.c: a draw that misses the draw area is for the list only, if it wants it. */
+static int wanted(int distance) { return distance <= 0 || (cmd_tap && cmd_tap->beside(distance)); }
+static void wanted_end(int distance) { if (distance > 0) cmd_tap->beside_end(); }
+/* Things on their way out: with m 40 nine pixels are left, with 50 none. */
+static void leaving(int bx, int by, int m) {
+    const int x = seen_end() + m - 49, y = H + m - 49, right = x - sent_last(), down = y - (H - 1);
+    static const uint32_t c[3] = { 0x808080, 0x6090B0, 0xB09060 };
+    if (s_deep) {
+        gr_set_dither(1);
+        cmd(0x34, 1);
+        if (wanted(right)) {
+            gr_set_precise_triangle(1, (bx + x) * 65536 + 8192, (by + 30) * 65536, (bx + x + 40) * 65536, (by + 32) * 65536,
+                                    (bx + x + 2) * 65536, (by + 60) * 65536);
+            gr_set_depth_triangle(1, 2500, 2500, 2000);
+            gr_draw_shaded_textured_triangle(bx + x, by + 30, 0, 0, c[0], bx + x + 40, by + 32, 63, 4, c[1],
+                                             bx + x + 2, by + 60, 8, 63, c[2], 704, 256, 0x000B, 0);
+            wanted_end(right);
+        }
+        gr_set_dither(0);
+        return;
+    }
+    cmd(0x60, 1);
+    if (wanted(right)) { gr_draw_flat_rect(bx + x, by + 100, 16, 16, 0x7FFF); wanted_end(right); }
+    cmd(0x64, 1);
+    if (wanted(right)) { gr_draw_textured_rect(bx + x, by + 120, 16, 16, 1, 2, 704, 256, 0x000B); wanted_end(right); }
+    cmd(0x34, 1);
+    if (wanted(right)) {
+        gr_draw_shaded_textured_triangle(bx + x, by + 140, 0, 0, c[0], bx + x + 40, by + 142, 63, 4, c[1],
+                                         bx + x + 2, by + 180, 8, 63, c[2], 704, 256, 0x000B, 0);
+        wanted_end(right);
+    }
+    cmd(0x66, 1);
+    if (wanted(down)) {
+        gr_set_semi_transparency(1, 1);
+        gr_draw_textured_rect_scaled(bx + 150, by + y, 40, 20, 40, 5, 8, 35, 704, 256, 0x000B);
+        wanted_end(down);
+    }
+    gr_set_semi_transparency(0, 0);
+}
+
 static void list(int begin) {
     if (cmd_tap) cmd_tap->list(begin);
     if (fixture_picture_tap) fixture_picture_tap(begin ? GPU_PICTURE_LIST_BEGIN : GPU_PICTURE_LIST_END, 0, 0, 0, 0);
@@ -131,6 +177,8 @@ static void picture(int m) {
     gr_set_color_modulation(128, 128, 128, 0);
     cmd(0x60, 1); gr_draw_flat_rect(bx + 10 + m, by + 20, 16, 16, 0x001F);     /* red, named */
     cmd(0x60, 0); gr_draw_flat_rect(bx + 10 + m, by + 50, 16, 16, 0x03E0);     /* green, unnamed */
+    leaving(bx, by, m);
+    s_packet += 2;                          /* six packets or three: the others keep their backdrop tags */
     if (s_deep) {
         gr_set_dither(1);
         depth_scene(bx, by, m);
@@ -245,6 +293,41 @@ static void compare(const char *label, GLuint native, int nx, int px, int w) {
      * colour. How many depends on the driver (none to 22 pixels so far). */
     check(bad == 0 || (w != W && worst <= 8 && bad <= 100), label);
     free(a); free(b);
+}
+/* The older picture made again from the newer list, where things have left it,
+ * next to the older picture itself: right strip, then the one below. Half way,
+ * four pixels of each are left. */
+static void check_left_strips(GLuint older, int nx, int px, int w) {
+    const int shift = !s_wide_on ? 0 : s_wide_on == 3 ? OFF + 7 : OFF, stride = w * s_res, rows = H * s_res;
+    const int end = (seen_end() + shift) * s_res;
+    uint8_t *a, *b, *half, *newer;
+    s_buf ^= 1; a = grab(older, nx, w); s_buf ^= 1;
+    check(psx_draw_list_write_png("motion.png", 0.0), "picture at t = 0"); b = grab(s_pgpu_fbo, px, w);
+    check(psx_draw_list_write_png("motion.png", 0.5), "picture at t = 0.5"); half = grab(s_pgpu_fbo, px, w);
+    check(psx_draw_list_write_png("motion.png", 1.0), "picture at t = 1"); newer = grab(s_pgpu_fbo, px, w);
+    int differ = 0, filled[2] = { 0, 0 };
+    for (int y = 0; y < rows; ++y) for (int x = 0; x < stride; ++x) {
+        const int right = x >= end - 9 * s_res && x < end &&
+            (s_deep ? y >= 28 * s_res && y < 62 * s_res : y >= 98 * s_res && y < 185 * s_res);
+        const int below = !s_deep && y >= rows - 9 * s_res && x >= (150 + shift) * s_res && x < (190 + shift) * s_res;
+        if (!right && !below) continue;
+        const uint8_t *p = a + (y * stride + x) * 4, *q = b + (y * stride + x) * 4;
+        const uint8_t *h = half + (y * stride + x) * 4, *n = newer + (y * stride + x) * 4;
+        int worst = 0, moved = 0;
+        for (int c = 0; c < 3; ++c) {
+            if (abs(p[c] - q[c]) > worst) worst = abs(p[c] - q[c]);
+            moved |= abs(h[c] - n[c]) > 1;
+        }
+        differ += worst > (w == W ? 1 : 8);
+        if (right ? x >= end - 4 * s_res : y >= rows - 4 * s_res) filled[right ? 0 : 1] += moved;
+    }
+    printf("left strips scale %d: %d pixels unlike the older picture, %d and %d filled half way\n", s_res, differ,
+           filled[0] / (s_res * s_res), filled[1] / (s_res * s_res));
+    check(differ == 0, "what has left is as the older picture had it");
+    /* A stretched backdrop goes further out than this; the sprite below may have
+     * a replacement with little to see. */
+    if (s_wide_on != 2) check(filled[0] > 40 * s_res * s_res && (s_deep || s_hd || filled[1] > 80 * s_res * s_res), "no gap at the edge half way");
+    free(a); free(b); free(half); free(newer);
 }
 static void check_target_size(int w) {
     GLint tw = 0, th = 0;
@@ -369,7 +452,12 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
             for (int i = 0; i < WIDE_MAX_SURF; ++i) if (s_wide_fbo[i] && s_wide_base[i] == BX(s_buf)) fbo = s_wide_fbo[i];
             check(fbo != 0, "wide surface");
             compare("wide replay equals native", fbo, 0, 0, WIDE);
-        } else compare("replay equals native", s_hr_fbo, BX(s_buf), BX(s_buf), W);
+            for (int i = 0; i < WIDE_MAX_SURF; ++i) if (s_wide_fbo[i] && s_wide_base[i] == BX(s_buf ^ 1)) fbo = s_wide_fbo[i];
+            check_left_strips(fbo, 0, 0, WIDE);
+        } else {
+            compare("replay equals native", s_hr_fbo, BX(s_buf), BX(s_buf), W);
+            check_left_strips(s_hr_fbo, BX(s_buf ^ 1), BX(s_buf), W);
+        }
         if (s_hd) {                         /* what the pack says by now does not matter */
             const int asked = s_hd_asked;
             ++s_hd_turn;

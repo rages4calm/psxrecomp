@@ -138,8 +138,12 @@ What is drawn:
   them. A polygon without a partner that shares an edge with ones that move goes
   with them (`joined`): a map tile that has just come into view.
 - No partner and no such neighbour, `HOLD`, `CUT`, unnamed, or moved too far: as in
-  the newer list. That is not an error. What has left the newer list is not drawn,
-  so a title that culls exactly at the screen edge should draw a margin.
+  the newer list. That is not an error. What has left the newer list is not drawn.
+- A named primitive that misses the picture by up to the longest move is kept for
+  the in-between pictures only, so nothing opens at the edge it has just left by.
+  The renderer does not get it: the native picture and VRAM stay as they were. A
+  title that culls exactly at the screen edge should list one row more on every
+  side while `psx_mod_draw_interpolation_active()`.
 - Nothing blended at all: the native picture stays.
 
 A picture is everything drawn into the hidden buffer between two changes of the

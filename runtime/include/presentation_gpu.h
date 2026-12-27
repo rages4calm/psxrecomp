@@ -57,6 +57,9 @@ typedef struct PsxPresentationMaterial {
 /* Emulation thread, right before a textured primitive is drawn: a number for
  * it, or 0 when no pack is in use and there is nothing to ask later. */
 uint32_t psx_presentation_gpu_tag_draw(void);
+/* The same for one the renderer never draws: its texture is looked up alone. */
+uint32_t psx_presentation_gpu_tag_texture(uint16_t texpage, uint16_t clut_x, uint16_t clut_y,
+                                          const int limits[4], int semi);
 /* GL owner, once that primitive has been drawn: what it was drawn with. The
  * last 65536 are kept; 0 for one that is not. */
 int psx_presentation_gpu_tagged_replacement(uint32_t tag, PsxPresentationReplacement *out);

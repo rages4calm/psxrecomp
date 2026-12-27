@@ -101,6 +101,7 @@ static const GpuCommandTap *gp0_tap;
 void gpu_set_command_tap(const GpuCommandTap *tap) { gp0_tap = tap; }
 static GpuPictureTap gp0_picture_tap;
 void gpu_set_picture_tap(GpuPictureTap tap) { gp0_picture_tap = tap; }
+static int gp0_beside;   /* the current command goes to the draw taps only */
 static void gp0_tap_unsupported(void) { if (gp0_tap) gp0_tap->unsupported(); }
 
 /* ---- Widescreen proportion correction --------------------------------------
@@ -5601,7 +5602,7 @@ uint32_t gpu_texture_correction_hits(void) {
  * caller. */
 static void prepare_precise_triangle(int i0, int i1, int i2,
                                      const int32_t vx[3], const int32_t vy[3]) {
-    if (gr_backend() == GR_BACKEND_OPENGL) {
+    if (gr_backend() == GR_BACKEND_OPENGL && !gp0_beside) {
         const int indices[3] = {i0,i1,i2};
         int32_t raw_x[3], raw_y[3];
         for (unsigned i=0; i<3; ++i)
@@ -5666,7 +5667,7 @@ static void prepare_precise_triangle(int i0, int i1, int i2,
         rec.y16[i] = fy[i];
         rec.z[i] = sz; /* receipt retains the hardware SZ, not the visual depth */
     }
-    if (geometry) {
+    if (geometry && !gp0_beside) {
         pgxp_note_triangle(n_precise);   /* G1.1 crack exposure: mixed share */
         rec.frame = (uint32_t)s_frame_count;
         rec.src_addr = gp0_cmd_source_addr;
@@ -5877,6 +5878,36 @@ static inline int draw_area_out_rect(int32_t x, int32_t y, int w, int h) {
         || y > (int32_t)draw_area_bottom;
 }
 
+/* The same for the draw commands themselves. Smooth motion draws a picture's
+ * list again part of the way back, where what lies just beside the picture
+ * shows; it takes those draws, and the renderer does not get them. */
+static int gp0_skip(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    if (!gp0_tap || !gp0_tap->beside) return 1;
+    int32_t left, right, away = 0;
+    draw_area_host_x_bounds(&left, &right);
+    if (left - x1 > away) away = left - x1;
+    if (x0 - right > away) away = x0 - right;
+    if ((int32_t)draw_area_top - y1 > away) away = (int32_t)draw_area_top - y1;
+    if (y0 - (int32_t)draw_area_bottom > away) away = y0 - (int32_t)draw_area_bottom;
+    gp0_beside = gp0_tap->beside(away) != 0;
+    return !gp0_beside;
+}
+static inline int gp0_skip_bbox(const int32_t *vx, const int32_t *vy, int n) {
+    if (!draw_area_out_bbox(vx, vy, n)) return 0;
+    int32_t x0 = vx[0], x1 = vx[0], y0 = vy[0], y1 = vy[0];
+    for (int i = 1; i < n; i++) {
+        if (vx[i] < x0) x0 = vx[i];
+        if (vx[i] > x1) x1 = vx[i];
+        if (vy[i] < y0) y0 = vy[i];
+        if (vy[i] > y1) y1 = vy[i];
+    }
+    return gp0_skip(x0, y0, x1, y1);
+}
+static inline int gp0_skip_rect(int32_t x, int32_t y, int w, int h) {
+    if (!draw_area_out_rect(x, y, w, h)) return 0;
+    return w <= 0 || h <= 0 || gp0_skip(x, y, x + w - 1, y + h - 1);
+}
+
 /* Rasterize a flat-shaded triangle using DDA scanline fill.
  * Vertices are in screen coordinates (draw offset already applied). */
 static void raster_triangle(int32_t x0, int32_t y0,
@@ -5975,7 +6006,7 @@ static void gp0_exec_mono_tri(void) {
         vx[i] += draw_offset_x;
         vy[i] += draw_offset_y;
     }
-    if (draw_area_out_bbox(vx, vy, 3)) return;
+    if (gp0_skip_bbox(vx, vy, 3)) return;
     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
     prepare_precise_triangle(1, 2, 3,
                              vx, vy);
@@ -6084,7 +6115,7 @@ static void gp0_exec_mono_quad(void) {
         vx[i] += draw_offset_x;
         vy[i] += draw_offset_y;
     }
-    if (draw_area_out_bbox(vx, vy, 4)) return;
+    if (gp0_skip_bbox(vx, vy, 4)) return;
     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
     /* Semi axis-aligned mono quads (UI boxes/borders): one rect, not two tris.
      * Thin semi borders (e.g. CTR name-entry OT-1144 teal 3×H) otherwise double-
@@ -6135,7 +6166,7 @@ static void gp0_exec_shaded_tri(void) {
         vx[i] += draw_offset_x;
         vy[i] += draw_offset_y;
     }
-    if (draw_area_out_bbox(vx, vy, 3)) return;
+    if (gp0_skip_bbox(vx, vy, 3)) return;
     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
     prepare_precise_triangle(1, 3, 5,
                              vx, vy);
@@ -6175,9 +6206,9 @@ static void gp0_exec_shaded_quad(void) {
         vx[i] += draw_offset_x;
         vy[i] += draw_offset_y;
     }
-    if (draw_area_out_bbox(vx, vy, 4)) return;
+    if (gp0_skip_bbox(vx, vy, 4)) return;
     /* Capture vertex data when armed. */
-    if (sq_cap_armed && sq_cap_count < SQ_CAP_MAX) {
+    if (sq_cap_armed && !gp0_beside && sq_cap_count < SQ_CAP_MAX) {
         GpuSqCapEntry* e = &sq_cap_buf[sq_cap_count++];
         for (int i = 0; i < 4; i++) {
             e->vx[i] = vx[i]; e->vy[i] = vy[i];
@@ -6327,7 +6358,7 @@ static void gp0_exec_textured_tri(void) {
         vx[i] += draw_offset_x;
         vy[i] += draw_offset_y;
     }
-    if (draw_area_out_bbox(vx, vy, 3)) return;
+    if (gp0_skip_bbox(vx, vy, 3)) return;
 
     setup_textured_draw(color24, semi_trans, raw_texture);
     prepare_precise_triangle(1, 3, 5,
@@ -6401,7 +6432,7 @@ static void gp0_exec_textured_quad(void) {
         vx[i] += draw_offset_x;
         vy[i] += draw_offset_y;
     }
-    if (draw_area_out_bbox(vx, vy, 4)) return;
+    if (gp0_skip_bbox(vx, vy, 4)) return;
 
     setup_textured_draw(color24, semi_trans, raw_texture);
 
@@ -6495,10 +6526,10 @@ static void gp0_exec_shaded_textured_tri(void) {
         vx[i] += draw_offset_x;
         vy[i] += draw_offset_y;
     }
-    if (draw_area_out_bbox(vx, vy, 3)) return;
+    if (gp0_skip_bbox(vx, vy, 3)) return;
 
     uint16_t host_bank = mod_texture_packet_bank(gp0_cmd_source_addr, gp0_cmd_buf, 9u);
-    if (host_bank && (gr_backend() != GR_BACKEND_OPENGL ||
+    if (host_bank && (gp0_beside || gr_backend() != GR_BACKEND_OPENGL ||
                       !gl_renderer_select_texture_bank(host_bank))) return;
     if (host_bank) gp0_tap_unsupported();
 
@@ -6568,7 +6599,7 @@ static void gp0_exec_shaded_textured_quad(void) {
         vx[i] += draw_offset_x;
         vy[i] += draw_offset_y;
     }
-    if (draw_area_out_bbox(vx, vy, 4)) return;
+    if (gp0_skip_bbox(vx, vy, 4)) return;
 
     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
     if (!rej_a) {
@@ -6595,7 +6626,7 @@ static void gp0_exec_shaded_textured_quad(void) {
     /* Continue a tagged strip from its outermost tiles only. Each original
      * already draws its overhang, so the next copy starts a full tile away.
      * This keeps scrolling phase and avoids double blending translucent sky. */
-    if (rej_a || rej_b || vx[0] != vx[2] || vx[1] != vx[3] ||
+    if (gp0_beside || rej_a || rej_b || vx[0] != vx[2] || vx[1] != vx[3] ||
         vy[0] != vy[1] || vy[2] != vy[3] || gp0_cmd_source_addr == UINT32_MAX)
         return;
     int left = (int)draw_area_left, right = (int)draw_area_right + 1;
@@ -6650,7 +6681,7 @@ static void gp0_exec_mono_line(void) {
     x1 += draw_offset_x; y1 += draw_offset_y;
     {
         int32_t lx[2] = { x0, x1 }, ly[2] = { y0, y1 };
-        if (draw_area_out_bbox(lx, ly, 2)) return;
+        if (gp0_skip_bbox(lx, ly, 2)) return;
     }
     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
     gr_draw_line(x0, y0, x1, y1, color);
@@ -6672,7 +6703,7 @@ static void gp0_exec_shaded_line(void) {
     x1 += draw_offset_x; y1 += draw_offset_y;
     {
         int32_t lx[2] = { x0, x1 }, ly[2] = { y0, y1 };
-        if (draw_area_out_bbox(lx, ly, 2)) return;
+        if (gp0_skip_bbox(lx, ly, 2)) return;
     }
     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
     gr_draw_shaded_line(x0, y0, c0, x1, y1, c1);
@@ -6734,7 +6765,7 @@ static void gp0_exec_mono_rect(void) {
     }
     x0 += ws_nw_hud_shift(x0, w);   /* native-wide HUD corner re-anchor (no-op else) */
     x0 += draw_offset_x; y0 += draw_offset_y;
-    if (draw_area_out_rect(x0, y0, w, h)) return;
+    if (gp0_skip_rect(x0, y0, w, h)) return;
     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
     gr_draw_flat_rect(x0, y0, w, h, color);
 }
@@ -6912,13 +6943,14 @@ static void gp0_exec_textured_rect(void) {
 
     x0 += draw_offset_x; y0 += draw_offset_y;
     const int dw = (ws_w && ws_w != w) ? ws_w : w;
-    if (draw_area_out_rect(x0, y0, dw, ws_h)) return;
+    if (gp0_skip_rect(x0, y0, dw, ws_h)) return;
     setup_textured_draw(color24, semi_trans, raw_texture);
     if (dw != w || ws_h != h)
         gr_draw_textured_rect_scaled(x0, y0, dw, ws_h, u0, v0, u0 + w, v0 + h,
                                      clut_x, clut_y, current_texpage());
     else
         gr_draw_textured_rect(x0, y0, w, h, u0, v0, clut_x, clut_y, current_texpage());
+    if (gp0_beside) return;      /* what it repeats belongs to one in the picture */
     if (ws_edge_stretch && dw == w && ws_h == h && w == h && (w == 16 || w == 32))
         ws_extend_sprite_edges(x0, y0, w, h, u0, v0, clut_x, clut_y);
     ws_repeat_textured_rect_reveal(x0, y0, w, h, u0, v0, clut_x, clut_y);
@@ -6934,7 +6966,7 @@ static void gp0_exec_mono_dot(void) {
     { int dot_h = 1; ws_sprt_fixed_transform(&x, &y, 1, &dot_h); }   /* auto_ui squash; no-op when unadmitted */
     x += ws_nw_hud_shift(x, 1);
     x += draw_offset_x; y += draw_offset_y;
-    if (draw_area_out_point(x, y)) return;
+    if (draw_area_out_point(x, y) && gp0_skip(x, y, x, y)) return;
     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
     gr_draw_flat_rect(x, y, 1, 1, color);
 }
@@ -6970,7 +7002,7 @@ static void gp0_exec_textured_8x8(void) {
     x0 += ws_nw_hud_shift(x0, 8);   /* native-wide HUD corner re-anchor (no-op else) */
     x0 += draw_offset_x; y0 += draw_offset_y;
     const int dw = (ws_w && ws_w != 8) ? ws_w : 8;
-    if (draw_area_out_rect(x0, y0, dw, ws_h)) return;
+    if (gp0_skip_rect(x0, y0, dw, ws_h)) return;
     int u0 = gp0_cmd_buf[2] & 0xFF;
     int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
     uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
@@ -6997,7 +7029,7 @@ static void gp0_exec_mono_8x8(void) {
     x0 += draw_offset_x; y0 += draw_offset_y;
     {
         int dw = (ws_w && ws_w != 8) ? ws_w : 8;
-        if (draw_area_out_rect(x0, y0, dw, ws_h)) return;
+        if (gp0_skip_rect(x0, y0, dw, ws_h)) return;
         gr_set_semi_transparency(semi_trans, (int)semi_transparency);
         gr_draw_flat_rect(x0, y0, dw, ws_h, color);
     }
@@ -7029,11 +7061,11 @@ static void gp0_exec_textured_16x16(void) {
     uint16_t clut_y = (clut >> 6) & PSX_GPU_VRAM_Y_MASK;
 
     const int dw = (ws_w && ws_w != 16) ? ws_w : 16;
-    if (draw_area_out_rect(x0, y0, dw, ws_h)) return;
+    if (gp0_skip_rect(x0, y0, dw, ws_h)) return;
     uint16_t bank = host_tile &&
         (psx_host_read_word(host_packet + 28u) & ~GPU_WS_BG2D_MIRROR_X) == GPU_WS_BG2D_BANK_PACKET_MAGIC ?
         (uint16_t)(psx_host_read_word(host_packet + 16u) >> 16) : 0;
-    if (bank && (gr_backend() != GR_BACKEND_OPENGL ||
+    if (bank && (gp0_beside || gr_backend() != GR_BACKEND_OPENGL ||
         !gl_renderer_select_texture_bank_live_clut(bank))) return;
     if (bank) gp0_tap_unsupported();
     setup_textured_draw(color24, semi_trans, raw_texture);
@@ -7045,7 +7077,7 @@ static void gp0_exec_textured_16x16(void) {
                                      clut_x, clut_y, current_texpage());
     else
         gr_draw_textured_rect(x0, y0, 16, 16, u0, v0, clut_x, clut_y, current_texpage());
-    if (ws_edge_stretch && !host_tile && dw == 16 && ws_h == 16)
+    if (ws_edge_stretch && !gp0_beside && !host_tile && dw == 16 && ws_h == 16)
         ws_extend_sprite_edges(x0, y0, 16, 16, u0, v0, clut_x, clut_y);
     if (bank) (void)gl_renderer_select_texture_bank(0);
 }
@@ -8381,6 +8413,10 @@ uint64_t gpu_ws_census_seq(void) { return ws_census_seq; }
 
 /* Execute a fully-collected GP0 command */
 static void gp0_dispatch_command(uint8_t opcode);
+static void gp0_dispatch(uint8_t opcode) {
+    gp0_dispatch_command(opcode);
+    if (gp0_beside) { gp0_beside = 0; if (gp0_tap) gp0_tap->beside_end(); }
+}
 
 static void gp0_execute_command(void) {
     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
@@ -8443,10 +8479,10 @@ static void gp0_execute_command(void) {
     if (opcode >= 0x20 && opcode <= 0x7F) gp0_picture_draw();
     if (opcode >= 0x20 && opcode <= 0x7F && ws_shared_ui_packet()) {
         for (ws_shared_ui_copy = 0; ws_shared_ui_copy < 2; ws_shared_ui_copy++)
-            gp0_dispatch_command(opcode);
+            gp0_dispatch(opcode);
         ws_shared_ui_copy = -1;
     } else {
-        gp0_dispatch_command(opcode);
+        gp0_dispatch(opcode);
     }
 }
 
