@@ -9957,7 +9957,8 @@ static void depth24_cutover_tick(int depth24) {
  * and wiped the whole frame every vblank.
  *
  * Optional short cutover blank: full-frame black for 1–2 presents on movie
- * start / long idle resume only (see depth24_cutover_tick). */
+ * start / long idle resume only (see depth24_cutover_tick), and only while the
+ * movie's first picture is not complete yet. */
 static void depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
                                   uint32_t w) {
     if (!di || !buf || w == 0u)
@@ -9968,6 +9969,10 @@ static void depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
         di, buf, w, (uint32_t)g_video_depth24_trailing_margin);
     if (rows == 0u || w < 8u || s_d24_cutover_blank <= 0)
         return;
+    if (gpu_depth24_picture_complete(di, w)) {
+        s_d24_cutover_blank = 0;
+        return;
+    }
     s_d24_cutover_blank--;
     const size_t count = (size_t)w * di->screen_height;
     for (size_t i = 0; i < count; i++)
