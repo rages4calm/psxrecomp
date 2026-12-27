@@ -25,7 +25,7 @@ static GLuint s_pgpu_tex_prog, s_pgpu_geo_prog, s_pgpu_tex_vao, s_pgpu_geo_vao;
 static GLuint s_pgpu_tex_vbo, s_pgpu_geo_vbo, s_pgpu_color, s_pgpu_fbo, s_pgpu_stencil;
 static int s_pgpu_output,s_pgpu_ready,s_pgpu_init_failed;
 static int s_pgpu_scale;
-static GLint s_pgpu_maskset,s_pgpu_semimode,s_pgpu_semipass;
+static GLint s_pgpu_maskset,s_pgpu_semimode,s_pgpu_semipass,s_pgpu_hd_gain,s_pgpu_hd_lift;
 static GLint s_pgpu_zbias[2];      /* geometry, textured */
 static GLint s_pgpu_place[2][3];   /* geometry, textured: u_xoff, u_xscale, u_xcenter */
 static GLint s_pgpu_bcls[2],s_pgpu_badd;
@@ -605,6 +605,8 @@ static int pgpu_init(void) {
         pgpu_layout(&s_pgpu_tex_vao,&s_pgpu_tex_vbo,textured,14,TEXV);
         pgpu_layout(&s_pgpu_geo_vao,&s_pgpu_geo_vbo,flat,2,6);
         s_pgpu_maskset=p_glGetUniformLocation(s_pgpu_tex_prog,"u_maskset");
+        s_pgpu_hd_gain=p_glGetUniformLocation(s_pgpu_tex_prog,"u_hd_gain");
+        s_pgpu_hd_lift=p_glGetUniformLocation(s_pgpu_tex_prog,"u_hd_lift");
         s_pgpu_semimode=p_glGetUniformLocation(s_pgpu_tex_prog,"u_semimode");
         s_pgpu_semipass=p_glGetUniformLocation(s_pgpu_tex_prog,"u_semipass");
         for(unsigned i=0;i<2;++i) {
@@ -876,14 +878,18 @@ static int pgpu_same_place(const PsxPresentationMaterial *a,const PsxPresentatio
     return !(a->flags&PSX_PRESENTATION_PLACED) || (a->place_x==b->place_x &&
         a->scale_x==b->scale_x && a->center_x==b->center_x);
 }
-/* One texture per draw call, as the native renderer's batches have it. */
+/* One texture, and one fade of it, per draw call, as the native renderer's batches have it. */
 static int pgpu_same_replacement(const PsxPresentationMaterial *a,const PsxPresentationMaterial *b) {
     const PsxPresentationReplacement *r=&a->replacement,*q=&b->replacement;
-    return !r->alpha_mode==!q->alpha_mode && r->key==q->key && r->generation==q->generation;
+    return !r->alpha_mode==!q->alpha_mode && r->key==q->key && r->generation==q->generation &&
+        !memcmp(r->gain,q->gain,sizeof r->gain) && !memcmp(r->lift,q->lift,sizeof r->lift);
 }
+/* With its program in use. */
 static void pgpu_bind_textures(const PsxPresentationMaterial *m) {
     const PgpuVersion *version=pgpu_version(m->texture_version);
     if(m->replacement.alpha_mode) {
+        const float *gain=m->replacement.gain,*lift=m->replacement.lift;
+        p_glUniform3f(s_pgpu_hd_gain,gain[0],gain[1],gain[2]);p_glUniform3f(s_pgpu_hd_lift,lift[0],lift[1],lift[2]);
         p_glActiveTexture(PSXGL_TEXTURE0+2);glBindTexture(GL_TEXTURE_2D,hd_gl_held(&m->replacement));
     }
     p_glActiveTexture(PSXGL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,version->tex);

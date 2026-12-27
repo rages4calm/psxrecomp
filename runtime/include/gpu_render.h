@@ -308,6 +308,10 @@ typedef struct GpuRenderBackend {
                                int raw, int semi);
     /* Appended: gr_display_mode_changed. NULL = nothing to hand over. */
     void (*display_mode_changed)(void);
+    /* Appended: the original words of a palette just uploaded, after its
+     * GR_HD_NOTE_TRACK_UPLOAD (gpu_hd_textures_ask_palettes). NULL = apply it
+     * immediately. */
+    void (*hd_palette_note)(int x, int y, int count, const uint16_t *original);
 } GpuRenderBackend;
 
 enum { GR_HD_NOTE_INVALIDATE = 0, GR_HD_NOTE_TRACK_UPLOAD = 1,

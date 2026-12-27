@@ -116,6 +116,45 @@ their scales.
 - The original-artwork preview shows the originals for both.
 - A Beetle-format pack takes no second folder; the call fails with a message.
 
+## Fades that rewrite a palette
+
+Many games darken a scene, or fade it in and out, by writing changed colours
+into its palettes. The file names of a hashed pack know only the original
+palettes, so the scene would fall back to the original artwork for as long as
+the fade lasts. A title that knows the original colours, usually because the
+game keeps them in RAM beside the changed ones, can name them:
+
+```c
+static int palette_source(int x, int y, int count, const uint16_t *live, uint16_t *original) {
+    if (!is_my_palette_row(x, y, count)) return 0;
+    read_guest_halfwords(original, ORIGINAL_PALETTES + ..., count);
+    return 1;
+}
+gpu_hd_textures_set_palette_source(palette_source);   /* gpu_hd_textures.h */
+```
+
+It is asked on the emulation thread, once for each row of every upload while a
+hashed pack or the second folder is shown with OpenGL, and again after a
+savestate load or a rewind step.
+
+- A picture made for the live palette always goes first. Only when there is none
+  is the picture of the original palette used.
+- The fade is worked out from the two palettes, for red, green and blue apart:
+  the original colour times a factor plus an offset. That covers fades from and
+  to black, white or another colour. Only the palette entries the picture was
+  made for count.
+- Where that does not come within the game's own rounding of every live colour
+  (a hue shift, a poison tint that mixes the channels), the draw stays native.
+- The fade belongs to the draw, not to the picture: it decodes, composes and
+  uploads nothing. Coverage and the STP class stay the picture's.
+- Native VRAM keeps the game's own colours. Dumping is not affected: it still
+  records the live palettes.
+- A palette the game copies or draws inside VRAM is not asked about.
+
+Without a palette source nothing changes. `faded_draws` and `unlike_draws` of the
+`hd_textures` command count the draws that found their picture this way, and
+those whose palette no fade explains.
+
 ## Compatibility and diagnostics
 
 Pack artwork is supplied separately. Matching depends on native game pixels

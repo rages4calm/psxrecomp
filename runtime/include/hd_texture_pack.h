@@ -63,6 +63,9 @@ typedef struct HdTextureDrawQuery {
     uint16_t clut_y;
     const uint16_t* vram;
     size_t vram_word_count;
+    /* Hashed names only: another array laid out as vram to take the CLUT's
+     * words from. NULL: vram. Whoever changes it invalidates that CLUT. */
+    const uint16_t* clut_words;
 } HdTextureDrawQuery;
 
 typedef struct HdTextureMatch {

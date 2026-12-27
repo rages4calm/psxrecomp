@@ -31,6 +31,21 @@ int gpu_hd_textures_set_extra_root(const char* root, char* error, size_t capacit
 #define PSX_HD_TEXTURES_HAS_PRELOAD_LIMIT 1
 #define PSX_HD_TEXTURES_PRELOAD_DEFAULT ((size_t)512 * 1024u * 1024u)
 void gpu_hd_textures_set_preload_limit(size_t bytes);
+/* Keeps the pictures while the game fades a palette (docs/HD_TEXTURE_PACKS.md).
+ * A game darkens a scene, or fades it in, by writing other words into its
+ * CLUTs; the names of a hashed pack know only the original ones. Asked once for
+ * each row of an upload while such a pack is shown: may VRAM words (x, y) to
+ * (x + count - 1, y), just written with `live`, be the palette `original`,
+ * changed? 1 with the original words filled in (it holds `live` on entry), 0
+ * when this is no palette of yours. Always say 1 for one, also when it is not
+ * faded. When a draw's CLUT then names no picture, its original does, and the
+ * picture's colours are drawn times a factor plus an offset for each of red,
+ * green and blue, worked out from the two; if no such pair explains the live
+ * colours the draw stays native. Emulation thread, where guest RAM may be read.
+ * NULL (the default): never asked. */
+#define PSX_HD_TEXTURES_HAS_PALETTE_SOURCE 1
+typedef int (*GpuHdPaletteSource)(int x, int y, int count, const uint16_t* live, uint16_t* original);
+void gpu_hd_textures_set_palette_source(GpuHdPaletteSource source);
 /* Installer-only scan; never changes the active renderer session or user files.
  * Checks declared target and every replacement image; not full-game coverage. */
 int gpu_hd_textures_validate_install(const char* input, const char* game_id,
@@ -59,6 +74,8 @@ typedef struct GpuHdTextureDiag {
     const char* extra_root;      /* the last one set, also while it is off */
     int extra;                   /* on; replacements above is the root's own */
     size_t extra_count;
+    uint64_t faded_draws;        /* matched by the original of a faded palette */
+    uint64_t unlike_draws;       /* the same, but no fade explains the palette */
 } GpuHdTextureDiag;
 void gpu_hd_textures_get_diag(GpuHdTextureDiag* out);
 void gpu_hd_textures_note_applied(void);
@@ -82,6 +99,12 @@ void gpu_hd_textures_suppress_dumps(int on);
  * be NULL (a replayed upload whose payload already reached that VRAM). */
 void gpu_hd_textures_track_upload(int x, int y, int width_words, int height,
                                  const uint16_t* words);
+/* Emulation thread, after an upload: asks the title's palette source and hands
+ * each answer to `note`, which takes it to the renderer thread in order. */
+typedef void (*GpuHdPaletteNote)(int x, int y, int count, const uint16_t* original);
+void gpu_hd_textures_ask_palettes(int x, int y, int width_words, int height,
+                                 const uint16_t* words, GpuHdPaletteNote note);
+void gpu_hd_textures_set_palette_original(int x, int y, int count, const uint16_t* original);
 /* Header-before-payload invalidation and pre/post native copy observations. */
 void gpu_hd_textures_begin_upload(int x, int y, int width_words, int height);
 void gpu_hd_textures_begin_copy(int source_x, int source_y, int destination_x,
@@ -103,6 +126,9 @@ void gpu_hd_textures_restage(void);
 int gpu_hd_textures_residency_save(uint8_t** data, size_t* size);
 int gpu_hd_textures_residency_load(const uint8_t* data, size_t size);
 
+/* How a draw changes the picture's colours: c * (1 + gain) + lift, clamped to
+ * 0..1, for red, green, blue. Zeros: as painted. */
+typedef struct GpuHdFade { float gain[3], lift[3]; } GpuHdFade;
 typedef struct GpuHdTextureImage {
     const uint8_t* rgba;
     uint32_t width, height, stride;
@@ -113,6 +139,7 @@ typedef struct GpuHdTextureImage {
     /* 1: Beetle (native STP), 2: hashed non-ST, 3: hashed ST alpha encoding,
      * 4: composed cutout/STP/opaque classes (alpha 0/128/255). */
     int alpha_mode;
+    GpuHdFade fade; /* of this draw, not of the picture: it is no part of cache_key */
     void* lease;
 } GpuHdTextureImage;
 

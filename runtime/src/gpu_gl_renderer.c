@@ -593,7 +593,7 @@ enum {
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
-    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_HD_TAG
+    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_HD_TAG, RTH_HD_PALETTE
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
  * facade's vram_upload_open, emulation thread), tracked whatever the HD
@@ -969,7 +969,7 @@ static uint64_t s_depth_clear_reason[DCLR_N];
 
 /* TEX program uniforms. */
 static GLint s_uVram = -1, s_uTpage = -1, s_uClut = -1, s_uDepth = -1;
-static GLint s_uHdTexture = -1;
+static GLint s_uHdTexture = -1, s_uHdGain = -1, s_uHdLift = -1;
 static GLint s_uPalette = -1;
 static GLint s_uRaw = -1, s_uSemipass = -1, s_uSemimode = -1;
 static GLint s_uMaskset = -1;
@@ -2371,6 +2371,7 @@ static const char *TEX_FS =
     "flat in int v_seam; flat in vec4 v_uv_range; /* widened: UVs before it */\n"
     "flat in vec4 v_hd_source; flat in int v_hd_mode;\n"
     "uniform sampler2D u_hd_texture;\n"
+    "uniform vec3 u_hd_gain, u_hd_lift;  /* GpuHdFade */\n"
     "uniform usampler2D u_vram;\n"
     "uniform usampler2D u_palette;\n"
     "uniform int u_semipass;  /* 0=all texels, 1=STP=0 only, 2=STP=1 only */\n"
@@ -2606,6 +2607,7 @@ static const char *TEX_FS =
     "      stp=hd.a<=242.0/255.0 ? 1 : 0;\n"
     "      if(all(equal(hd,vec4(0.0))) || (stp==0 && all(equal(hd.rgb,vec3(0.0))))) discard;\n"
     "    }\n"
+    "    rgb=clamp(rgb*(1.0+u_hd_gain)+u_hd_lift,0.0,1.0);\n"
     "  } else if (fmode == 0) {\n"
     "    int raw = fetch_texel(int(floor(uv.x)), int(floor(uv.y)));\n"
     "    if (raw == 0) discard;\n"
@@ -4031,6 +4033,7 @@ static float s_tb_add_x0 = 1.0f, s_tb_add_y0, s_tb_add_x1 = 0.0f, s_tb_add_y1;
 static int   s_tb_mask = 0, s_tb_filter = 0;
 static GLuint s_tb_bank_tex;
 static GLuint s_tb_hd_tex;
+static GpuHdFade s_tb_hd_fade;      /* zeros without s_tb_hd_tex */
 
 /* A 4x pack of a whole race scene is several hundred textures and several hundred
  * MiB with mips; a cache smaller than one scene re-uploads (and re-mips) every
@@ -4187,6 +4190,8 @@ static void hd_tag_note(const GpuHdTextureImage *image) {
     t->used.origin_u = image->origin_u; t->used.origin_v = image->origin_v;
     t->used.source_width = image->source_width; t->used.source_height = image->source_height;
     t->used.alpha_mode = image->alpha_mode;
+    memcpy(t->used.gain, image->fade.gain, sizeof t->used.gain);
+    memcpy(t->used.lift, image->fade.lift, sizeof t->used.lift);
 }
 /* Its picture on the GPU, for a primitive that is not drawn here. */
 static void hd_tag_lookup(uint32_t tag, uint16_t texpage, uint16_t clut_x, uint16_t clut_y, const int lim[4], int semi) {
@@ -4232,7 +4237,13 @@ static int sampler_units_once_on(void) {
     }
     return enabled;
 }
-static void bind_textured_resources(GLuint source, GLuint palette, GLuint hd) {
+static GpuHdFade s_hd_fade_set;     /* what s_tex_prog's uniforms hold */
+static void bind_textured_resources(GLuint source, GLuint palette, GLuint hd, const GpuHdFade *fade) {
+    if (hd && memcmp(fade, &s_hd_fade_set, sizeof *fade)) {
+        s_hd_fade_set = *fade;
+        p_glUniform3f(s_uHdGain, fade->gain[0], fade->gain[1], fade->gain[2]);
+        p_glUniform3f(s_uHdLift, fade->lift[0], fade->lift[1], fade->lift[2]);
+    }
     p_glActiveTexture(PSXGL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, source);
     p_glActiveTexture(PSXGL_TEXTURE0 + 1);
@@ -4540,6 +4551,7 @@ typedef struct {
     uint8_t check;           /* mask-check state at draw time */
     GLuint  tex;             /* sampled texture (bank or raw mirror) */
     GLuint  palette, hd_tex;
+    GpuHdFade hd_fade;
     int     ax0, ay0, ax1, ay1;  /* draw area, inclusive */
     size_t  vfirst;          /* float offset into s_hq_v */
     int     vcount;          /* vertices */
@@ -4643,7 +4655,7 @@ static int hiw_enqueue_tex(int nverts, int semi, int mirror, int gate) {
     c->mask = (uint8_t)s_tb_mask;
     c->tex = s_tb_bank_tex ? s_tb_bank_tex : s_raw_tex;
     c->palette = s_tb_bank_tex && !s_tb_bank_live_clut ? s_tb_bank_tex : s_raw_tex;
-    c->hd_tex = s_tb_hd_tex;
+    c->hd_tex = s_tb_hd_tex; c->hd_fade = s_tb_hd_fade;
     if (wq) hiw_wide_set(c, gate);
     return wq;
 }
@@ -4699,7 +4711,7 @@ static void hiw_replay_wide(void) {
             p_glUniform1f(s_tex_uXoff, (float)c->wdx);
             p_glUniform1f(s_tex_uXscale, c->wscale);
             p_glUniform1f(s_tex_uXcenter, c->wcenter);
-            bind_textured_resources(c->tex, c->palette, c->hd_tex);
+            bind_textured_resources(c->tex, c->palette, c->hd_tex, &c->hd_fade);
             p_glUniform1i(s_uMaskset, c->mask);
             p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((size_t)c->vcount * TEXV * sizeof(float)),
                            s_hq_v + c->vfirst, PSXGL_STREAM_DRAW);
@@ -4783,7 +4795,7 @@ static void hiw_flush_queue(void) {
                     p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_tex_vbo);
                     cur = HQ_TEX;
                 }
-                bind_textured_resources(c->tex, c->palette, c->hd_tex);
+                bind_textured_resources(c->tex, c->palette, c->hd_tex, &c->hd_fade);
                 p_glUniform1i(s_uMaskset, c->mask);
                 p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((size_t)c->vcount * TEXV * sizeof(float)),
                                s_hq_v + c->vfirst, PSXGL_STREAM_DRAW);
@@ -4842,7 +4854,7 @@ static void flush_tex_batch_impl(void) {
     hr_begin(1);
     p_glUseProgram(s_tex_prog);
     bind_textured_resources(s_tb_bank_tex ? s_tb_bank_tex : s_raw_tex,
-        s_tb_bank_tex && !s_tb_bank_live_clut ? s_tb_bank_tex : s_raw_tex, s_tb_hd_tex);
+        s_tb_bank_tex && !s_tb_bank_live_clut ? s_tb_bank_tex : s_raw_tex, s_tb_hd_tex, &s_tb_hd_fade);
     p_glUniform1i(s_uMaskset, s_tb_mask);
     p_glBindVertexArray(s_tex_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_tex_vbo);
@@ -5388,6 +5400,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         flush_pack_if_sampling(-1, 0, depth, clut_x, clut_y);
     GpuHdTextureImage hd = {0};
     GLuint hd_tex = 0;
+    static const GpuHdFade no_fade;
     if (s_hd_native_authority && !s_selected_bank_tex) {
         uint32_t window = (uint32_t)(s_tw_mask_x | (s_tw_mask_y << 5) |
                                     (s_tw_off_x << 10) | (s_tw_off_y << 15));
@@ -5432,7 +5445,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             if (!i || y > by1) by1 = y;
         }
         if (s_tb_n > 0) {
-            if (s_tb_bank_tex != s_selected_bank_tex || s_tb_bank_live_clut != s_selected_bank_live_clut || s_tb_hd_tex != hd_tex) reason = 0;
+            if (s_tb_bank_tex != s_selected_bank_tex || s_tb_bank_live_clut != s_selected_bank_live_clut || s_tb_hd_tex != hd_tex ||
+                (hd_tex && memcmp(&s_tb_hd_fade, &hd.fade, sizeof hd.fade))) reason = 0;
             else if (isolate) reason = 0;
             else if (batch_semi != s_tb_semi) reason = 1;
             else if (s_mask_set != s_tb_mask) reason = 2;
@@ -5466,7 +5480,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             s_tb_add_x0 = 1.0f; s_tb_add_x1 = 0.0f;
             s_tb_bank_tex = s_selected_bank_tex;
             s_tb_bank_live_clut = s_selected_bank_live_clut;
-            s_tb_hd_tex = hd_tex;
+            s_tb_hd_tex = hd_tex; s_tb_hd_fade = hd_tex ? hd.fade : no_fade;
             s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
         }
         if (mark_2d && mark_add) {
@@ -6836,6 +6850,9 @@ static int init_gpu_raster(void) {
     accurate_apply_uniforms();
     s_uLimits   = p_glGetUniformLocation(s_tex_prog, "u_limits");
     s_uHdTexture = p_glGetUniformLocation(s_tex_prog, "u_hd_texture");
+    s_uHdGain = p_glGetUniformLocation(s_tex_prog, "u_hd_gain");
+    s_uHdLift = p_glGetUniformLocation(s_tex_prog, "u_hd_lift");
+    memset(&s_hd_fade_set, 0, sizeof s_hd_fade_set);
     if (sampler_units_once_on()) {
         p_glUseProgram(s_tex_prog);
         p_glUniform1i(s_uVram, 0);
@@ -10039,7 +10056,7 @@ static void plat_poll_gpu(void) {
  * native frames handed over more than 1.5 ms after their deadline, where the
  * time after the deadline went (per op kind; "other" = idle, wake-up, ticks). */
 enum { OPR_N = 2048, OP_KINDS = 64 };
-static const char *const s_op_names[] = { "pad", "semi","mask","twin","mod","precise","persp","fill","copy","flat_tri","gouraud_tri","tex_tri","shaded_tex_tri","flat_rect","tex_rect","tex_rect_scaled","line","shaded_line","vram_write","xfer_in","area","offset","wide_configure","wide_view","wide_target","wide_disable","wide_clear","wide_clear_margins","proj_tri","wide_recovery","interp_suspended","present_vram","present_wide","state","peek","ring_capture","dyn_step","frame","fg_src","depth","hd_note","dither","wide_feedback","presentation_capture","vram_sync_copy" };
+static const char *const s_op_names[] = { "pad", "semi","mask","twin","mod","precise","persp","fill","copy","flat_tri","gouraud_tri","tex_tri","shaded_tex_tri","flat_rect","tex_rect","tex_rect_scaled","line","shaded_line","vram_write","xfer_in","area","offset","wide_configure","wide_view","wide_target","wide_disable","wide_clear","wide_clear_margins","proj_tri","wide_recovery","interp_suspended","present_vram","present_wide","state","peek","ring_capture","dyn_step","frame","fg_src","depth","hd_note","dither","wide_feedback","presentation_capture","vram_sync_copy","hd_tag","hd_palette" };
 static struct { uint64_t t0, t1; uint32_t op; } s_opr[OPR_N];
 static uint32_t s_opr_n;
 /* Present op stage stamps (render thread): 0 start, 1 batches flushed,
@@ -12715,6 +12732,19 @@ static void rtb_vram_upload_open(int open) {
 }
 static void rtb_hd_texture_note(int op, int x, int y, int w, int h, int sx, int sy) {
     RTH_DIRECT_OR(RTH_REC(RTH_HD_NOTE, 0, op, x, y, w, h, sx, sy)); hd_note_exec(op, x, y, w, h, sx, sy); }
+static void rtb_hd_palette_note(int x, int y, int count, const uint16_t *original) {
+    if (rth_record_mode()) {
+        int32_t *p = (int32_t *)rt_cmd_begin(RTH_HD_PALETTE, 0, (uint32_t)(12u + (size_t)count * 2u));
+        if (p) {
+            p[0] = x; p[1] = y; p[2] = count;
+            memcpy(p + 3, original, (size_t)count * 2u);
+            rt_cmd_commit();
+            return;
+        }
+        gl_rth_acquire("oversize_palette");
+    }
+    gpu_hd_textures_set_palette_original(x, y, count, original);
+}
 static void rtb_vram_transfer_out(int x, int y, int w, int h, uint16_t *d) {
     if (!d || w <= 0 || h <= 0) return;
     /* Under HD authority, native rasterization already produced the exact
@@ -12856,6 +12886,7 @@ static const GpuRenderBackend GL_RT_BACKEND = {
     .wide_dump_full = rtb_wide_dump_full,
     .set_depth_triangle = rtb_set_depth_triangle,
     .hd_texture_note = rtb_hd_texture_note,
+    .hd_palette_note = rtb_hd_palette_note,
     .vram_upload_open = rtb_vram_upload_open,
     .wide_feedback_rect = rtb_wide_feedback_rect,
     .display_mode_changed = rtb_display_mode_changed,
@@ -12958,6 +12989,7 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
         break;
     }
     case RTH_HD_NOTE:   hd_note_exec(v[0], v[1], v[2], v[3], v[4], v[5], v[6]); break;
+    case RTH_HD_PALETTE: gpu_hd_textures_set_palette_original(v[0], v[1], v[2], (const uint16_t *)(v + 3)); break;
     case RTH_AREA:      glb_set_draw_area(v[0], v[1], v[2], v[3]); break;
     case RTH_OFFSET:    glb_set_draw_offset(v[0], v[1]); break;
     case RTH_WIDE_CONFIGURE: glb_wide_configure(v[0], v[1]); break;

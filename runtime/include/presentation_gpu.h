@@ -37,6 +37,7 @@ typedef struct PsxPresentationReplacement {
     int32_t origin_u, origin_v;
     uint32_t source_width, source_height;
     int32_t alpha_mode, reserved;
+    float gain[3], lift[3]; /* GpuHdFade */
 } PsxPresentationReplacement;
 typedef struct PsxPresentationMaterial {
     uint64_t texture_version; /* retained immutable native-word texture */

@@ -354,7 +354,10 @@ void gr_vram_upload_commit(int x, int y, int w, int h, const uint16_t *d) {
 void gr_vram_upload_set_open(int open) { if (g_b->vram_upload_open) g_b->vram_upload_open(open ? 1 : 0); }
 void gr_vram_write(int x, int y, uint16_t pixel)     { if (g_tap) g_tap->vram(x, y, 1, 1, 0); g_b->vram_write(x, y, pixel); hd_note(GR_HD_NOTE_INVALIDATE, x, y, 1, 1, NULL); if (g_tap) g_tap->vram(x, y, 1, 1, 1); }
 uint16_t gr_vram_read(int x, int y)                  { return g_b->vram_read(x, y); }
-void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d)  { if (g_tap) g_tap->vram(x, y, w, h, 0); g_b->vram_transfer_in(x, y, w, h, d); hd_note(GR_HD_NOTE_TRACK_UPLOAD, x, y, w, h, d); if (g_tap) g_tap->vram(x, y, w, h, 1); }
+void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d)  { if (g_tap) g_tap->vram(x, y, w, h, 0); g_b->vram_transfer_in(x, y, w, h, d); hd_note(GR_HD_NOTE_TRACK_UPLOAD, x, y, w, h, d);
+    if (g_effective == GR_BACKEND_OPENGL && gpu_hd_textures_active())
+        gpu_hd_textures_ask_palettes(x, y, w, h, d, g_b->hd_palette_note ? g_b->hd_palette_note : gpu_hd_textures_set_palette_original);
+    if (g_tap) g_tap->vram(x, y, w, h, 1); }
 void gr_vram_transfer_out(int x, int y, int w, int h, uint16_t *d)       { g_b->vram_transfer_out(x, y, w, h, d); }
 void gr_set_draw_area(int x1, int y1, int x2, int y2) {
     g_b->set_draw_area(x1, y1, x2, y2);

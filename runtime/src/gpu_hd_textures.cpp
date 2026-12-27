@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <set>
 #include <filesystem>
 #include <memory>
 #include <new>
@@ -73,6 +74,89 @@ std::string extra_last;          /* for the debug command, also when off */
 const uint16_t* native_vram = nullptr;
 uint64_t generation = 1;
 uint64_t composition_serial = 0;
+
+/* The original words of palettes the game changes, where they are in VRAM. */
+GpuHdPaletteSource palette_source = nullptr;                 /* emulation thread */
+std::set<std::array<uint16_t, 3>> palette_rows;              /* answered with 1, for a restage */
+constexpr size_t kPaletteRows = 2048;
+struct Originals {                                           /* renderer thread */
+    std::vector<uint16_t> words = std::vector<uint16_t>(kVramWords);
+    std::vector<uint8_t> known = std::vector<uint8_t>(kVramWords);
+};
+std::unique_ptr<Originals> originals;
+void forget_originals(int x, int y, int width, int height) {
+    if (!originals) return;
+    for (int row = 0; row < height; ++row) {
+        uint8_t* known = originals->known.data() + static_cast<size_t>((y + row) & 511) * 1024;
+        const int at = x & 1023, first = std::min(width, 1024 - at);
+        std::memset(known + at, 0, static_cast<size_t>(first));
+        std::memset(known, 0, static_cast<size_t>(width - first));
+    }
+}
+/* The same draw with its palette's original words; how many of them are known.
+ * 0: none, or the palette is not changed. */
+unsigned original_query(const HdTextureDrawQuery& query, HdTextureDrawQuery& out) {
+    if (!originals || query.depth > HD_TEXTURE_DEPTH_8BPP || query.clut_x >= 1024 || query.clut_y >= 512) return 0;
+    const size_t at = static_cast<size_t>(query.clut_y) * 1024 + query.clut_x;
+    const unsigned full = std::min(query.depth == HD_TEXTURE_DEPTH_4BPP ? 16u : 256u, 1024u - query.clut_x);
+    unsigned count = 0;
+    while (count < full && originals->known[at + count]) ++count;
+    if (!count || !std::memcmp(originals->words.data() + at, query.vram + at, count * 2)) return 0;
+    out = query; out.clut_words = originals->words.data();
+    return count;
+}
+/* One channel of a fade, in the PS1's 32 steps: live = original * factor +
+ * offset, held at 0 and 31. The simplest that explains every colour within the
+ * game's rounding: darker, lighter, shifted, then any line. */
+bool fit_channel(const int* original, const int* live, unsigned count, float& gain, float& lift) {
+    const auto explains = [&](double factor, double offset) {
+        for (unsigned i = 0; i < count; ++i)
+            if (!(std::fabs(std::clamp(original[i] * factor + offset, 0.0, 31.0) - live[i]) <= 1.5)) return false;
+        gain = static_cast<float>(factor - 1); lift = static_cast<float>(offset / 31);
+        return true;
+    };
+    if (std::equal(original, original + count, live)) return explains(1, 0);
+    double bb = 0, bl = 0, ww = 0, wl = 0, shift = 0;
+    unsigned inside = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const double b = original[i], l = live[i];
+        if (l < 31) { bb += b * b; bl += b * l; }
+        ww += (31 - b) * (31 - b); wl += (31 - b) * (31 - l);
+        if (l > 0 && l < 31) { shift += l - b; ++inside; }
+    }
+    if (bb > 0 && explains(bl / bb, 0)) return true;
+    if (ww > 0 && explains(wl / ww, 31 * (1 - wl / ww))) return true;
+    if (inside && explains(1, shift / inside)) return true;
+    for (const bool held : {false, true}) {     /* colours at 0 or 31 say less */
+        double n = 0, sb = 0, sl = 0, sbb = 0, sbl = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            const double b = original[i], l = live[i];
+            if (!held && (l <= 0 || l >= 31)) continue;
+            n += 1; sb += b; sl += l; sbb += b * b; sbl += b * l;
+        }
+        const double spread = n * sbb - sb * sb;
+        if (spread <= 0) continue;
+        const double factor = (n * sbl - sb * sl) / spread;
+        if (explains(factor, (sl - factor * sb) / n)) return true;
+    }
+    return false;
+}
+/* The colours first to last of the CLUT, those the matched pictures were made for. */
+bool fit_fade(const HdTextureDrawQuery& query, unsigned first, unsigned last, GpuHdFade& fade) {
+    const size_t at = static_cast<size_t>(query.clut_y) * 1024 + query.clut_x;
+    int original[3][256], live[3][256];
+    unsigned count = 0;
+    for (unsigned i = first; i <= last; ++i) {
+        const uint16_t from = query.clut_words[at + i], to = query.vram[at + i];
+        if (!from) { if (to) return false; continue; }   /* a hole stays one */
+        for (int c = 0; c < 3; ++c) { original[c][count] = from >> (c * 5) & 31; live[c][count] = to >> (c * 5) & 31; }
+        ++count;
+    }
+    fade = {};
+    for (int c = 0; c < 3; ++c)
+        if (count && !fit_channel(original[c], live[c], count, fade.gain[c], fade.lift[c])) return false;
+    return true;
+}
 
 struct DecodedParts {
     std::array<HashedTexturePixels, kMaxParts> pixels{};
@@ -172,7 +256,7 @@ std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
     const uint32_t native_height = query.v_last - query.v_first + 1;
     const size_t palette_size = query.depth == HD_TEXTURE_DEPTH_4BPP ? 16 : query.depth == HD_TEXTURE_DEPTH_8BPP ? 256 : 0;
     for (size_t i = 0; i < palette_size; ++i)
-        palette[i] = query.vram[(query.clut_y & 511u) * 1024u + ((query.clut_x + i) & 1023u)];
+        palette[i] = (query.clut_words ? query.clut_words : query.vram)[(query.clut_y & 511u) * 1024u + ((query.clut_x + i) & 1023u)];
     std::vector<uint64_t> signature{
         static_cast<uint64_t>(query.page_x) | (static_cast<uint64_t>(query.page_y) << 16) | (static_cast<uint64_t>(query.depth) << 32),
         static_cast<uint64_t>(query.u_first) | (static_cast<uint64_t>(query.v_first) << 8) |
@@ -439,6 +523,7 @@ extern "C" void gpu_hd_textures_shutdown(void) { /* extra_root stays */
     gl_renderer_set_hd_texture_mode(0);
     gl_renderer_clear_hd_texture_cache();
     session.reset(); ++generation;
+    originals.reset();   /* uploads are not followed from here on */
 }
 extern "C" int gpu_hd_textures_reload(char* error, size_t capacity) {
     if (!session) { fail(error, capacity, "No texture-pack session is active."); return 0; }
@@ -515,6 +600,7 @@ extern "C" void gpu_hd_textures_bind_vram(const uint16_t* vram) { native_vram = 
 extern "C" void gpu_hd_textures_suppress_dumps(int on) { dumps_suppressed = on != 0; }
 extern "C" void gpu_hd_textures_set_vram(const uint16_t* vram) { native_vram = vram; gpu_hd_textures_reset_tracking(); }
 extern "C" void gpu_hd_textures_reset_tracking(void) {
+    if (originals) std::fill(originals->known.begin(), originals->known.end(), uint8_t(0));
     if (!session) return;
     gl_renderer_clear_hd_texture_cache();
     session->compositions.clear(); session->composition_bytes = 0;
@@ -531,6 +617,7 @@ extern "C" void gpu_hd_textures_begin_copy(int sx, int sy, int dx, int dy, int w
     if (!session || !native_vram) return;
     session->copy_pending = false;
     if (width < 1 || width > 1024 || height < 1 || height > 512) { gpu_hd_textures_reset_tracking(); return; }
+    forget_originals(dx, dy, width, height);
     hd_texture_pack_invalidate(session->beetle, dx & 1023, dy & 511, width, height);
     session->copy_pending = hashed_texture_pack_begin_copy(session->hashed, sx & 1023, sy & 511,
         dx & 1023, dy & 511, width, height, native_vram, kVramWords) > 0;
@@ -620,6 +707,7 @@ extern "C" int gpu_hd_textures_residency_load(const uint8_t* data, size_t size) 
 extern "C" void gpu_hd_textures_invalidate(int x, int y, int width, int height) {
     if (!session || width < 1 || height < 1) return;
     if (width > 1024 || height > 512) { gpu_hd_textures_reset_tracking(); return; }
+    forget_originals(x, y, width, height);
     hd_texture_pack_invalidate(session->beetle, x & 1023, y & 511, width, height);
     hashed_texture_pack_invalidate(session->hashed, x & 1023, y & 511, width, height);
 }
@@ -648,6 +736,7 @@ extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height
     (void)words;
     if (!session || !native_vram || width < 1 || width > 1024 || height < 1 || height > 512) return;
     if (width == 1024 && height == 512) { gpu_hd_textures_reset_tracking(); return; }
+    forget_originals(x, y, width, height);
     /* gpu.c's A0 staging already contains post-mask words. Read the canonical
      * mirror here also for host-initiated transfers which use raw input. */
     const size_t count = static_cast<size_t>(width) * height;
@@ -670,6 +759,45 @@ extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height
         learn(rect);
     }
 }
+extern "C" void gpu_hd_textures_set_palette_source(GpuHdPaletteSource source) {
+    palette_source = source; palette_rows.clear();
+}
+extern "C" void gpu_hd_textures_ask_palettes(int x, int y, int width, int height, const uint16_t* words,
+                                             GpuHdPaletteNote note) {
+    if (!palette_source || !session || session->beetle || !session->replacements || !words || width < 1 || height < 1) return;
+    x &= 1023;
+    /* All of VRAM is a restore, which asks again itself (restage). */
+    if (x + width > 1024 || height > 512 || (width == 1024 && height == 512)) return;
+    std::array<uint16_t, 1024> original;
+    for (int row = 0; row < height; ++row) {
+        const uint16_t* live = words + static_cast<size_t>(row) * width;
+        const int at = (y + row) & 511;
+        std::copy_n(live, width, original.data());
+        if (!palette_source(x, at, width, live, original.data())) continue;
+        try {
+            if (palette_rows.size() < kPaletteRows) palette_rows.insert({uint16_t(x), uint16_t(at), uint16_t(width)});
+        } catch (const std::exception&) {}      /* only a restage misses it */
+        note(x, at, width, original.data());
+    }
+}
+extern "C" void gpu_hd_textures_set_palette_original(int x, int y, int count, const uint16_t* original) {
+    if (!session || x < 0 || y < 0 || y > 511 || count < 1 || x + count > 1024) return;
+    try { if (!originals) originals = std::make_unique<Originals>(); } catch (const std::exception&) { return; }
+    const size_t at = static_cast<size_t>(y) * 1024 + x;
+    std::copy_n(original, count, originals->words.data() + at);
+    std::memset(originals->known.data() + at, 1, static_cast<size_t>(count));
+}
+/* The restored palettes' originals, from the restored guest RAM. */
+static void restage_palettes() {
+    if (!palette_source || !session->replacements) return;
+    std::array<uint16_t, 1024> original;
+    for (const auto& r : palette_rows) {
+        const uint16_t* live = native_vram + static_cast<size_t>(r[1]) * 1024 + r[0];
+        std::copy_n(live, r[2], original.data());
+        if (palette_source(r[0], r[1], r[2], live, original.data()))
+            gpu_hd_textures_set_palette_original(r[0], r[1], r[2], original.data());
+    }
+}
 extern "C" void gpu_hd_textures_restage(void) {
     gpu_hd_textures_reset_tracking();
     if (!session || !native_vram) return;
@@ -679,6 +807,7 @@ extern "C" void gpu_hd_textures_restage(void) {
     if (!session->beetle) {
         for (const auto& r : session->learned)
             hashed_texture_pack_readmit_upload(session->hashed, r[0], r[1], r[2], r[3], native_vram, kVramWords);
+        restage_palettes();
         return;
     }
     std::vector<uint16_t> words;
@@ -770,7 +899,21 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
     } else {
         try {
             std::array<HashedTextureMatch,kMaxParts> matches{}; size_t count = 0;
-            if (hashed_texture_pack_match_parts(session->hashed, &query, semi, matches.data(), matches.size(), &count) != HD_TEXTURE_LOOKUP_FOUND || !count) return 0;
+            const int status = hashed_texture_pack_match_parts(session->hashed, &query, semi, matches.data(), matches.size(), &count);
+            if (status != HD_TEXTURE_LOOKUP_FOUND || !count) {
+                HdTextureDrawQuery original{};
+                const unsigned known = status == HD_TEXTURE_LOOKUP_NONE ? original_query(query, original) : 0;
+                if (!known || hashed_texture_pack_match_parts(session->hashed, &original, semi, matches.data(), matches.size(), &count) != HD_TEXTURE_LOOKUP_FOUND || !count) return 0;
+                unsigned first = 255, last = 0;
+                for (size_t i = 0; i < count; ++i) {
+                    first = std::min<unsigned>(first, matches[i].key.palette_min);
+                    last = std::max<unsigned>(last, matches[i].key.palette_max);
+                }
+                if (last >= known) return 0;
+                if (!fit_fade(original, first, last, image->fade)) { ++session->diag.unlike_draws; return 0; }
+                ++session->diag.faded_draws;
+                query = original;       /* what the picture is made of stays the original's */
+            }
             lease.reset(new (std::nothrow) Lease);
             if (!lease) return 0;
             ++session->diag.matched_draws;

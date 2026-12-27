@@ -36,7 +36,7 @@ static int s_below;                     /* buffers one above the other, else sid
 #define BY(b) ((s_below ? (b) * 256 : 0) + s_down)
 
 /* A stand-in pack: 4x pictures for the scene's textures, one of the alpha
- * encodings each, or none. s_hd_turn changes every answer. */
+ * encodings each, or none; two in three are faded. s_hd_turn changes every answer. */
 static int s_hd, s_hd_turn, s_hd_asked;
 static int s_unchecked;                 /* nothing reads the mask bit back: opaque draws share batches */
 static int hd_picture(uint16_t tp, const int limits[4], GpuHdTextureImage *image) {
@@ -58,6 +58,11 @@ static int hd_picture(uint16_t tp, const int limits[4], GpuHdTextureImage *image
     image->cache_key = (uint64_t)kind; image->generation = 1;
     image->source_width = image->source_height = 256;
     image->alpha_mode = kind;
+    const int fade = (limits[1] + limits[2] + s_hd_turn) % 3;   /* also of neighbours with one picture */
+    for (int c = 0; fade && c < 3; ++c) {
+        image->fade.gain[c] = -0.25f * (float)(fade + (c == s_hd_turn % 3));
+        image->fade.lift[c] = fade == 2 ? 0.2f * (float)c : 0.0f;
+    }
     return 1;
 }
 

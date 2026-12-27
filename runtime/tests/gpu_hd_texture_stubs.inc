@@ -26,4 +26,10 @@ void gpu_hd_textures_reset_tracking(void) {}
 void gpu_hd_textures_restage(void) {}
 void gpu_hd_textures_bind_vram(const uint16_t* vram) { (void)vram; }
 void gpu_hd_textures_suppress_dumps(int on) { (void)on; }
+void gpu_hd_textures_ask_palettes(int x, int y, int w, int h, const uint16_t* words, GpuHdPaletteNote note) {
+    (void)x; (void)y; (void)w; (void)h; (void)words; (void)note;
+}
+void gpu_hd_textures_set_palette_original(int x, int y, int count, const uint16_t* original) {
+    (void)x; (void)y; (void)count; (void)original;
+}
 #endif

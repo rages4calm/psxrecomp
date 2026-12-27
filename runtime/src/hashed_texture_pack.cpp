@@ -142,7 +142,7 @@ uint64_t palette_hash(const HdTextureDrawQuery& q, unsigned first, unsigned last
     /* Compatibility with the pinned upstream behavior: range length is used,
      * but min does not offset the hashed palette pointer. */
     valid = true;
-    return hashed_texture_hash_words_le(q.vram + q.clut_y * 1024 + q.clut_x, count);
+    return hashed_texture_hash_words_le((q.clut_words ? q.clut_words : q.vram) + q.clut_y * 1024 + q.clut_x, count);
 }
 
 struct Entry { HashedTextureKey key{}; std::string path; bool ambiguous = false, overlay = false, retired = false; };
@@ -1193,7 +1193,7 @@ int hashed_texture_pack_match_parts(HashedTexturePack* p, const HdTextureDrawQue
     try {
         for (const auto& c : p->match_cache) {
             const auto& a = c.query;
-            if (c.st == (st != 0) && a.vram == q->vram && a.page_x == q->page_x && a.page_y == q->page_y &&
+            if (c.st == (st != 0) && a.vram == q->vram && a.clut_words == q->clut_words && a.page_x == q->page_x && a.page_y == q->page_y &&
                 a.depth == q->depth && a.clut_x == q->clut_x && a.clut_y == q->clut_y &&
                 a.u_first == q->u_first && a.u_last == q->u_last && a.v_first == q->v_first && a.v_last == q->v_last) {
                 if (c.results.size() > capacity) return HD_TEXTURE_LOOKUP_ERROR;

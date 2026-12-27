@@ -483,6 +483,82 @@ static void extra_root_scene(const char* root) {
     gpu_hd_textures_shutdown();
 }
 
+/* A picture through a fade of its palette: its own colours, darker, with
+ * nothing sent to the graphics card for it. */
+static uint16_t fade_palette[16];
+static int fade_original(int x,int y,int count,const uint16_t* live,uint16_t* original) {
+    (void)live;
+    if(x!=0 || y!=300 || count!=16) return 0;
+    memcpy(original,fade_palette,sizeof(fade_palette)); return 1;
+}
+static void fade_upload(int bright) {   /* of 16 */
+    uint16_t live[16];
+    for(int i=0;i<16;++i) {
+        const int c=fade_palette[i];
+        live[i]=(uint16_t)((c&31)*bright/16|((c>>5&31)*bright/16)<<5|((c>>10&31)*bright/16)<<10);
+    }
+    gr_vram_transfer_in(0,300,16,1,live);
+}
+static void fade_scene(const char* root) {
+    static const uint16_t page=8u;      /* 4bpp */
+    static uint16_t texels[4*4];
+    static uint8_t bright[64*64*4];
+    char error[512]={0};
+    for(int i=0;i<16;++i) {texels[i]=(uint16_t)(0x3210+i*0x1111);fade_palette[i]=(uint16_t)(0x0421*(i*2+1));}
+    HashedTextureKey key={0};key.source_hash=hashed_texture_hash_words_le(texels,16);
+    key.source_width_words=4;key.source_height=4;key.width=8;key.height=4;
+    key.kind=HASHED_TEXTURE_UPLOAD;key.depth=HD_TEXTURE_DEPTH_4BPP;
+    key.palette_max=15;key.palette_hash=hashed_texture_hash_words_le(fade_palette,16);
+    part_png(root,&key,8,8,3);          /* the left half; the right one stays the game's */
+    gpu_hd_textures_shutdown();
+    check(gpu_hd_textures_configure(root,1,0,error,sizeof(error)),"fade session opens");
+    gpu_hd_textures_set_palette_source(fade_original);
+    state();gr_vram_transfer_in(512,0,4,4,texels);fade_upload(16);
+    int seen=0;
+    for(int i=0;i<2000 && !seen;++i) {
+        gr_fill_rect(0,0,16,16,0);
+        gr_draw_textured_rect(0,0,16,4,0,0,0,300,page);gr_draw_textured_rect(0,8,8,4,0,0,0,300,page);
+        gl_renderer_render_thread_frame_boundary();capture();
+        seen=sample(0,0)[0]==255 && sample(4,0)[2]==255 && sample(0,32)[0]==255;
+        if(!seen) SDL_Delay(1);
+    }
+    check(seen,"the picture in full light");
+    memcpy(bright,pixels,sizeof(bright));
+    GpuHdTextureDiag before,after;gpu_hd_textures_get_diag(&before);
+    int wrong=0,worst=0,native=0;
+    for(int f=15;f>0;--f) {
+        fade_upload(f);gr_fill_rect(0,0,16,16,0);
+        gr_draw_textured_rect(0,0,16,4,0,0,0,300,page);gr_draw_textured_rect(0,8,8,4,0,0,0,300,page);
+        gl_renderer_render_thread_frame_boundary();capture();
+        for(int i=0;i<64*64;++i) for(int c=0;c<3;++c) {
+            const int d=abs(pixels[i*4+c]-bright[i*4+c]*f/16);
+            if(d>worst) worst=d;
+            wrong+=d>14;                /* the game's own rounding, 1.5 of 31 */
+        }
+        uint16_t word[2];gr_vram_transfer_out(1,0,2,1,word);
+        native+=word[0]==vram[300*1024+1] && word[1]==vram[300*1024+2];
+    }
+    gpu_hd_textures_get_diag(&after);
+    printf("fade: worst %d of 255, %llu faded draws\n",worst,(unsigned long long)(after.faded_draws-before.faded_draws));
+    check(!wrong,"every step is the picture in that light");
+    check(native==15,"guest VRAM has the game's own faded texels");
+    check(after.faded_draws>=before.faded_draws+30 && after.gl_uploads==before.gl_uploads &&
+          after.composition_builds==before.composition_builds,"a fade sends no pictures to the graphics card");
+    /* Two lights of one picture in one frame, the palette written in between. */
+    gr_fill_rect(0,0,16,16,0);
+    fade_upload(16);gr_draw_textured_rect(0,8,4,4,0,0,0,300,page);
+    fade_upload(4);gr_draw_textured_rect(4,8,4,4,0,0,0,300,page);
+    fade_upload(16);gr_draw_textured_rect(8,8,4,4,0,0,0,300,page);
+    gl_renderer_render_thread_frame_boundary();capture();
+    check(sample(0,32)[0]==255 && sample(32,32)[0]==255 && abs(sample(16,32)[0]-64)<=14 && sample(16,32)[1]==0,
+          "each draw in the light it was drawn in");
+    gpu_hd_textures_set_palette_source(NULL);
+    fade_upload(8);gr_fill_rect(0,0,16,16,0);gr_draw_textured_rect(0,8,8,4,0,0,0,300,page);
+    gl_renderer_render_thread_frame_boundary();capture();
+    check(sample(4,32)[0]>0 && sample(4,32)[0]==sample(4,32)[1],"without a palette source the original texels");
+    gpu_hd_textures_shutdown();
+}
+
 static void cache_pressure_scene(const char* root) {
     uint16_t pressure_words[16]; for(int i=0;i<16;++i) pressure_words[i]=0x1234;
     HashedTextureKey key={0}; key.kind=HASHED_TEXTURE_UPLOAD;key.depth=HD_TEXTURE_DEPTH_16BPP;
@@ -866,6 +942,10 @@ int main(int argc,char** argv) {
     gpu_hd_textures_shutdown();
     gl_renderer_set_frame_generation(0);
     extra_root_scene(argv[1]);
+    fade_scene(argv[1]);
+    gl_renderer_render_thread_stop();
+    fade_scene(argv[1]);
+    check(gl_renderer_render_thread_start(2),"render thread again");
     check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"HD session restored for teardown checks");
     gl_renderer_render_thread_frame_boundary();
     state(); gr_fill_rect(224,96,4,1,0x5678);
