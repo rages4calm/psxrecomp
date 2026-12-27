@@ -153,10 +153,16 @@ Textures come from VRAM snapshots. When a frame uploads, copies, fills or draws
 over texels it has already used, the snapshot before that change is kept, up to
 three per frame. The native picture stays, with the reason counted, for: one
 buffer only, drawing on the shown buffer, sampling the frame's own picture, more
-VRAM changes than that, host texture banks, projected mod geometry, replacement
-textures and the software and Vulkan renderers. A title that installs its own
+VRAM changes than that, host texture banks, projected mod geometry and the
+software and Vulkan renderers. A title that installs its own
 presentation provider keeps it. `psx_mod_draw_interpolation_reason()` gives a
 title the current reason as a word, so its menu can say why nothing changes.
+
+With an HD texture pack each primitive keeps the replacement its native draw
+used, or the PS1's texels where that draw had none (not in the pack, still being
+decoded). Nothing is looked up or decoded again. When the renderer has dropped
+one of those pictures since (`PSX_HD_GL_CACHE_MIB`, another pack), the native
+picture stays and `replacement_textures` counts it.
 
 With the PGXP depth buffer on, the list is drawn with one too: the same
 triangles are tested, the buffer is cleared at the same places, seams are widened

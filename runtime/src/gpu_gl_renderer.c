@@ -4157,6 +4157,51 @@ static GLuint hd_gl_texture(const GpuHdTextureImage* image) {
     return texture->texture;
 }
 
+/* Which replacement each tagged primitive was drawn with, for a list that draws
+ * it again (presentation_list.c). The tag travels with the draw. */
+enum { HD_TAGS = 65536 };
+typedef struct HdTagged { PsxPresentationReplacement used; uint32_t tag; } HdTagged;
+static HdTagged *s_hd_tagged;               /* GL owner */
+static uint32_t s_hd_tag_drawn;             /* GL owner: the primitive being drawn, 0 = not tagged */
+static uint32_t s_hd_tag_last, s_hd_tag_next;   /* emulation thread */
+uint32_t psx_presentation_gpu_tag_draw(void) {
+    if (!s_hd_native_authority) return 0;
+    if (!++s_hd_tag_last) ++s_hd_tag_last;
+    if (rth_record_mode()) s_hd_tag_next = s_hd_tag_last;   /* goes into the recorded draw */
+    else s_hd_tag_drawn = s_hd_tag_last;
+    return s_hd_tag_last;
+}
+static uint32_t hd_tag_take(void) {
+    const uint32_t tag = s_hd_tag_next;
+    s_hd_tag_next = 0;
+    return tag;
+}
+static void hd_tag_note(const GpuHdTextureImage *image) {
+    if (!s_hd_tagged) s_hd_tagged = (HdTagged *)calloc(HD_TAGS, sizeof *s_hd_tagged);
+    if (!s_hd_tagged) return;
+    HdTagged *t = &s_hd_tagged[s_hd_tag_drawn % HD_TAGS];
+    memset(t, 0, sizeof *t);
+    t->tag = s_hd_tag_drawn;
+    if (!image->alpha_mode) return;
+    t->used.key = image->cache_key; t->used.generation = image->generation;
+    t->used.origin_u = image->origin_u; t->used.origin_v = image->origin_v;
+    t->used.source_width = image->source_width; t->used.source_height = image->source_height;
+    t->used.alpha_mode = image->alpha_mode;
+}
+int psx_presentation_gpu_tagged_replacement(uint32_t tag, PsxPresentationReplacement *out) {
+    if (!tag || !s_hd_tagged || s_hd_tagged[tag % HD_TAGS].tag != tag) return 0;
+    *out = s_hd_tagged[tag % HD_TAGS].used;
+    return 1;
+}
+/* The replacement's texture, kept from being the next one dropped; 0: gone. */
+static GLuint hd_gl_held(const PsxPresentationReplacement *r) {
+    const int i = r->alpha_mode ? hd_gl_find(r->key, r->generation) : -1;
+    if (i < 0) return 0;
+    s_hd_gl_cache[i].last_use = ++s_hd_gl_cache_clock;
+    return s_hd_gl_cache[i].texture;
+}
+int psx_presentation_gpu_replacement_held(const PsxPresentationReplacement *r) { return hd_gl_held(r) != 0; }
+
 /* Sampler units are program state, not batch state. This retains the old
  * per-batch writes for exact-output comparisons. */
 static int sampler_units_once_on(void) {
@@ -5333,6 +5378,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             else gpu_hd_textures_note_applied();
         }
     }
+    if (s_hd_tag_drawn) hd_tag_note(&hd);
     mark_prim_dirty(xs, ys, 3, 1 /* textured */);
 
     /* Append to the textured batch. Flush first if this prim's blend/mask/twin
@@ -5957,6 +6003,7 @@ static void glb_draw_textured_triangle(int x0,int y0,int u0,int v0,int x1,int y1
         sw_draw_textured_triangle(x0,y0,u0,v0,x1,y1,u1,v1,x2,y2,u2,v2,cx,cy,tp);
         native_draw_end(faithful);
     }
+    s_hd_tag_drawn = 0;
     precise_consumed();
 }
 static void glb_draw_shaded_textured_triangle(int x0,int y0,int u0,int v0,uint32_t c0,int x1,int y1,int u1,int v1,uint32_t c1,int x2,int y2,int u2,int v2,uint32_t c2,uint16_t cx,uint16_t cy,uint16_t tp,int raw){
@@ -5974,6 +6021,7 @@ static void glb_draw_shaded_textured_triangle(int x0,int y0,int u0,int v0,uint32
         sw_draw_shaded_textured_triangle(x0,y0,u0,v0,c0,x1,y1,u1,v1,c1,x2,y2,u2,v2,c2,cx,cy,tp,raw);
         native_draw_end(faithful);
     }
+    s_hd_tag_drawn = 0;
     precise_consumed();
 }
 static void glb_draw_flat_rect(int x,int y,int w,int h,uint16_t c){
@@ -5996,6 +6044,7 @@ static void glb_draw_textured_rect(int x,int y,int w,int h,int u,int v,uint16_t 
         sw_draw_textured_rect(x,y,w,h,u,v,cx,cy,tp);
         native_draw_end(faithful);
     }
+    s_hd_tag_drawn = 0;
 }
 static void glb_draw_textured_rect_scaled(int x,int y,int w,int h,int u0,int v0,int u1,int v1,uint16_t cx,uint16_t cy,uint16_t tp){
     const int native_required = cpu_raster_required();
@@ -6008,6 +6057,7 @@ static void glb_draw_textured_rect_scaled(int x,int y,int w,int h,int u0,int v0,
         sw_draw_textured_rect_scaled(x,y,w,h,u0,v0,u1,v1,cx,cy,tp);
         native_draw_end(faithful);
     }
+    s_hd_tag_drawn = 0;
 }
 static void glb_draw_line(int x0,int y0,int x1,int y1,uint16_t c){
     if (cpu_raster_required()) {
@@ -12564,7 +12614,7 @@ static void rtb_draw_textured_triangle(int x0, int y0, int u0, int v0, int x1, i
                                        int x2, int y2, int u2, int v2,
                                        uint16_t cx, uint16_t cy, uint16_t tp) {
     RTH_DIRECT_OR(RTH_REC(RTH_TEX_TRI, rth_prim_flags(), x0, y0, u0, v0, x1, y1, u1, v1,
-                          x2, y2, u2, v2, cx, cy, tp));
+                          x2, y2, u2, v2, cx, cy, tp, (int32_t)hd_tag_take()));
     glb_draw_textured_triangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2, cx, cy, tp);
 }
 static void rtb_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0, uint32_t c0,
@@ -12573,7 +12623,7 @@ static void rtb_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0, ui
                                               uint16_t cx, uint16_t cy, uint16_t tp, int raw) {
     RTH_DIRECT_OR(RTH_REC(RTH_SHADED_TEX_TRI, rth_prim_flags(),
                           x0, y0, u0, v0, (int32_t)c0, x1, y1, u1, v1, (int32_t)c1,
-                          x2, y2, u2, v2, (int32_t)c2, cx, cy, tp, raw));
+                          x2, y2, u2, v2, (int32_t)c2, cx, cy, tp, raw, (int32_t)hd_tag_take()));
     glb_draw_shaded_textured_triangle(x0, y0, u0, v0, c0, x1, y1, u1, v1, c1,
                                       x2, y2, u2, v2, c2, cx, cy, tp, raw);
 }
@@ -12583,13 +12633,14 @@ static void rtb_draw_flat_rect(int x, int y, int w, int h, uint16_t c) {
 }
 static void rtb_draw_textured_rect(int x, int y, int w, int h, int u, int v,
                                    uint16_t cx, uint16_t cy, uint16_t tp) {
-    RTH_DIRECT_OR(RTH_REC(RTH_TEX_RECT, rth_prim_flags(), x, y, w, h, u, v, cx, cy, tp));
+    RTH_DIRECT_OR(RTH_REC(RTH_TEX_RECT, rth_prim_flags(), x, y, w, h, u, v, cx, cy, tp,
+                          (int32_t)hd_tag_take()));
     glb_draw_textured_rect(x, y, w, h, u, v, cx, cy, tp);
 }
 static void rtb_draw_textured_rect_scaled(int x, int y, int w, int h, int u0, int v0, int u1, int v1,
                                           uint16_t cx, uint16_t cy, uint16_t tp) {
     RTH_DIRECT_OR(RTH_REC(RTH_TEX_RECT_SCALED, rth_prim_flags(), x, y, w, h, u0, v0, u1, v1,
-                          cx, cy, tp));
+                          cx, cy, tp, (int32_t)hd_tag_take()));
     glb_draw_textured_rect_scaled(x, y, w, h, u0, v0, u1, v1, cx, cy, tp);
 }
 static void rtb_draw_line(int x0, int y0, int x1, int y1, uint16_t c) {
@@ -12851,11 +12902,13 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
                                   v[6], v[7], (uint32_t)v[8]);
         break;
     case RTH_TEX_TRI:
+        s_hd_tag_drawn = (uint32_t)v[15];
         glb_draw_textured_triangle(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7],
                                    v[8], v[9], v[10], v[11],
                                    (uint16_t)v[12], (uint16_t)v[13], (uint16_t)v[14]);
         break;
     case RTH_SHADED_TEX_TRI:
+        s_hd_tag_drawn = (uint32_t)v[19];
         glb_draw_shaded_textured_triangle(v[0], v[1], v[2], v[3], (uint32_t)v[4],
                                           v[5], v[6], v[7], v[8], (uint32_t)v[9],
                                           v[10], v[11], v[12], v[13], (uint32_t)v[14],
@@ -12863,10 +12916,12 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
         break;
     case RTH_FLAT_RECT: glb_draw_flat_rect(v[0], v[1], v[2], v[3], (uint16_t)v[4]); break;
     case RTH_TEX_RECT:
+        s_hd_tag_drawn = (uint32_t)v[9];
         glb_draw_textured_rect(v[0], v[1], v[2], v[3], v[4], v[5],
                                (uint16_t)v[6], (uint16_t)v[7], (uint16_t)v[8]);
         break;
     case RTH_TEX_RECT_SCALED:
+        s_hd_tag_drawn = (uint32_t)v[11];
         glb_draw_textured_rect_scaled(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7],
                                       (uint16_t)v[8], (uint16_t)v[9], (uint16_t)v[10]);
         break;

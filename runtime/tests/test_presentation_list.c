@@ -50,6 +50,24 @@ void gl_renderer_post_picture_between(const GlPostPicture *a, const GlPostPictur
     between[0] = *a; between[1] = *b; between_t = t;
 }
 
+/* The pack: what the next draws use, by tag, and whether it is still there. */
+static int pack, held = 1;
+static uint32_t tags;
+static PsxPresentationReplacement tagged[256];
+uint32_t psx_presentation_gpu_tag_draw(void) {
+    if (!pack) return 0;
+    ++tags;
+    memset(&tagged[tags % 256], 0, sizeof *tagged);
+    tagged[tags % 256].key = (uint64_t)pack; tagged[tags % 256].alpha_mode = pack == 9 ? 0 : 1;
+    return tags;
+}
+int psx_presentation_gpu_tagged_replacement(uint32_t tag, PsxPresentationReplacement *out) {
+    if (tags - tag >= 256) return 0;
+    *out = tagged[tag % 256];
+    return 1;
+}
+int psx_presentation_gpu_replacement_held(const PsxPresentationReplacement *r) { return held && r->key; }
+
 static PsxPresentationProvider provide;
 static PsxPresentationPrepareFn prepare;
 static PsxPresentationTriangle tris[64];
@@ -548,13 +566,30 @@ int main(void) {
     assert(psx_draw_list_stats_json(json, sizeof json));
     assert(strstr(json, "\"blended\":2,\"moved\":0,\"no_partner\":2,\"joined\":2,"));
 
-    /* Replacement textures stay native, and the title can ask why. */
-    flip(); flip();
-    psx_draw_list_vblank(PSX_DRAW_LIST_UNSUPPORTED);
-    flip(); picture(10, 0); (void)vblank(PSX_DRAW_LIST_UNSUPPORTED);
+    /* HD replacements: each textured draw keeps the one it was drawn with
+     * (pack 9: not in it), and the title can ask why when one was dropped. */
+    for (int i = 0; i < 3; ++i) {
+        flip(); begin_list();
+        for (int k = 0; k < 3; ++k) {
+            const int uv[4] = { 0, 0, 8, 8 };
+            pack = k == 1 ? 9 : 5 + k;
+            psx_mod_draw_owner_range(OT + 64 + (uint32_t)k * 40, OT + 104 + (uint32_t)k * 40, 7 + (uint64_t)k, 0);
+            cmd->command(OT + 64 + (uint32_t)k * 40, 0x64);
+            draw->rect(&state, 10 + k * 20 + i * 10, back_y(), 8, 8, uv, 0x808080u, 640, 0, 10);
+        }
+        cmd->list(0);
+        pack = 0;
+        held = i < 2;
+        const int first = vblank(0), second = vblank(0);
+        assert(!first && second == (i == 1));
+        if (i != 1) continue;
+        assert(tri_count == 8 && left(1) == 15.0f && mats[tris[0].resource].replacement.alpha_mode == 0);
+        assert(mats[tris[2].resource].replacement.key == 5 && mats[tris[3].resource].replacement.key == 5);
+        assert(mats[tris[4].resource].replacement.alpha_mode == 0 && mats[tris[6].resource].replacement.key == 7);
+    }
     assert(!strcmp(psx_mod_draw_interpolation_reason(), "replacement_textures"));
-    flip(); picture(10, 0); (void)vblank(PSX_DRAW_LIST_UNSUPPORTED);
-    psx_draw_list_vblank(0);
+    held = 1;
+    flip(); picture(10, 0); (void)vblank(0);
     flip(); picture(10, 0); (void)vblank(0);
     assert(!strcmp(psx_mod_draw_interpolation_reason(), "none"));
     flip(); picture(200, 0); (void)vblank(0);

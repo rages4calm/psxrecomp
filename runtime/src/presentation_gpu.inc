@@ -775,6 +775,9 @@ static int pgpu_validate(const PsxPresentationTriangle *tri,uint32_t count,
             m->clip[2]>=VRAM_W || m->clip[3]>=VRAM_H ||
             ((m->flags&PSX_PRESENTATION_TEXTURED) && (!pgpu_version(m->texture_version) ||
                 ((m->texpage>>7)&3)==3 || m->clut_x>=VRAM_W || m->clut_y>=VRAM_H)))return 0;
+        if(m->replacement.alpha_mode && (!(m->flags&PSX_PRESENTATION_TEXTURED) || m->replacement.alpha_mode<0 ||
+            m->replacement.alpha_mode>5 || !m->replacement.source_width || !m->replacement.source_height ||
+            !(i && tri[i-1].resource==tri[i].resource) && !hd_gl_held(&m->replacement)))return 0;
         for(unsigned j=0;j<4;++j)if(m->uv_limits[j]>255)return 0;
         if((tri[i].flags&PSX_PRESENTATION_DEPTH_TEST) &&
             (m->semi>=0 || !(tri[i].flags&PSX_PRESENTATION_DEPTH)))return 0;
@@ -813,6 +816,12 @@ static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle 
         out[18]=(m->semi<0?0:m->semi+1)+((m->flags&PSX_PRESENTATION_DITHER)?8:0);
         out[19]=(tri->flags&PSX_PRESENTATION_AFFINE_UV)?0:(float)v->reciprocal_z;
         out[20]=(float)m->texture_window;out[26]=s_tex_lod?m->filter:m->filter&~PSX_PRESENTATION_FILTER_LOD;
+        if(m->replacement.alpha_mode) {
+            const PsxPresentationReplacement *r=&m->replacement;
+            out[21]=(float)r->origin_u;out[22]=(float)r->origin_v;
+            out[23]=(float)r->source_width;out[24]=(float)r->source_height;
+            out[25]=(float)r->alpha_mode;
+        }
     }
 }
 static void pgpu_geometry_vertices(float *vertices,const PsxPresentationTriangle *tri,const PsxPresentationMaterial *m) {
@@ -867,6 +876,19 @@ static int pgpu_same_place(const PsxPresentationMaterial *a,const PsxPresentatio
     return !(a->flags&PSX_PRESENTATION_PLACED) || (a->place_x==b->place_x &&
         a->scale_x==b->scale_x && a->center_x==b->center_x);
 }
+/* One texture per draw call, as the native renderer's batches have it. */
+static int pgpu_same_replacement(const PsxPresentationMaterial *a,const PsxPresentationMaterial *b) {
+    const PsxPresentationReplacement *r=&a->replacement,*q=&b->replacement;
+    return !r->alpha_mode==!q->alpha_mode && r->key==q->key && r->generation==q->generation;
+}
+static void pgpu_bind_textures(const PsxPresentationMaterial *m) {
+    const PgpuVersion *version=pgpu_version(m->texture_version);
+    if(m->replacement.alpha_mode) {
+        p_glActiveTexture(PSXGL_TEXTURE0+2);glBindTexture(GL_TEXTURE_2D,hd_gl_held(&m->replacement));
+    }
+    p_glActiveTexture(PSXGL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,version->tex);
+    p_glActiveTexture(PSXGL_TEXTURE0+1);glBindTexture(GL_TEXTURE_2D,version->tex);
+}
 /* The triangles from the first one on that the depth buffer tests together. */
 enum { PGPU_RUN = TEXBATCH_MAXV / 3 };
 static float s_pgpu_run[TEXBATCH_MAXV * TEXV];
@@ -879,7 +901,8 @@ static uint32_t pgpu_run_length(const PsxPresentationTriangle *tri,uint32_t coun
         if(!(tri[n].flags&PSX_PRESENTATION_DEPTH_TEST) ||
             (tri[n].flags&(PSX_PRESENTATION_DEPTH_RUN|PSX_PRESENTATION_DEPTH_CLEAR)) ||
             ((next->flags^m->flags)&kind) || memcmp(next->clip,m->clip,sizeof m->clip) ||
-            next->texture_version!=m->texture_version || !pgpu_same_place(next,m))break;
+            next->texture_version!=m->texture_version || !pgpu_same_place(next,m) ||
+            !pgpu_same_replacement(next,m))break;
     }
     return n;
 }
@@ -969,10 +992,8 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             p_glUseProgram(textured?s_pgpu_tex_prog:s_pgpu_geo_prog);
             pgpu_place(s_pgpu_place[textured],place[textured],m);
             if(textured) {
-                const PgpuVersion *version=pgpu_version(m->texture_version);
                 p_glUniform1i(s_pgpu_maskset,mask);p_glUniform1i(s_pgpu_semimode,0);
-                p_glActiveTexture(PSXGL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,version->tex);
-                p_glActiveTexture(PSXGL_TEXTURE0+1);glBindTexture(GL_TEXTURE_2D,version->tex);
+                pgpu_bind_textures(m);
             }
             p_glBindVertexArray(textured?s_pgpu_tex_vao:s_pgpu_geo_vao);
             p_glBindBuffer(PSXGL_ARRAY_BUFFER,textured?s_pgpu_tex_vbo:s_pgpu_geo_vbo);
@@ -994,16 +1015,14 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
                         next->texture_version!=m->texture_version ||
                         ((next->flags^m->flags)&PSX_PRESENTATION_MASK_SET) || memcmp(next->clip,m->clip,sizeof m->clip) ||
                         (s_bcls_on && ((tri[i+batch].flags^tri[i].flags)&PSX_PRESENTATION_DEPTH)) ||
-                        !pgpu_same_place(next,m))break;
+                        !pgpu_same_place(next,m) || !pgpu_same_replacement(next,m))break;
                     pgpu_texture_vertices(vertices+batch*3*TEXV,&tri[i+batch],next);
                     pgpu_depth_vertices(vertices+batch*3*TEXV,&tri[i+batch],next);++batch;
                 }
             }
             p_glUseProgram(s_pgpu_tex_prog);pgpu_place(s_pgpu_place[1],place[1],m);
             p_glUniform1i(s_pgpu_maskset,mask);p_glUniform1i(s_pgpu_semimode,m->semi<0?0:m->semi);
-            const PgpuVersion *version=pgpu_version(m->texture_version);
-            p_glActiveTexture(PSXGL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,version->tex);
-            p_glActiveTexture(PSXGL_TEXTURE0+1);glBindTexture(GL_TEXTURE_2D,version->tex);
+            pgpu_bind_textures(m);
             p_glBindVertexArray(s_pgpu_tex_vao);p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_pgpu_tex_vbo);
             p_glBufferData(PSXGL_ARRAY_BUFFER,batch*3*TEXV*sizeof(float),vertices,PSXGL_STREAM_DRAW);
             if(!needs_stencil && m->semi<0) {

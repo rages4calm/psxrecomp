@@ -30,6 +30,14 @@ enum {
     PSX_PRESENTATION_DEPTH_RUN = 64, PSX_PRESENTATION_DEPTH_CLEAR = 128,
     PSX_PRESENTATION_GAME_LIST = 256
 };
+/* The HD replacement a native draw used, OpenGL: its place in the renderer's
+ * cache and what the vertices carry. alpha_mode 0: none, the PS1's texels. */
+typedef struct PsxPresentationReplacement {
+    uint64_t key, generation;
+    int32_t origin_u, origin_v;
+    uint32_t source_width, source_height;
+    int32_t alpha_mode, reserved;
+} PsxPresentationReplacement;
 typedef struct PsxPresentationMaterial {
     uint64_t texture_version; /* retained immutable native-word texture */
     uint32_t flags, texture_window;
@@ -43,7 +51,18 @@ typedef struct PsxPresentationMaterial {
      * The clip is in placed coordinates. Unused otherwise. */
     int16_t place_x;
     float scale_x, center_x;
+    PsxPresentationReplacement replacement; /* zero: none */
 } PsxPresentationMaterial;
+
+/* Emulation thread, right before a textured primitive is drawn: a number for
+ * it, or 0 when no pack is in use and there is nothing to ask later. */
+uint32_t psx_presentation_gpu_tag_draw(void);
+/* GL owner, once that primitive has been drawn: what it was drawn with. The
+ * last 65536 are kept; 0 for one that is not. */
+int psx_presentation_gpu_tagged_replacement(uint32_t tag, PsxPresentationReplacement *out);
+/* GL owner: the renderer still holds this picture. It drops old ones when its
+ * budget is full, and all of them when the pack changes. */
+int psx_presentation_gpu_replacement_held(const PsxPresentationReplacement *replacement);
 
 /* Source-geometry integration for OpenGL and Vulkan. Calls serialize with
  * the renderer owner. Vulkan records the copy inline in native command order.

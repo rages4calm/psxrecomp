@@ -10,6 +10,9 @@
  *   - the private target is no larger than the picture, also with a graphics card
  *     whose largest surface is, and says so when there is no room for it
  *   - what may glow and how deep it is, for post effects, as in the native one
+ *   - with HD replacements: each primitive has the one its native draw had, also
+ *     when the pack answers something else by then, and none is asked for again;
+ *     a picture whose replacement was dropped is not drawn at all
  * Original source-owned scene; no retail payload. */
 #define main rt_fixture_main
 #include "test_gl_render_thread.c"
@@ -29,6 +32,32 @@ static int s_down;                      /* the first buffer starts at this line 
 static int s_below;                     /* buffers one above the other, else side by side */
 #define BX(b) (s_below ? 0 : (b) * W)
 #define BY(b) ((s_below ? (b) * 256 : 0) + s_down)
+
+/* A stand-in pack: 4x pictures for the scene's textures, one of the alpha
+ * encodings each, or none. s_hd_turn changes every answer. */
+static int s_hd, s_hd_turn, s_hd_asked;
+static int s_unchecked;                 /* nothing reads the mask bit back: opaque draws share batches */
+static int hd_picture(uint16_t tp, const int limits[4], GpuHdTextureImage *image) {
+    enum { SIDE = 1024, KINDS = 6 };
+    static uint32_t *pixels[KINDS];
+    ++s_hd_asked;
+    const int kind = (limits[0] + limits[1] + (tp >> 7 & 3) + s_hd_turn) % KINDS;
+    if (!kind) return 0;                    /* not in the pack: the PS1's texels */
+    if (!pixels[kind]) {
+        pixels[kind] = (uint32_t *)malloc(SIDE * SIDE * 4);
+        for (int y = 0; y < SIDE; ++y) for (int x = 0; x < SIDE; ++x) {
+            const uint32_t n = ((uint32_t)x * 2654435761u ^ (uint32_t)y * 40503u) + (uint32_t)kind * 77777u;
+            const uint32_t a = (n >> 13 & 15) == 0 ? 0 : (n >> 17 & 3) == 0 ? 128 : 255;
+            pixels[kind][y * SIDE + x] = (n >> 8 & 0xFFFFFF) | a << 24;
+        }
+    }
+    image->rgba = (const uint8_t *)pixels[kind];
+    image->width = image->height = SIDE; image->stride = SIDE * 4;
+    image->cache_key = (uint64_t)kind; image->generation = 1;
+    image->source_width = image->source_height = 256;
+    image->alpha_mode = kind;
+    return 1;
+}
 
 static void cmd(int opcode, int named) {
     const uint32_t at = OT_BASE + 64u * (uint32_t)s_packet++;
@@ -53,9 +82,10 @@ static void solid(int bx, int by, const float p[6], const float z[3], const uint
     gr_set_precise_triangle(1, at[0], at[1], at[2], at[3], at[4], at[5]);
     gr_set_depth_triangle(1, z[0], z[1], z[2]);
     if (textured) {
+        const int u = s_hd ? (int)z[1] / 500 % 5 : 0;       /* neighbours with other replacements */
         gr_set_perspective_triangle(1, 1024 / z[0], 1024 / z[1], 1024 / z[2]);
         cmd(0x34, 1);
-        gr_draw_shaded_textured_triangle(PX(0), 0, 0, c[0], PX(1), 63, 4, c[1], PX(2), 8, 63, c[2], 704, 256, 0x000B, 0);
+        gr_draw_shaded_textured_triangle(PX(0), u, 0, c[0], PX(1), 63, 4, c[1], PX(2), 8, 63, c[2], 704, 256, 0x000B, 0);
     } else { cmd(0x30, 1); gr_draw_gouraud_triangle(PX(0), c[0], PX(1), c[1], PX(2), c[2]); }
     gr_set_perspective_triangle(0, 0, 0, 0);
 }
@@ -145,7 +175,7 @@ static void picture(int m) {
     gr_set_semi_transparency(0, 0);
     mask_bits(1, 0);
     cmd(0x60, 1); gr_draw_flat_rect(bx + 240, by + 150, 20, 20, 0x4210);
-    mask_bits(0, 1);
+    mask_bits(0, !s_unchecked);
     cmd(0x60, 1); gr_draw_flat_rect(bx + 230, by + 145, 50, 40, 0x7FE0);
     mask_bits(0, 0);
     /* The same texels uploaded twice in one frame, each drawn from. */
@@ -340,6 +370,14 @@ static uint64_t run(int on, int wide, int scale, int threaded) {
             check(fbo != 0, "wide surface");
             compare("wide replay equals native", fbo, 0, 0, WIDE);
         } else compare("replay equals native", s_hr_fbo, BX(s_buf), BX(s_buf), W);
+        if (s_hd) {                         /* what the pack says by now does not matter */
+            const int asked = s_hd_asked;
+            ++s_hd_turn;
+            check(psx_draw_list_write_png("motion.png", 1.0) && s_hd_asked == asked, "no replacement is looked up again");
+            --s_hd_turn;
+            if (!wide) compare("replay keeps each draw's replacement", s_hr_fbo, BX(s_buf), BX(s_buf), W);
+            check(strstr(stats, "\"replacement_textures\":0") != NULL, "no picture refused for its replacements");
+        }
         if (s_post && !wide) compare_post_inputs();
         check(psx_draw_list_write_png("motion.png", 0.5), "picture at t = 0.5");
         const int x = wide ? 0 : BX(s_buf), w = wide ? WIDE : W;
@@ -403,6 +441,44 @@ static void no_room(void) {
         psx_draw_list_vblank(0);
     }
 }
+/* The renderer dropped the pictures of a list: native, and the reason. */
+static void dropped(void) {
+    s_wide_on = 0; s_res = 2; s_buf = 0;
+    gl_renderer_step_internal_scale_now(s_res);
+    gr_wide_disable_target(); gr_wide_configure(0, 0);
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
+    psx_draw_list_vblank(0);
+    for (int f = 0; f < 4; ++f) { picture(f * 10); vblank(); vblank(); flip(); }
+    check(psx_draw_list_write_png("motion.png", 0.5), "a picture with its replacements");
+    gl_renderer_clear_hd_texture_cache();
+    check(!psx_draw_list_write_png("motion.png", 0.5), "no picture without them");
+    check(!strcmp(psx_mod_draw_interpolation_reason(), "replacement_textures"), "the reason says so");
+    for (int f = 4; f < 7; ++f) { picture(f * 10); vblank(); vblank(); flip(); }
+    check(psx_draw_list_write_png("motion.png", 0.5), "drawn again, it goes on");
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF);
+    psx_draw_list_vblank(0);
+}
+static void replacements(void) {
+    s_hd = 1; test_hd_image = hd_picture;
+    gl_renderer_set_hd_texture_mode(1);
+    for (s_hd_turn = 0; s_hd_turn < 6; ++s_hd_turn)     /* every encoding on every primitive */
+        for (int wide = 0; wide < 2; ++wide) {
+            s_unchecked = wide ^ (s_hd_turn & 1);
+            both(wide, s_hd_turn & 1 ? 4 : 1, s_hd_turn / 2 & 1);
+        }
+    s_unchecked = 0;
+    gr_set_texture_filter(1);
+    both(0, 4, 0);
+    gr_set_texture_filter(0);
+    s_hd_turn = 0;
+    gl_renderer_set_pgxp_depth(1);
+    for (s_deep = 1; s_deep < 3; ++s_deep) both(0, 4, s_deep - 1);
+    s_deep = 0;
+    gl_renderer_set_pgxp_depth(0);
+    dropped();
+    gl_renderer_set_hd_texture_mode(0);
+    s_hd = 0; test_hd_image = NULL;
+}
 #ifndef MOTION_FIXTURE_ONLY             /* test_gl_post_picture.c draws with it */
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
@@ -441,6 +517,7 @@ int main(void) {
     s_down = 0;
     gl_renderer_set_dithering(1);
     no_room();
+    replacements();
     const int max_dim = s_gl_max_dim;
     s_gl_max_dim = 2048;                    /* less than all of VRAM at 4x */
     for (int wide = 0; wide < 2; ++wide) both(wide, 4, 0);

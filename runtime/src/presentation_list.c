@@ -54,6 +54,7 @@ typedef struct Draw {
     float x[3], y[3], q[3], u[3], v[3];
     uint32_t color[3];
     uint32_t material;
+    uint32_t replacement;           /* recorded: the draw's tag; handed over: 1 + its replacement */
     uint8_t shape, where, precise, perspective;
     int16_t shift, clip0, clip1;    /* native-wide: view shift, inclusive columns */
     uint8_t stretch;                /* native-wide backdrop: 0, 1, 2 (edges only) */
@@ -94,6 +95,8 @@ typedef struct Frame {
     Draw *draws;
     Command *commands;
     Material *materials;
+    PsxPresentationReplacement *replacements;   /* GL owner */
+    uint32_t replacement_count, replacement_room;
     uint32_t draw_count, draw_room, command_count, command_room, material_count, material_room;
     uint64_t version[EPOCHS];
     uint32_t epoch;
@@ -572,6 +575,7 @@ static void tap_triangle(const GrDrawState *s, const int x[3], const int y[3], c
             frame_drop(WHY_FEEDBACK);
             return;
         }
+        d.replacement = psx_presentation_gpu_tag_draw();
         m.filter |= (uint8_t)(ends * PSX_PRESENTATION_FILTER_END_U);
     } else if (gouraud && s->dither) m.flags |= PSX_PRESENTATION_DITHER;
     draw_push(&d, &m);
@@ -597,6 +601,7 @@ static void tap_rect(const GrDrawState *s, int x, int y, int w, int h, const int
             frame_drop(WHY_FEEDBACK);
             return;
         }
+        d.replacement = psx_presentation_gpu_tag_draw();
         quad_push(x, y, w, h, shifted, c, d, &m);
         return;
     }
@@ -743,7 +748,6 @@ static void frame_begin(void) {
     R.ended = WHY_NONE;
     memset(R.sampled, 0, sizeof R.sampled);
     if (!R.have_target) { R.ended = WHY_NO_TARGET; count_why(WHY_NO_TARGET); return; }
-    if (R.flags & PSX_DRAW_LIST_UNSUPPORTED) { R.ended = WHY_TEXTURES; count_why(WHY_TEXTURES); return; }
     for (unsigned i = 0; i < FRAMES; ++i) {
         Frame *f = &s_frames[i];
         if (atomic_load(&f->state) != FRAME_FREE) continue;
@@ -825,11 +829,34 @@ static void show_frame(Frame *f) {
     G.shown = f;
     if (G.next == f) G.next = NULL;
 }
+/* The HD replacement of each draw is the one its native draw used: what the
+ * residency and the decoder say now may be something else. */
+static int find_replacements(Frame *f) {
+    f->replacement_count = 0;
+    for (uint32_t i = 0; i < f->draw_count; ++i) {
+        Draw *d = &f->draws[i];
+        PsxPresentationReplacement used;
+        if (!d->replacement) continue;
+        if (!psx_presentation_gpu_tagged_replacement(d->replacement, &used)) return 0;
+        d->replacement = 0;
+        if (!used.alpha_mode) continue;
+        if (!f->replacement_count || memcmp(&f->replacements[f->replacement_count - 1u], &used, sizeof used)) {
+            PsxPresentationReplacement *p = (PsxPresentationReplacement *)grow(f->replacements, &f->replacement_room,
+                                                                               f->replacement_count + 1u, sizeof *p);
+            if (!p) return 0;
+            f->replacements = p;
+            p[f->replacement_count++] = used;
+        }
+        d->replacement = f->replacement_count;
+    }
+    return 1;
+}
 static void frame_ready(void *user, uint64_t version) {
     Frame *f = (Frame *)user;
     f->version[f->epoch] = version;
     int ok = f->generation == atomic_load(&s_generation);
     for (uint32_t i = 0; i <= f->epoch; ++i) ok = ok && f->version[i];
+    if (ok && !find_replacements(f)) { count_why(WHY_TEXTURES); ok = 0; }
     if (!ok) { frame_done(f); return; }
     /* It was sent while frame f->shown was on screen. */
     if (G.next && G.next->serial <= f->shown) show_frame(G.next);
@@ -1098,6 +1125,7 @@ static int emit_material(Output *out, const Frame *b, const Draw *d, int pass) {
     PsxPresentationMaterial m = source->m;
     int x0 = m.clip[0], x1 = m.clip[2];
     if (m.flags & PSX_PRESENTATION_TEXTURED) m.texture_version = b->version[source->epoch];
+    if (d->replacement) m.replacement = b->replacements[d->replacement - 1u];
     if (pass == PASS_NATIVE) { x0 += out->ox; x1 += out->ox; }
     if (pass == PASS_WIDE) { x0 = d->clip0; x1 = d->clip1; }
     if (pass == PASS_CENTER) {
@@ -1121,6 +1149,11 @@ static int emit_material(Output *out, const Frame *b, const Draw *d, int pass) {
     }
     if (!out->materials || memcmp(&G.materials[out->materials - 1u], &m, sizeof m)) {
         if (out->materials >= 65536u) return -1;
+        /* Dropped since: not this picture, a mix of both would flicker. */
+        if (m.replacement.alpha_mode && !psx_presentation_gpu_replacement_held(&m.replacement)) {
+            count_why(WHY_TEXTURES);
+            return -1;
+        }
         G.materials[out->materials++] = m;
     }
     return 1;
