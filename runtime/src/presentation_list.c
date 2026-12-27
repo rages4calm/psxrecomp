@@ -693,14 +693,23 @@ static void tap_wide_clear(const GrDrawState *s, int base_x, int y, int h, uint1
     if (R.frame && (sides & 2) && margin > 0) clear_push(right, color, IN_WIDE);
 }
 
-static void tap_vram(int x, int y, int w, int h, int after) {
-    const Rect all = { 0, 0, VRAM_W, VRAM_H };
-    Rect r = { x & (VRAM_W - 1), y & (VRAM_H - 1), w, h };
-    if (w <= 0 || h <= 0) return;
-    R.run_open = 0;
-    if (r.x + r.w > VRAM_W || r.y + r.h > VRAM_H) r = all;   /* wraps */
+static void vram_piece(Rect r, int after) {
     if (!after) { texture_change(r); return; }
     if (goes_into_frame(&r, &r)) image_push(R.frame->ops ? common(&r, &R.target) : R.target);
+}
+/* What passes the right or bottom edge goes on at the other side. */
+static void tap_vram(int x, int y, int w, int h, int after) {
+    if (w <= 0 || h <= 0) return;
+    R.run_open = 0;
+    x &= VRAM_W - 1; y &= VRAM_H - 1;
+    if (w > VRAM_W) w = VRAM_W;
+    if (h > VRAM_H) h = VRAM_H;
+    const int w0 = x + w > VRAM_W ? VRAM_W - x : w, h0 = y + h > VRAM_H ? VRAM_H - y : h;
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            const Rect r = { i ? 0 : x, j ? 0 : y, i ? w - w0 : w0, j ? h - h0 : h0 };
+            if (r.w > 0 && r.h > 0) vram_piece(r, after);
+        }
 }
 
 static void tap_unsupported(void) { frame_drop(WHY_UNSUPPORTED); }

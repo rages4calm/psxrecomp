@@ -378,6 +378,60 @@ static void drew_on_shown(uint32_t late) {
 }
 /* A drawing area over the picture and the texels: what an earlier draw has read
  * is kept when a later one draws over it. */
+/* A copy past the right or bottom edge of VRAM goes on at the other side: only
+ * the pieces it really touches count. */
+static int copied(int i, int x, int y, int w, int h) {
+    const int uv[4] = { 0, 0, 8, 8 };
+    flip(); begin_list();
+    psx_mod_draw_owner_range(OT, OT + 16, 7, 0);
+    cmd->command(OT + 4, 0x64);
+    draw->rect(&state, 10 + i * 10, 50 + back_y(), 8, 8, uv, 0x808080u, 640, 0, 10);
+    cmd->command(OT + 64, 0x80);
+    draw->vram(x, y, w, h, 0); draw->vram(x, y, w, h, 1);
+    cmd->command(OT + 128, 0x64);
+    draw->rect(&state, 200, 50 + back_y(), 8, 8, uv, 0x808080u, 640, 0, 10);
+    cmd->list(0);
+    (void)vblank(0);
+    return vblank(0);
+}
+static int refused_for_shown(void) {
+    static const char key[] = "\"drew_on_shown_picture\":";
+    char json[2048];
+    assert(psx_draw_list_stats_json(json, sizeof json));
+    const char *p = strstr(json, key);
+    assert(p);
+    return atoi(p + sizeof key - 1);
+}
+static void copy_wraps(void) {
+    /* Where it goes; whether it changes texels the list has read. */
+    static const struct { int x, y, w, h, texels; } beside_all[] = {
+        { 752, 480, 16, 64, 0 },            /* rows 480-511 and 0-31 */
+        { 632, 500, 16, 20, 1 },            /* the same, over the texels at 640,0 */
+        { 1008, 482, 32, 20, 0 },           /* columns 1008-1023 and 0-15, below both buffers */
+        { 400, 0, 200, 512, 0 },            /* to the edge, not past it */
+    };
+    start();
+    const int before = refused_for_shown();
+    (void)copied(0, 900, 0, 16, 16);
+    int i = 1;
+    for (unsigned k = 0; k < sizeof beside_all / sizeof *beside_all; ++k)
+        for (int n = 0; n < 2; ++n, ++i) {
+            assert(copied(i, beside_all[k].x, beside_all[k].y, beside_all[k].w, beside_all[k].h));
+            assert(left(1) == 5.0f + (float)i * 10);
+            /* Kept from before the copy only when it changes them. */
+            assert((mats[tris[2].resource].texture_version != mats[tris[4].resource].texture_version) ==
+                   beside_all[k].texels);
+        }
+    assert(refused_for_shown() == before);
+    /* The far piece is in the hidden or the shown buffer: seen there. */
+    int into = 0;
+    for (int n = 0; n < 4; ++n, ++i) {
+        (void)copied(i, 1016, 505, 24, 17);     /* also columns 0-15, rows 0-9 */
+        into += !back_y();
+    }
+    assert(into == 2 && refused_for_shown() == before + 2);
+    stop();
+}
 static void drew_on_texels(void) {
     const int uv[4] = { 0, 0, 8, 8 };
     start();
@@ -797,6 +851,7 @@ int main(void) {
     just_outside();
     drew_on_shown(0);
     drew_on_shown(PSX_MOD_DRAW_INTERPOLATION_LATE);
+    copy_wraps();
     drew_on_texels();
     ends_at_texels();
 
