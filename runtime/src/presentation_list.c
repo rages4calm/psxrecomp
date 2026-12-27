@@ -36,7 +36,7 @@ extern int gpu_ws_background_requires_full_composite(void);
 extern int gpu_ws_local_split_source_width(void);
 
 enum { FRAMES = 6, EPOCHS = 3, MAX_DRAWS = 131072 };
-enum { SHAPE_TRI, SHAPE_LINE, SHAPE_SIDE };     /* SIDE: a rectangle by two corners, see Side */
+enum { SHAPE_TRI, SHAPE_LINE, SHAPE_SIDE };     /* SIDE: a WsFeedbackCopy by two corners, see Side */
 enum { IN_NATIVE = 1, IN_WIDE = 2 };
 
 /* Why a frame has no in-between picture. */
@@ -62,7 +62,8 @@ typedef struct Draw {
     uint8_t wide_space;             /* x already counts wide columns */
     uint8_t fill;                   /* colour is a 5-bit GP0(02h) clear */
     uint8_t depth, depth_test;      /* z is known; the depth buffer tests it */
-    uint8_t side;                   /* SHAPE_SIDE: Frame.side it reads, u and v in its surface */
+    uint8_t side;                   /* SHAPE_SIDE: Frame.side it reads, u and v in its surface,
+                                     * u[2] and v[2] the rows from and to */
     float z[3];
     uint32_t run, clear;            /* tested: its run and depth clear, counted */
     /* A polygon's corners as the game sent them: where two are the same, the
@@ -728,18 +729,22 @@ static void tap_unsupported(void) { frame_drop(WHY_UNSUPPORTED); }
 
 /* The rect before this was recorded as any other; here it goes on into a margin
  * from the surface of the picture it copies (glb_wide_feedback_rect). */
-static void tap_wide_feedback(const GrDrawState *s, int src_base, int src_x, int src_y, int dst_x, int dst_y,
-                              int w, int h, uint32_t c, int raw, int semi) {
+static void tap_wide_feedback(const GrDrawState *s, int src_base, const WsFeedbackCopy *copy,
+                              uint32_t c, int raw, int semi) {
     Frame *f = R.frame;
-    if (!f || !f->ops || w <= 0 || h <= 0 || !s->wide_target || s->wide_base != R.target.x) return;
-    if (dst_y < R.target.y) { src_y += R.target.y - dst_y; h -= R.target.y - dst_y; dst_y = R.target.y; }
-    if (h > R.target.y + R.target.h - dst_y) h = R.target.y + R.target.h - dst_y;
+    WsFeedbackCopy at = *copy;
+    if (!f || !f->ops || at.w <= 0 || at.h <= 0 || !s->wide_target || s->wide_base != R.target.x) return;
+    if (at.from < 0) at.from = 0;
+    if (at.to > VRAM_H) at.to = VRAM_H;
     const int place = s->wide_offset + s->view_shift;
     const int kept = src_base < 0;
-    int dx = dst_x - R.target.x + place, sx = kept ? src_x : src_x - src_base + place;
-    if (!ws_feedback_rect_cut(&sx, &dx, &w, s->wide_width) || !ws_feedback_rect_cut(&src_y, &dst_y, &h, VRAM_H)) return;
+    at.dst_x += place - R.target.x;
+    if (!kept) at.src_x += place - src_base;
+    if (!ws_feedback_rect_cut(&at.src_x, &at.dst_x, &at.w, s->wide_width) ||
+        !ws_feedback_seen(&at, R.target.y, R.target.y + R.target.h)) return;
+    const Rect now = { at.src_x, at.from, at.w, at.to - at.from };
     /* Buffers one above the other have one surface: only the rows tell. */
-    const Rect source = { src_base, src_y, 1, h };
+    const Rect source = { src_base, now.y, 1, now.h };
     if (!kept && (!R.have_shown || src_base != R.shown.x || !overlap(&source, &R.shown) || overlap(&source, &R.target))) { tap_unsupported(); return; }
     Draw d;
     PsxPresentationMaterial m;
@@ -749,27 +754,27 @@ static void tap_wide_feedback(const GrDrawState *s, int src_base, int src_x, int
     material_state(s, &m);
     m.flags = PSX_PRESENTATION_WIDE_SOURCE | (raw ? PSX_PRESENTATION_RAW_TEXTURE : 0);
     m.semi = (int16_t)semi;
-    int side = 2 * sx + w > s->wide_width;
+    int side = 2 * now.x + now.w > s->wide_width;
     if (kept) for (side = SIDES_SHOWN; side < SIDES && f->side[side].r.w && f->side[side].base != src_base; ++side) {}
     if (side == SIDES) { tap_unsupported(); return; }
     f->side[side].base = src_base;
     Rect *all = &f->side[side].r;
-    const Rect now = { sx, src_y, w, h };
     if (!all->w) *all = now;
     else {
-        const int x0 = sx < all->x ? sx : all->x, y0 = src_y < all->y ? src_y : all->y;
-        const int x1 = sx + w > all->x + all->w ? sx + w : all->x + all->w;
-        const int y1 = src_y + h > all->y + all->h ? src_y + h : all->y + all->h;
+        const int x0 = now.x < all->x ? now.x : all->x, y0 = now.y < all->y ? now.y : all->y;
+        const int x1 = now.x + now.w > all->x + all->w ? now.x + now.w : all->x + all->w;
+        const int y1 = now.y + now.h > all->y + all->h ? now.y + now.h : all->y + all->h;
         *all = (Rect){ x0, y0, x1 - x0, y1 - y0 };
     }
     d.shape = SHAPE_SIDE;
     d.where = IN_WIDE; d.wide_space = 1; d.shift = 0; d.stretch = 0;
     d.side = (uint8_t)side;
     for (int i = 0; i < 2; ++i) {
-        d.x[i] = (float)(dx + i * w); d.y[i] = (float)(dst_y + i * h);
-        d.u[i] = (float)(sx + i * w); d.v[i] = (float)(src_y + i * h);
+        d.x[i] = (float)(at.dst_x + i * at.w); d.y[i] = (float)(at.dst_y + i * at.h);
+        d.u[i] = (float)(at.src_x + i * at.w); d.v[i] = (float)(at.src_y + i * at.src_h);
         d.color[i] = c;
     }
+    d.u[2] = (float)at.from; d.v[2] = (float)at.to;
     draw_push(&d, &m);
 }
 
@@ -1311,6 +1316,7 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
         }
         memcpy(v[j].color, now, sizeof now);
     }
+    if (from) { v[2].uv[0] = d->u[2] - (float)from->y; v[2].uv[1] = d->v[2] - (float)from->y; }
     /* Nothing of it in the margins: the centre comes from the 4:3 draws. */
     if (pass == PASS_WIDE && !b->whole && !d->stretch && !d->wide_space && !d->shift &&
         lo >= (float)b->region.x + 1 && hi < (float)(b->region.x + b->wide_width - 2 * b->wide_offset) - 1) return 1;

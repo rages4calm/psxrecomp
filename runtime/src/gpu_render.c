@@ -422,13 +422,9 @@ void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides) 
     if (g_b->wide_clear_margins)
         g_b->wide_clear_margins(base_x, y, h, color, sides);
 }
-void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
-                           int w, int h, int r, int g, int b, int raw, int semi) {
-    if (g_tap) g_tap->wide_feedback(&g_ds, src_base, src_x, src_y, dst_x, dst_y, w, h,
-                                    (uint32_t)(r | g << 8 | b << 16), raw, semi);
-    if (g_b->wide_feedback_rect)
-        g_b->wide_feedback_rect(src_base, src_x, src_y, dst_x, dst_y, w, h, r, g, b,
-                                raw, semi);
+void gr_wide_feedback_rect(int src_base, const WsFeedbackCopy *c, int r, int g, int b, int raw, int semi) {
+    if (g_tap) g_tap->wide_feedback(&g_ds, src_base, c, (uint32_t)(r | g << 8 | b << 16), raw, semi);
+    if (g_b->wide_feedback_rect) g_b->wide_feedback_rect(src_base, c, r, g, b, raw, semi);
 }
 void gr_wide_keep(int base, int width, int src_x, int src_y, int dst_x, int dst_y, int w, int h) {
     if (!g_b->wide_keep || g_ds.wide_width <= 0) return;
@@ -445,19 +441,23 @@ void gr_wide_keep(int base, int width, int src_x, int src_y, int dst_x, int dst_
         g_b->wide_keep(slot, base, from[0], from[1], from[2], from[3]);
     }
 }
-void gr_wide_feedback_side(int src_base, int right, int edge_x, int src_x, int src_y, int dst_x, int dst_y,
-                           int w, int h, int r, int g, int b, int raw, int semi) {
-    while (h > 0) {
-        int slot = g_kept_count ? ws_kept_next(g_kept, right, edge_x, src_y, h) : -1;
+void gr_wide_feedback_side(int src_base, int right, int edge_x, const WsFeedbackCopy *c,
+                           int r, int g, int b, int raw, int semi) {
+    WsFeedbackCopy all = *c;
+    all.from = 0; all.to = KEPT_VRAM_H;
+    if (!ws_feedback_seen(&all, 0, KEPT_VRAM_H)) return;
+    while (all.from < all.to) {
+        const int slot = g_kept_count ? ws_kept_next(g_kept, right, edge_x, all.from, all.to - all.from) : -1;
         const WsKeptSide *e = slot >= 0 ? &g_kept[slot] : NULL;
-        int rows = !e ? h : e->y > src_y ? e->y - src_y : e->y + e->h - src_y;
-        if (rows > h) rows = h;
-        if (e && e->y <= src_y) {
-            int sx = src_x + e->to_x, dx = dst_x, n = w;
-            if (ws_feedback_rect_cut(&sx, &dx, &n, e->cols))
-                gr_wide_feedback_rect(GR_WIDE_KEPT(slot), sx, src_y + e->to_y, dx, dst_y, n, rows, r, g, b, raw, semi);
-        } else if (src_base >= 0) gr_wide_feedback_rect(src_base, src_x, src_y, dst_x, dst_y, w, rows, r, g, b, raw, semi);
-        src_y += rows; dst_y += rows; h -= rows;
+        const int next = !e ? all.to : e->y > all.from ? e->y : e->y + e->h;
+        WsFeedbackCopy part = all;
+        if (part.to > next) part.to = next;
+        if (e && e->y <= all.from) {
+            part.src_x += e->to_x; part.src_y += e->to_y; part.from += e->to_y; part.to += e->to_y;
+            if (ws_feedback_rect_cut(&part.src_x, &part.dst_x, &part.w, e->cols))
+                gr_wide_feedback_rect(GR_WIDE_KEPT(slot), &part, r, g, b, raw, semi);
+        } else if (src_base >= 0) gr_wide_feedback_rect(src_base, &part, r, g, b, raw, semi);
+        all.from = next;
     }
 }
 int gr_render_wide_display(uint32_t *out, int pitch, int base_x,

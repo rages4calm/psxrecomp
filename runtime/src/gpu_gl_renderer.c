@@ -8141,14 +8141,21 @@ static const char *FB_FS =
     "uniform sampler2D u_src;\n"
     "uniform float u_src_rows;  /* native px the source is high */\n"
     "uniform float u_dst_scale; /* target px per native px */\n"
-    "uniform vec2 u_src_delta;  /* source minus target, native px */\n"
+    "uniform float u_src_delta; /* column: source minus target, native px */\n"
+    "uniform vec4 u_rows;       /* WsFeedbackCopy: src_y, src_h, from, to */\n"
+    "uniform vec2 u_dst_rows;   /* first row and height on the target, native px */\n"
     "uniform vec3 u_mod;        /* 8-bit modulation colour */\n"
     "uniform int u_raw;\n"
     "uniform int u_accurate;    /* the surfaces' colour basis, as TEX_FS */\n"
     "void main(){\n"
-    "  vec2 n = gl_FragCoord.xy / u_dst_scale + u_src_delta;\n"
     "  float ss = float(textureSize(u_src, 0).y) / u_src_rows;\n"
-    "  vec4 c = texelFetch(u_src, ivec2(n * ss), 0);\n"
+    "  int s = int(ss + 0.5), x = int((gl_FragCoord.x / u_dst_scale + u_src_delta) * ss);\n"
+    "  /* ws_feedback_row */\n"
+    "  int row = max(int(floor(gl_FragCoord.y - u_dst_rows.x * u_dst_scale)), 0);\n"
+    "  int off = int(abs(u_rows.y)) * s * row / max(int(u_dst_rows.y * u_dst_scale + 0.5), 1);\n"
+    "  int y = u_rows.y < 0.0 ? (int(u_rows.x) + 1) * s - 1 - off : int(u_rows.x) * s + off;\n"
+    "  if (y < int(u_rows.z) * s || y >= int(u_rows.w) * s) discard;\n"
+    "  vec4 c = texelFetch(u_src, ivec2(x, y), 0);\n"
     "  if (c.a < 0.5 && c.rgb == vec3(0.0)) discard;   /* texel 0x0000 */\n"
     "  /* The centre samples packed 5-bit VRAM (PACK_FS); truncating the same\n"
     "   * way keeps the bands from drifting brighter across feedback frames. */\n"
@@ -8157,7 +8164,7 @@ static const char *FB_FS =
     "  if (u_raw == 0) rgb = clamp(rgb * u_mod / 255.0 * 2.0, 0.0, 1.0);\n"
     "  frag = vec4(rgb, 1.0);\n"
     "}\n";
-static GLint  s_fb_uRect, s_fb_uSize, s_fb_uSrc, s_fb_uDstScale, s_fb_uSrcDelta, s_fb_uSrcRows,
+static GLint  s_fb_uRect, s_fb_uSize, s_fb_uSrc, s_fb_uDstScale, s_fb_uSrcDelta, s_fb_uSrcRows, s_fb_uRows, s_fb_uDstRows,
               s_fb_uMod, s_fb_uRaw, s_fb_uAccurate;
 
 int gl_renderer_restart_context(void) {
@@ -8195,24 +8202,29 @@ static int fb_prog_ready(void) {
     s_fb_uDstScale  = p_glGetUniformLocation(s_fb_prog, "u_dst_scale");
     s_fb_uSrcDelta  = p_glGetUniformLocation(s_fb_prog, "u_src_delta");
     s_fb_uSrcRows   = p_glGetUniformLocation(s_fb_prog, "u_src_rows");
+    s_fb_uRows      = p_glGetUniformLocation(s_fb_prog, "u_rows");
+    s_fb_uDstRows   = p_glGetUniformLocation(s_fb_prog, "u_dst_rows");
     s_fb_uMod       = p_glGetUniformLocation(s_fb_prog, "u_mod");
     s_fb_uRaw       = p_glGetUniformLocation(s_fb_prog, "u_raw");
     s_fb_uAccurate  = p_glGetUniformLocation(s_fb_prog, "u_accurate");
     return 1;
 }
 
-/* Program, source texture and uniforms for one band copy (wide-local px). */
-static void fb_bind(GLuint src_tex, int dl, int dy, int w, int h, int sl, int sy,
-                    int rows, int r, int g, int b, int raw) {
+/* Program, source texture and uniforms for one band copy (wide-local px), of a
+ * source `rows` high. */
+static void fb_bind(GLuint src_tex, const WsFeedbackCopy *c, int rows,
+                    int r, int g, int b, int raw) {
     p_glUseProgram(s_fb_prog);
     p_glBindVertexArray(s_empty_vao);
     p_glActiveTexture(PSXGL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, src_tex);
     p_glUniform1i(s_fb_uSrc, 0);
-    p_glUniform4f(s_fb_uRect, (float)dl, (float)dy, (float)(dl + w), (float)(dy + h));
+    p_glUniform4f(s_fb_uRect, (float)c->dst_x, (float)c->dst_y, (float)(c->dst_x + c->w), (float)(c->dst_y + c->h));
     p_glUniform2f(s_fb_uSize, (float)g_wide_w, (float)VRAM_H);
     p_glUniform1f(s_fb_uDstScale, (float)s_out_scale);
-    p_glUniform2f(s_fb_uSrcDelta, (float)(sl - dl), (float)(sy - dy));
+    p_glUniform1f(s_fb_uSrcDelta, (float)(c->src_x - c->dst_x));
+    p_glUniform4f(s_fb_uRows, (float)c->src_y, (float)c->src_h, (float)c->from, (float)c->to);
+    p_glUniform2f(s_fb_uDstRows, (float)c->dst_y, (float)c->h);
     p_glUniform1f(s_fb_uSrcRows, (float)rows);
     p_glUniform3f(s_fb_uMod, (float)r, (float)g, (float)b);
     p_glUniform1i(s_fb_uRaw, raw);
@@ -8280,28 +8292,31 @@ static int wide_kept_index(int src_base) {
     return src_base < 0 && slot >= 0 && slot < WS_KEPT_SIDES && s_wide_kept[slot].filled ? slot : -1;
 }
 
-static void glb_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
-                                   int w, int h, int r, int g, int b, int raw, int semi) {
-    if (!s_raster_ok || !g_wide_cur || w <= 0 || h <= 0 || g_wide_w <= 0) return;
+static void glb_wide_feedback_rect(int src_base, const WsFeedbackCopy *copy,
+                                   int r, int g, int b, int raw, int semi) {
+    WsFeedbackCopy c = *copy;
+    if (!s_raster_ok || !g_wide_cur || c.w <= 0 || c.h <= 0 || g_wide_w <= 0) return;
     flush_flat_batch();
     flush_tex_batch();
     hiw_flush_queue();   /* queued mirrors land in both surfaces first */
     const int kept = wide_kept_index(src_base), si = kept >= 0 ? -1 : wide_index_existing(src_base);
     if ((kept < 0 && si < 0) || !fb_prog_ready()) return;
-    int dl = dst_x + wide_dx();
-    int sl = kept >= 0 ? src_x : src_x - src_base + g_wide_off + view_shift;
-    if (!ws_feedback_rect_cut(&sl, &dl, &w, g_wide_w) || !ws_feedback_rect_cut(&src_y, &dst_y, &h, VRAM_H)) return;
-    GLuint src = kept >= 0 ? s_wide_kept[kept].tex : s_wide_tex[si];
+    c.dst_x += wide_dx();
+    if (kept < 0) c.src_x += g_wide_off + view_shift - src_base;
     int rows = kept >= 0 ? s_wide_kept[kept].h : VRAM_H;
+    if (c.from < 0) c.from = 0;
+    if (c.to > rows) c.to = rows;
+    if (!ws_feedback_rect_cut(&c.src_x, &c.dst_x, &c.w, g_wide_w) || !ws_feedback_seen(&c, 0, VRAM_H)) return;
+    GLuint src = kept >= 0 ? s_wide_kept[kept].tex : s_wide_tex[si];
     if (kept < 0 && s_wide_fbo[si] == g_wide_cur) {
-        if (!(rows = fb_copy(sl, src_y, w, h))) return;
-        src = s_fb_copy_tex; sl = src_y = 0;
+        if (!(rows = fb_copy(c.src_x, c.from, c.w, c.to - c.from))) return;
+        src = s_fb_copy_tex; c.src_x = 0; c.src_y -= c.from; c.to -= c.from; c.from = 0;
     }
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, g_wide_cur);
     glViewport(0, 0, g_wide_w * s_out_scale, VRAM_H * s_out_scale);
     wide_band_scissor_x(view_pad_left, g_wide_w - view_pad_left - view_pad_right);
     glDisable(GL_STENCIL_TEST);
-    fb_bind(src, dl, dst_y, w, h, sl, src_y, rows, r, g, b, raw);
+    fb_bind(src, &c, rows, r, g, b, raw);
     if (semi >= 0) apply_psx_blend(semi);
     else glDisable(GL_BLEND);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -8312,7 +8327,8 @@ static void glb_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x
     p_glBindVertexArray(0);
     p_glUseProgram(0);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-    wst_add(wide_index(g_wide_cur), dl, dst_y, dl + w, dst_y + h);
+    const int top = c.dst_y > 0 ? c.dst_y : 0, end = c.dst_y + c.h < VRAM_H ? c.dst_y + c.h : VRAM_H;
+    wst_add(wide_index(g_wide_cur), c.dst_x, top, c.dst_x + c.w, end);
 }
 
 /* Present source: read the wide FBO for the displayed buffer (base_x) into the
@@ -12913,14 +12929,13 @@ static void rtb_wide_clear_margins(int base_x, int y, int h, uint16_t color, int
     glb_wide_clear_margins(base_x, y, h, color, sides);
 }
 
-static void rtb_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
-                                   int w, int h, int r, int g, int b, int raw, int semi) {
+static void rtb_wide_feedback_rect(int src_base, const WsFeedbackCopy *c, int r, int g, int b, int raw, int semi) {
     if (rth_record_mode()) {
-        RTH_REC(RTH_WIDE_FEEDBACK, 0, src_base, src_x, src_y, dst_x, dst_y, w, h,
-                r, g, b, raw, semi);
+        RTH_REC(RTH_WIDE_FEEDBACK, 0, src_base, c->src_x, c->src_y, c->src_h, c->from, c->to,
+                c->dst_x, c->dst_y, c->w, c->h, r, g, b, raw, semi);
         return;
     }
-    glb_wide_feedback_rect(src_base, src_x, src_y, dst_x, dst_y, w, h, r, g, b, raw, semi);
+    glb_wide_feedback_rect(src_base, c, r, g, b, raw, semi);
 }
 static void rtb_wide_keep(int slot, int base_x, int x, int y, int w, int h) {
     if (rth_record_mode()) { RTH_REC(RTH_WIDE_KEEP, 0, slot, base_x, x, y, w, h); return; }
@@ -13088,8 +13103,8 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
     case RTH_WIDE_CLEAR_MARGINS: glb_wide_clear_margins(v[0], v[1], v[2], (uint16_t)v[3], v[4]); break;
     case RTH_WIDE_KEEP: glb_wide_keep(v[0], v[1], v[2], v[3], v[4], v[5]); break;
     case RTH_WIDE_FEEDBACK:
-        glb_wide_feedback_rect(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9],
-                               v[10], v[11]);
+        glb_wide_feedback_rect(v[0], &(WsFeedbackCopy){ v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9] },
+                               v[10], v[11], v[12], v[13], v[14]);
         break;
     case RTH_PROJ_TRI: {
         PSXProjectedVertex vx[3];

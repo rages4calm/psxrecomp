@@ -570,8 +570,11 @@ void psx_mod_tag_world_primitive(uint32_t primitive, int is_world);
 /* A 15-bit sprite (P_TAG address) that copies a framebuffer 1:1, such as a
  * motion trail: native-wide continues it into the bands, also where the two
  * buffers lie one above the other. The same for one that shows a picture stored
- * elsewhere with VRAM copies, until something else is written there. Tag it each frame after the title built it;
- * inert at native 4:3. */
+ * elsewhere with VRAM copies, until something else is written there. A flat
+ * textured quad (2Ch-2Fh) can be tagged as well when it is level and its columns
+ * are 1:1; its rows may be stretched or upside down. Only one that reaches the
+ * picture's first or last column has a band. Tag it each frame after the title
+ * built it; inert at native 4:3. */
 void psx_mod_tag_feedback_rect(uint32_t primitive);
 /* Enable aspect-derived column selection for a title that opted into the
  * auto_backdrop detector. No effect on titles that did not opt in. */

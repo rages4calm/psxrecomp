@@ -466,16 +466,11 @@ void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides) 
 }
 void gr_wide_keep(int base, int width, int sx, int sy, int dx, int dy, int w, int h)
 { (void)base; (void)width; (void)sx; (void)sy; (void)dx; (void)dy; (void)w; (void)h; }
-void gr_wide_feedback_side(int base, int right, int edge, int sx, int sy, int dx, int dy, int w, int h,
-                           int r, int g, int b, int raw, int semi)
-{ (void)base; (void)right; (void)edge; (void)sx; (void)sy; (void)dx; (void)dy; (void)w; (void)h;
-  (void)r; (void)g; (void)b; (void)raw; (void)semi; }
+void gr_wide_feedback_side(int base, int right, int edge, const WsFeedbackCopy *c, int r, int g, int b, int raw, int semi)
+{ (void)base; (void)right; (void)edge; (void)c; (void)r; (void)g; (void)b; (void)raw; (void)semi; }
 void gr_wide_forget_kept(void) {}
-void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
-                           int w, int h, int r, int g, int b, int raw, int semi) {
-    (void)src_base; (void)src_x; (void)src_y; (void)dst_x; (void)dst_y;
-    (void)w; (void)h; (void)r; (void)g; (void)b; (void)raw; (void)semi;
-}
+void gr_wide_feedback_rect(int base, const WsFeedbackCopy *c, int r, int g, int b, int raw, int semi)
+{ (void)base; (void)c; (void)r; (void)g; (void)b; (void)raw; (void)semi; }
 int gr_wide_dump_full(uint32_t *out, int cap_pixels, int *ow, int *oh, int base_x) {
     (void)out; (void)cap_pixels; (void)ow; (void)oh; (void)base_x;
     return 0;

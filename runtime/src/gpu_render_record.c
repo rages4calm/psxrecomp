@@ -196,10 +196,9 @@ static void r_wide_clear(int base, int y, int h, uint16_t c) {
 static void r_wide_clear_margins(int base, int y, int h, uint16_t c, int sides) {
     op(GRR_UNSUPPORTED); g_real->wide_clear_margins(base, y, h, c, sides);
 }
-static void r_wide_feedback_rect(int sb, int sx, int sy, int dx, int dy, int w, int h,
-                                 int r, int g, int b, int raw, int semi) {
+static void r_wide_feedback_rect(int sb, const WsFeedbackCopy *c, int r, int g, int b, int raw, int semi) {
     op(GRR_UNSUPPORTED);
-    g_real->wide_feedback_rect(sb, sx, sy, dx, dy, w, h, r, g, b, raw, semi);
+    g_real->wide_feedback_rect(sb, c, r, g, b, raw, semi);
 }
 static void r_wide_keep(int slot, int base, int x, int y, int w, int h) {
     op(GRR_UNSUPPORTED); g_real->wide_keep(slot, base, x, y, w, h);

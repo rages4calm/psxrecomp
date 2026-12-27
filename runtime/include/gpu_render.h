@@ -12,6 +12,7 @@
  * (a requested backend that fails to initialize falls back to software). */
 
 #include <stdint.h>
+#include "ws_feedback_rect.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -155,17 +156,17 @@ void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides);
 /* Draws a 15-bit framebuffer copy into the current wide surface only, sampling
  * the wide surface of src_base (VRAM coordinates; x may lie in a band). semi
  * is the PS1 mode 0..3 or -1 for opaque. */
-void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
-                           int w, int h, int r, int g, int b, int raw, int semi);
+void gr_wide_feedback_rect(int src_base, const WsFeedbackCopy *c, int r, int g, int b, int raw, int semi);
 /* A picture stored in VRAM and shown again later (ws_kept_sides.h). gr_wide_keep
  * goes after the gr_copy_rect that took columns out of the framebuffer at base,
  * width columns wide. gr_wide_feedback_side is gr_wide_feedback_rect for one
  * margin of a sprite that may show the stored picture: edge_x is the VRAM column
- * it draws beside the margin, src_x and src_y continue from there. Rows nothing
- * was kept for come from src_base as before, or stay where that is -1. */
+ * it draws beside the margin, c continues from there (its from and to are set
+ * here). Rows nothing was kept for come from src_base as before, or stay where
+ * that is -1. */
 void gr_wide_keep(int base, int width, int src_x, int src_y, int dst_x, int dst_y, int w, int h);
-void gr_wide_feedback_side(int src_base, int right, int edge_x, int src_x, int src_y, int dst_x, int dst_y,
-                           int w, int h, int r, int g, int b, int raw, int semi);
+void gr_wide_feedback_side(int src_base, int right, int edge_x, const WsFeedbackCopy *c,
+                           int r, int g, int b, int raw, int semi);
 void gr_wide_forget_kept(void);
 /* What such a margin is called where gr_wide_feedback_rect takes a framebuffer;
  * its source coordinates are then the kept image's own. */
@@ -218,8 +219,8 @@ typedef struct GrDrawTap {
     /* A draw the observer cannot reproduce from these calls. */
     void (*unsupported)(void);
     /* gr_wide_feedback_rect, after the rect it continues. */
-    void (*wide_feedback)(const GrDrawState *s, int src_base, int src_x, int src_y, int dst_x, int dst_y,
-                          int w, int h, uint32_t c, int raw, int semi);
+    void (*wide_feedback)(const GrDrawState *s, int src_base, const WsFeedbackCopy *copy,
+                          uint32_t c, int raw, int semi);
     /* The kept margin src_base = GR_WIDE_KEPT(slot) is about to change. */
     void (*wide_keep)(int src_base);
 } GrDrawTap;
@@ -321,8 +322,7 @@ typedef struct GpuRenderBackend {
      * array, whatever the HD state. NULL = the backend does not care. */
     void (*vram_upload_open)(int open);
     /* Appended: gr_wide_feedback_rect. NULL = the bands keep no feedback. */
-    void (*wide_feedback_rect)(int src_base, int src_x, int src_y, int dst_x,
-                               int dst_y, int w, int h, int r, int g, int b,
+    void (*wide_feedback_rect)(int src_base, const WsFeedbackCopy *c, int r, int g, int b,
                                int raw, int semi);
     /* Appended: gr_display_mode_changed. NULL = nothing to hand over. */
     void (*display_mode_changed)(void);

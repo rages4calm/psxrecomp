@@ -1032,7 +1032,9 @@ static void pgpu_wide_source(const PsxPresentationTriangle *tri,const PsxPresent
     p_glUniform4f(s_fb_uRect,(float)a->x-s_pgpu_view_x,(float)a->y,(float)b->x-s_pgpu_view_x,(float)b->y);
     p_glUniform2f(s_fb_uSize,(float)s_pgpu_view_w,(float)VRAM_H);
     p_glUniform1f(s_fb_uDstScale,(float)s_pgpu_scale);
-    p_glUniform2f(s_fb_uSrcDelta,a->uv[0]-(float)a->x+s_pgpu_x,a->uv[1]-(float)a->y+s_pgpu_y);
+    p_glUniform1f(s_fb_uSrcDelta,a->uv[0]-(float)a->x+s_pgpu_x);
+    p_glUniform4f(s_fb_uRows,a->uv[1],b->uv[1]-a->uv[1],tri->vertices[2].uv[0],tri->vertices[2].uv[1]);
+    p_glUniform2f(s_fb_uDstRows,(float)a->y-s_pgpu_y,(float)(b->y-a->y));
     p_glUniform3f(s_fb_uMod,floorf(a->color[0]*255+0.5f),floorf(a->color[1]*255+0.5f),floorf(a->color[2]*255+0.5f));
     p_glUniform1i(s_fb_uRaw,(m->flags&PSX_PRESENTATION_RAW_TEXTURE)!=0);p_glUniform1i(s_fb_uAccurate,s_accurate_blend);
     glDisable(GL_STENCIL_TEST);

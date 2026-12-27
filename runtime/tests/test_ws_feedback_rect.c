@@ -91,6 +91,33 @@ static void test_kept_sides(void) {
     assert(ws_kept_slot(t) == 3);
 }
 
+/* Rows as a textured rectangle samples v: down, up, stretched, halved. */
+static void test_rows(void) {
+    static const int kinds[][3] = { { 30, 30, 1 }, { -30, 30, 1 }, { 4, 32, 0 }, { -4, 32, 0 }, { 480, 240, 0 }, { -7, 5, 0 }, { 3, 10, 0 }, { 0, 9, 0 } };
+    for (unsigned i = 0; i < sizeof kinds / sizeof *kinds; ++i) {
+        const int src_h = kinds[i][0], h = kinds[i][1];
+        for (int scale = 1; scale < 5; ++scale)
+            for (int top = -3; top < h; ++top)
+                for (int bottom = top + 1; bottom < h + 3; ++bottom) {
+                    WsFeedbackCopy c = { .src_y = 600, .src_h = src_h, .to = 2000, .dst_y = 0, .w = 1, .h = h };
+                    if (!ws_feedback_seen(&c, top, bottom)) { assert(bottom <= 0); continue; }
+                    int lo = 1 << 30, hi = -1;
+                    for (int k = (top < 0 ? 0 : top) * scale; k < (bottom > h ? h : bottom) * scale; ++k) {
+                        const int row = ws_feedback_row(&c, k, scale);
+                        if (scale == 1) assert(row == 600 + src_h * k / h);
+                        if (row < lo) lo = row;
+                        if (row > hi) hi = row;
+                    }
+                    /* Never short; exact at the most detail there is. */
+                    assert(c.from * scale <= lo && hi < c.to * scale);
+                    if (kinds[i][2]) assert(c.from * scale == lo && hi + 1 == c.to * scale);
+                }
+    }
+    WsFeedbackCopy c = { .src_y = 240, .src_h = -240, .from = 0, .to = 100, .dst_y = 10, .w = 1, .h = 240 };
+    assert(ws_feedback_seen(&c, 0, 512) && c.from == 1 && c.to == 100);
+    assert(!ws_feedback_seen(&c, 0, 100));                      /* rows 151..240 only */
+}
+
 int main(void) {
     test_left_edge_sprite_gets_left_band();
     test_right_edge_sprite_gets_right_band();
@@ -100,6 +127,7 @@ int main(void) {
     test_zero_margin_gets_no_band();
     test_empty_sprite_rejected();
     test_kept_sides();
+    test_rows();
     puts("ws_feedback_rect: all tests passed");
     return 0;
 }

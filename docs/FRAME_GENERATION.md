@@ -162,7 +162,7 @@ software and Vulkan renderers. A title that installs its own
 presentation provider keeps it. `psx_mod_draw_interpolation_reason()` gives a
 title the current reason as a word, so its menu can say why nothing changes.
 
-A motion trail (a sprite that copies the picture on screen, tagged with
+A motion trail (a sprite or level quad that copies the picture on screen, tagged with
 `psx_mod_tag_feedback_rect()`) goes on into the native-wide margins in these
 pictures too. Its margin columns are not in VRAM, so the list keeps a copy of the
 part it read, one for each side. The same goes for a tagged sprite that shows a

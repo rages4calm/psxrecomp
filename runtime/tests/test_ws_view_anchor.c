@@ -106,7 +106,7 @@ int main(void) {
         sw_wide_clear(from, 0, 240, 0x0010);
         sw_wide_set_target(0);
         sw_wide_clear(0, y, 240, 0);
-        sw_wide_feedback_rect(from, from - 53, 1, -53, y, 53, 238, 128, 128, 128, 1, 0);
+        sw_wide_feedback_rect(from, &(WsFeedbackCopy){ from - 53, 1, 238, 0, 1000, -53, y, 53, 238 }, 128, 128, 128, 1, 0);
         const uint16_t *row = g_wide_cur + (y + 5) * 426;
         assert((row[0] & 0x7FFF) == 0x0008 && (row[52] & 0x7FFF) == 0x0008 && !row[53] && !row[425]);
         assert(!(g_wide_cur[(y + 238) * 426] & 0x7FFF));
@@ -115,13 +115,30 @@ int main(void) {
     sw_wide_clear(0, 256, 240, 0x0010);
     sw_wide_keep(3, 0, 373, 256, 53, 240);
     sw_wide_clear(0, 0, 512, 0);
-    sw_wide_feedback_rect(GR_WIDE_KEPT(3), 3, 10, 320, 20, 53, 240, 128, 128, 128, 1, -1);
+    sw_wide_feedback_rect(GR_WIDE_KEPT(3), &(WsFeedbackCopy){ 3, 10, 240, 0, 1000, 320, 20, 53, 240 }, 128, 128, 128, 1, -1);
     for (int y = 19; y < 251; y += 1)
         for (int x = 372; x < 426; ++x)
             assert((g_wide_cur[y * 426 + x] & 0x7FFF) == (y >= 20 && y < 250 && x >= 373 && x < 423 ? 0x10 : 0));
     sw_wide_clear(0, 0, 512, 0);
-    sw_wide_feedback_rect(GR_WIDE_KEPT(2), 0, 0, 320, 20, 53, 240, 128, 128, 128, 1, -1);
+    sw_wide_feedback_rect(GR_WIDE_KEPT(2), &(WsFeedbackCopy){ 0, 0, 240, 0, 1000, 320, 20, 53, 240 }, 128, 128, 128, 1, -1);
     assert(!g_wide_cur[30 * 426 + 400]);
+    /* Upside down, stretched and halved, the margin has the middle's rows. */
+    for (int y = 0; y < 240; ++y) sw_fill_rect(0, 256 + y, 320, 1, (uint16_t)(y + 1));
+    for (int y = 0; y < 240; ++y) sw_wide_clear(0, 256 + y, 1, (uint16_t)(y + 1));
+    sw_wide_keep(3, 0, 373, 256, 53, 240);
+    static const int rows[][4] = { { 239, -240, 0, 240 }, { 230, -30, 60, 30 }, { 120, 4, 40, 32 }, { 124, -4, 40, 32 },
+                                   { 0, 240, 10, 120 }, { 200, -100, 10, 33 }, { 20, 100, 10, 100 } };
+    for (unsigned i = 0; i < sizeof rows / sizeof *rows; ++i) {
+        const int *r = rows[i];
+        sw_wide_clear(0, 0, 256, 0);
+        sw_set_color_modulation(128, 128, 128, 1);
+        sw_draw_textured_rect_scaled(100, r[2], 160, r[3], 0, r[0], 160, r[0] + r[1], 0, 0, 0x110);
+        sw_wide_feedback_rect(GR_WIDE_KEPT(3), &(WsFeedbackCopy){ 0, r[0], r[1], 0, 240, 320, r[2], 53, r[3] }, 128, 128, 128, 1, -1);
+        for (int y = 0; y < 256; ++y) {
+            const uint16_t *p = g_wide_cur + y * 426, middle = p[53 + 100] & 0x7FFF;
+            assert((p[373] & 0x7FFF) == middle && (p[425] & 0x7FFF) == middle && !middle == (y < r[2] || y >= r[2] + r[3]));
+        }
+    }
     puts("ws_view_anchor: geometry, edge pixels, fixed HUD, narrow-room clip, canonical identity PASS");
     return 0;
 }

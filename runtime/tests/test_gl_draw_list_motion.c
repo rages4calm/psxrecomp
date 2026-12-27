@@ -194,11 +194,11 @@ static void trail(int bx, int by) {
         gr_draw_textured_rect(bx + k * 32, by, 32, 238, u, y & 255, 0, 0, (uint16_t)(x >> 6 | (y >> 8) << 4 | 0x100));
         WsFeedbackSpan spans[2];
         const int n = s_wide_on ? ws_feedback_rect_spans(bx + k * 32, 32, x, bx, W, OFF, spans) : 0;
-        for (int i = 0; i < n; ++i)
-{
+        for (int i = 0; i < n; ++i) {
             const int right = spans[i].dst_x >= bx;
-            gr_wide_feedback_side(fx, right, right ? spans[i].src_x - 1 : spans[i].src_x + OFF, spans[i].src_x, y,
-                                  spans[i].dst_x, by, spans[i].w, 238, m, m + 8, m - 8, raw, semi);
+            gr_wide_feedback_side(fx, right, right ? spans[i].src_x - 1 : spans[i].src_x + OFF,
+                                  &(WsFeedbackCopy){ .src_x = spans[i].src_x, .src_y = y, .src_h = 238, .dst_x = spans[i].dst_x,
+                                                     .dst_y = by, .w = spans[i].w, .h = 238 }, m, m + 8, m - 8, raw, semi);
         }
     }
     gr_set_semi_transparency(0, 0);
@@ -208,12 +208,14 @@ static void trail(int bx, int by) {
 
 /* The picture on screen stored below or beside the buffers in two halves, as a
  * game does before an effect, and drawn from there: s_trail 11 darkened, 12 over
- * the picture so far. The copies are the first commands of a list. */
+ * the picture so far, 13 upside down in squares, 14 its middle eight times as
+ * high, blended. The copies are the first commands of a list. */
 #define STORE_X (s_below ? 352 : 0)
 enum { STORE_Y = 256 };
 static void store(void) {
     const int fx = BX(s_buf), fy = BY(s_buf);
     if (s_wide_on) gr_wide_clear_margins(fx, fy, H, 0x02A0, 3);     /* green, to be seen again later */
+    for (int y = 0; s_wide_on && s_trail > 12 && y < H; y += 2) gr_wide_clear_margins(fx, fy + y, 2, (uint16_t)(0x0200 | (y & 31)), 3);
     for (int k = 0; k < 2; ++k) {
         cmd(0x80, 0);
         gr_copy_rect(fx + k * 160, fy, STORE_X + k * 176, STORE_Y, 160, H);
@@ -221,23 +223,32 @@ static void store(void) {
     }
     ++s_packet;
 }
-static void stored(int bx, int by) {
-    const int semi = s_trail == 12 ? 0 : -1, m = s_trail == 12 ? 128 : 72;
-    gr_set_semi_transparency(semi >= 0, semi < 0 ? 0 : semi);
-    gr_set_color_modulation(m, m, m, 0);
+/* rows texture rows of the stored picture from row v on, h high, from y on. */
+static void stored_part(int bx, int y, int h, int v, int rows, int m, int semi) {
     for (int k = 0; k < 2; ++k) {
         const int x = STORE_X + k * 176, u = x & 63;
+        const uint16_t page = (uint16_t)(x >> 6 | (STORE_Y >> 8) << 4 | 0x100);
         if (s_packet % 3 == 2) ++s_packet;
-        cmd(0x64, 1);
-        gr_draw_textured_rect(bx + k * 160, by, 160, H, u, STORE_Y & 255, 0, 0, (uint16_t)(x >> 6 | (STORE_Y >> 8) << 4 | 0x100));
+        cmd(rows == h ? 0x64 : 0x2C, 1);
+        if (rows == h) gr_draw_textured_rect(bx + k * 160, y, 160, h, u, v, 0, 0, page);
+        else gr_draw_textured_rect_scaled(bx + k * 160, y, 160, h, u, v, u + 160, v + rows, 0, 0, page);
         WsFeedbackSpan spans[2];
         const int n = s_wide_on ? ws_feedback_rect_spans(bx + k * 160, 160, x, bx, W, OFF, spans) : 0;
         for (int i = 0; i < n; ++i) {
             const int right = spans[i].dst_x >= bx;
-            gr_wide_feedback_side(-1, right, right ? spans[i].src_x - 1 : spans[i].src_x + OFF, spans[i].src_x, STORE_Y,
-                                  spans[i].dst_x, by, OFF, H, m, m, m, 0, semi);
+            gr_wide_feedback_side(-1, right, right ? spans[i].src_x - 1 : spans[i].src_x + OFF,
+                                  &(WsFeedbackCopy){ .src_x = spans[i].src_x, .src_y = STORE_Y + v, .src_h = rows,
+                                                     .dst_x = spans[i].dst_x, .dst_y = y, .w = OFF, .h = h }, m, m, m, 0, semi);
         }
     }
+}
+static void stored(int bx, int by) {
+    const int over = s_trail == 12 || s_trail == 14, semi = over ? 0 : -1, m = over ? 128 : 72;
+    gr_set_semi_transparency(semi >= 0, semi < 0 ? 0 : semi);
+    gr_set_color_modulation(m, m, m, 0);
+    if (s_trail == 13) for (int y = 0; y < H; y += 30) stored_part(bx, by + y, 30, H - y, -30, m, semi);
+    else if (s_trail == 14) for (int y = -8; y < (int)H; y += 32) stored_part(bx, by + y, 32, 100 + y / 8, 4, m, semi);
+    else stored_part(bx, by, H, STORE_Y & 255, H, m, semi);
     gr_set_semi_transparency(0, 0);
     gr_set_color_modulation(128, 128, 128, 0);
     while (s_packet % 3) ++s_packet;
@@ -522,7 +533,7 @@ static void check_trail(void) {
     /* The strips meet the margins without a step. One moved aside reads what lies
      * beside the picture in VRAM, a raw one keeps every edge. */
     if (s_trail > 10)
-        for (int e = 0; e < 2; ++e) {
+        for (int e = 0; e < 2 && s_trail < 13; ++e) {
             const uint8_t *q = b + (size_t)(120 * s_res * WIDE * s_res + (e ? WIDE - 8 : 8) * s_res) * 4;
             check(q[1] > q[0] + 20 && q[1] > q[2] + 20, "the margins of the stored picture");
         }
@@ -675,11 +686,77 @@ static void dropped(void) {
 }
 /* Trails: every blend mode, an opaque and a raw one, and one a little aside. */
 static int s_calls, s_call[8][4];           /* source, its row, the row drawn to, rows */
-static void count_feedback(int base, int sx, int sy, int dx, int dy, int w, int h, int r, int g, int b, int raw, int semi) {
-    (void)sx; (void)dx; (void)w; (void)r; (void)g; (void)b; (void)raw; (void)semi;
-    const int c[4] = { base, sy, dy, h };
+static void count_feedback(int base, const WsFeedbackCopy *copy, int r, int g, int b, int raw, int semi) {
+    (void)r; (void)g; (void)b; (void)raw; (void)semi;
+    /* 1:1: the part drawn. */
+    const int c[4] = { base, copy->from, copy->dst_y + copy->from - copy->src_y, copy->to - copy->from };
     if (s_calls < 8) memcpy(s_call[s_calls], c, sizeof c);
     ++s_calls;
+}
+/* Every row of the margins is the row the middle has there, whichever way and
+ * however much the picture is turned or stretched, and from whichever surface.
+ * Simple ratios: at others the GPU's own sample point, 1/64 pixel off, may take
+ * the next row one output pixel early. */
+static void rows_fit(void) {
+    static const int kinds[][4] = { { 239, -240, 0, 240 }, { 230, -30, 60, 30 }, { 120, 4, 40, 32 }, { 124, -4, 40, 32 },
+                                    { 20, 60, -20, 90 }, { 200, -50, 200, 150 }, { 0, 240, 0, 240 } };
+    s_below = s_wide_on = 1; s_buf = 0;
+    gr_set_semi_transparency(0, 0);
+    gr_set_color_modulation(128, 128, 128, 0);
+    mask_bits(0, 0);
+    for (int scale = 1; scale < 5; ++scale) {
+        s_res = scale;
+        gl_renderer_step_internal_scale_now(scale);
+        gr_wide_configure(WIDE, OFF);
+        gr_set_draw_area(0, 0, 1023, 511);
+        gr_wide_set_target(0);
+        gr_wide_clear(0, 0, 512, 0);
+        for (int y = 0; y < H; ++y) {
+            gr_fill_rect(0, y, W, 1, (uint16_t)(0x421 + y * 4));
+            gr_wide_clear(0, y, 1, (uint16_t)(0x421 + y * 4));
+        }
+        for (int from = 0; from < 2; ++from) {          /* stored, or the framebuffer's own on the same surface */
+            if (!from) for (int k = 0; k < 2; ++k) {
+                gr_copy_rect(k * 160, 0, 352 + k * 176, STORE_Y, 160, H);
+                gr_wide_keep(0, W, k * 160, 0, 352 + k * 176, STORE_Y, 160, H);
+            }
+            gr_set_draw_area(0, 256, W - 1, 256 + H - 1);
+            for (unsigned i = 0; i < sizeof kinds / sizeof *kinds; ++i) {
+                const int *r = kinds[i];
+                gr_wide_clear(0, 256, H, 0);
+                gr_fill_rect(0, 256, W, H, 0);
+                if (!from) stored_part(0, 256 + r[2], r[3], r[0], r[1], 128, -1);
+                else {
+                    gr_draw_textured_rect_scaled(0, 256 + r[2], 64, r[3], 0, r[0], 64, r[0] + r[1], 0, 0, 0x100);
+                    for (int e = 0; e < 2; ++e)
+                        gr_wide_feedback_side(0, e, e ? W - 1 : 0, &(WsFeedbackCopy){ .src_x = e ? W : -OFF, .src_y = r[0],
+                            .src_h = r[1], .dst_x = e ? W : -OFF, .dst_y = 256 + r[2], .w = OFF, .h = r[3] }, 128, 128, 128, 0, -1);
+                }
+                gr_set_semi_transparency(0, 0);         /* hands the batch over */
+                flush_flat_batch(); flush_tex_batch(); hiw_flush_queue();
+                const int top = r[2] < 0 ? 0 : r[2], end = r[2] + r[3] > (int)H ? (int)H : r[2] + r[3], n = WIDE * scale;
+                uint8_t *p = (uint8_t *)malloc((size_t)n * H * scale * 4), *mid = (uint8_t *)malloc(H * scale * 4);
+                p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, g_wide_cur);
+                glReadPixels(0, 256 * scale, n, H * scale, GL_RGBA, GL_UNSIGNED_BYTE, p);
+                p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
+                glReadPixels(5 * scale, 256 * scale, 1, H * scale, GL_RGBA, GL_UNSIGNED_BYTE, mid);
+                p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
+                int other = 0, empty = 0;
+                for (int y = top * scale; y < end * scale; ++y) {
+                    const uint8_t *q = p + (size_t)y * n * 4, *middle = mid + y * 4;
+                    for (int c = 0; c < 3; ++c)     /* a blend rounds; the next row is further off */
+                        other += abs(q[c] - middle[c]) > 1 || abs(q[(n - 1) * 4 + c] - middle[c]) > 1;
+                    empty += !middle[0] && !middle[1] && !middle[2];
+                }
+                if (other || empty) printf("rows %u from %d scale %d: %d differ, %d empty\n", i, from, scale, other, empty);
+                check(!other && !empty, "the margins have the middle's rows");
+                free(p); free(mid);
+            }
+            gr_set_draw_area(0, 0, 1023, 511);
+        }
+    }
+    gr_wide_forget_kept();
+    gr_wide_disable_target();
 }
 static void trails(void) {
     static const int kinds[] = { 1, 2, 3, 4, 5, 10, 9 };
@@ -694,7 +771,7 @@ static void trails(void) {
         both(0, 4, 0); both(2, 4, 1);
         s_below ^= 1; both(1, 4, 0); both(3, 1, 1);
     }
-    for (s_trail = 11; s_trail < 13; ++s_trail)
+    for (s_trail = 11; s_trail < 15; ++s_trail)
         for (s_below = 0; s_below < 2; ++s_below) {
             both(1, s_below ? 4 : 1, s_trail & 1); both(3, s_below ? 1 : 4, s_below);
             both(0, 4, 0);
@@ -724,13 +801,15 @@ static void trails(void) {
     /* One row kept of a framebuffer: the others are its own. */
     gr_wide_keep(0, W, 0, 0, 0, 100, 2, 1);
     s_calls = 0;
-    gr_wide_feedback_side(0, 0, 0, -OFF, 1, -OFF, 256, OFF, 238, 128, 128, 128, 1, -1);
+    gr_wide_feedback_side(0, 0, 0, &(WsFeedbackCopy){ .src_x = -OFF, .src_y = 1, .src_h = 238, .dst_x = -OFF, .dst_y = 256,
+                                                     .w = OFF, .h = 238 }, 128, 128, 128, 1, -1);
     check(s_calls == 3 && s_call[0][0] == 0 && s_call[0][1] == 1 && s_call[0][2] == 256 && s_call[0][3] == 99 &&
           s_call[1][0] < -1 && s_call[1][1] == 0 && s_call[1][2] == 355 && s_call[1][3] == 1 &&
           s_call[2][0] == 0 && s_call[2][1] == 101 && s_call[2][2] == 356 && s_call[2][3] == 138, "the rows beside a kept one");
     gr_wide_forget_kept();
     gr_backend_table_replace(real);
     gr_wide_disable_target();
+    rows_fit();
     s_trail = 0;
     s_below = 1;
 }

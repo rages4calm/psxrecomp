@@ -3090,7 +3090,8 @@ void gpu_ws_tag_feedback_rect(uint32_t prim) {
         return;
     uint32_t words[12], count = 0;
     if (!ws_hud_command_words(prim + 4u, words, &count)) return;
-    if ((words[0] >> 24) < 0x64u || (words[0] >> 24) > 0x67u) return;
+    const uint32_t kind = words[0] >> 26;       /* 0x64..0x67, 0x2C..0x2F */
+    if (kind != 0x64u >> 2 && kind != 0x2Cu >> 2) return;
     WsPrepassPacketGuard guard = ws_prepass_packet_guard(words, count);
     /* The table only marks the packet; period 1 is the "present" value. */
     ws_repeat_rect_tag_insert(ws_feedback_rect_tags, GPU_RAM_KEY((prim + 4u)),
@@ -6371,6 +6372,8 @@ static void gp0_exec_textured_tri(void) {
 }
 
 /* Execute textured quad (GP0 0x2C-0x2F) */
+static void ws_feedback_rect_reveal(int x, int y, int w, int h, int u, int v, int rows,
+                                    uint32_t color24, int semi_trans, int raw_texture);
 static void gp0_exec_textured_quad(void) {
     if (native_wide_projective_draw()) return;
     uint32_t color24 = gp0_cmd_buf[0] & 0xFFFFFFu;
@@ -6460,14 +6463,16 @@ static void gp0_exec_textured_quad(void) {
         int top_v   = vy[0] < vy[2] ? v[0] : v[2];
         int bot_v   = vy[0] < vy[2] ? v[2] : v[0];
         if (w > 0 && h > 0) {
-            if (right_u - left_u == w && bot_v - top_v == h) {
+            if (right_u - left_u == w && bot_v - top_v == h)
                 gr_draw_textured_rect(x, y, w, h, left_u, top_v,
                                       clut_x, clut_y, tpage);
-                return;
-            }
-            gr_draw_textured_rect_scaled(x, y, w, h, left_u, top_v,
-                                         right_u, bot_v,
-                                         clut_x, clut_y, tpage);
+            else
+                gr_draw_textured_rect_scaled(x, y, w, h, left_u, top_v,
+                                             right_u, bot_v,
+                                             clut_x, clut_y, tpage);
+            if (right_u - left_u == w && !gp0_beside)
+                ws_feedback_rect_reveal(x, y, w, h, left_u, top_v, bot_v - top_v,
+                                        color24, semi_trans, raw_texture);
             return;
         }
     }
@@ -6832,10 +6837,11 @@ static int ws_fb_base_holding(int32_t vram_x, int width) {
     return -1;
 }
 
-/* A tagged 15-bit sprite copying another framebuffer continues into the
- * bands from that buffer's wide surface (it has no band columns in VRAM), or
- * from what was kept with a picture stored elsewhere (gr_wide_keep). */
-static void ws_feedback_rect_reveal(int x, int y, int w, int h, int u, int v,
+/* A tagged 15-bit sprite or level quad copying another framebuffer continues
+ * into the bands from that buffer's wide surface (it has no band columns in
+ * VRAM), or from what was kept with a picture stored elsewhere (gr_wide_keep).
+ * It shows |rows| texture rows from v on, upwards where rows < 0. */
+static void ws_feedback_rect_reveal(int x, int y, int w, int h, int u, int v, int rows,
                                     uint32_t color24, int semi_trans,
                                     int raw_texture) {
     int margin = draw_area_wide_x_margin();
@@ -6861,9 +6867,10 @@ static void ws_feedback_rect_reveal(int x, int y, int w, int h, int u, int v,
     const int semi = semi_trans ? (int)semi_transparency : -1;
     for (int i = 0; i < count; ++i) {
         const int right = spans[i].dst_x >= (int32_t)draw_area_left;
+        const WsFeedbackCopy copy = { .src_x = spans[i].src_x, .src_y = src_y, .src_h = rows,
+                                      .dst_x = spans[i].dst_x, .dst_y = y, .w = spans[i].w, .h = h };
         gr_wide_feedback_side(src_base, right, right ? spans[i].src_x - 1 : spans[i].src_x + spans[i].w,
-                              spans[i].src_x, src_y, spans[i].dst_x, y, spans[i].w, h, r, g, b,
-                              raw_texture, semi);
+                              &copy, r, g, b, raw_texture, semi);
     }
 }
 
@@ -6957,7 +6964,7 @@ static void gp0_exec_textured_rect(void) {
     if (ws_edge_stretch && dw == w && ws_h == h && w == h && (w == 16 || w == 32))
         ws_extend_sprite_edges(x0, y0, w, h, u0, v0, clut_x, clut_y);
     ws_repeat_textured_rect_reveal(x0, y0, w, h, u0, v0, clut_x, clut_y);
-    ws_feedback_rect_reveal(x0, y0, w, h, u0, v0, color24, semi_trans, raw_texture);
+    ws_feedback_rect_reveal(x0, y0, w, h, u0, v0, h, color24, semi_trans, raw_texture);
 }
 
 /* Execute 1x1 dot (GP0 0x68-0x6B) */

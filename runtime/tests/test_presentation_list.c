@@ -472,8 +472,8 @@ static void trail(void) {
         cmd->command(OT + 32, 0x66);
         for (int row = 0; row < 2; ++row)
             for (int right = 0; right < 2; ++right)
-                draw->wide_feedback(&state, 0, right ? 320 : -53, (other ? 485 : buffer * 240) + row * 8, right ? 320 : -53,
-                                    back_y() + 100 + row * 8, 53, 8, 0x201008u, 0, 0);
+                draw->wide_feedback(&state, 0, &(WsFeedbackCopy){ right ? 320 : -53, (other ? 485 : buffer * 240) + row * 8, 8, 0, 512,
+                                    right ? 320 : -53, back_y() + 100 + row * 8, 53, 8 }, 0x201008u, 0, 0);
         sprite(OT + 48, 200, 50, 0);
         cmd->list(0);
         (void)vblank(0);
@@ -500,7 +500,7 @@ static void trail(void) {
     stop();
 }
 
-/* The same from two kept margins; a third in one picture, or one that changes
+/* The same from two kept margins, one upside down; a third in one picture, or one that changes
  * after it was read, leaves the native picture. */
 static void stored(void) {
     start();
@@ -512,7 +512,8 @@ static void stored(void) {
         sprite(OT + 4, 10 + i * 10, 50, 0);
         cmd->command(OT + 32, 0x64);
         for (int k = 0; k < (i == 3 ? 3 : 2); ++k)
-            draw->wide_feedback(&state, GR_WIDE_KEPT(4 + k), 0, 6, k & 1 ? 320 : -53, back_y() + 10, 53, 200, 0x808080u, 0, -1);
+            draw->wide_feedback(&state, GR_WIDE_KEPT(4 + k), &(WsFeedbackCopy){ 0, k ? 205 : 6, k ? -200 : 200, k ? 26 : 0, 512,
+                                k & 1 ? 320 : -53, back_y() + 10, 53, 200 }, 0x808080u, 0, -1);
         draw->wide_keep(GR_WIDE_KEPT(i == 5 ? 5 : 6));
         cmd->list(0);
         (void)vblank(0);
@@ -523,11 +524,13 @@ static void stored(void) {
         for (uint32_t k = 0; drawn && k < tri_count; ++k) {
             const PsxPresentationDrawVertex *v = tris[k].vertices;
             if (!(mats[tris[k].resource].flags & PSX_PRESENTATION_WIDE_SOURCE)) continue;
-            assert(v[0].x == (n ? 373 : 0) && v[0].uv[0] == 0 && v[1].uv[0] == 53 && v[0].uv[1] == 0 && v[1].uv[1] == 200);
+            assert(v[0].x == (n ? 373 : 0) && v[0].uv[0] == 0 && v[1].uv[0] == 53);
+            assert(v[0].uv[1] == (n ? 179 : 0) && v[1].uv[1] == (n ? -21 : 200));       /* the second upside down */
+            assert(v[2].uv[0] == 0 && v[2].uv[1] == (n ? 180 : 200));
             ++n;
         }
         assert(n == (drawn ? 2 : 0));
-        if (drawn) assert(sides[0] == 0 && sides[1] == 6 && sides[2] == 53 && sides[3] == 200);
+        if (drawn) assert(sides[0] == 0 && sides[1] == 26 && sides[2] == 53 && sides[3] == 180);
     }
     char json[2048];
     assert(psx_draw_list_stats_json(json, sizeof json) && strstr(json, "\"unsupported_draw\":3"));

@@ -12,8 +12,9 @@ enum {
     PSX_PRESENTATION_PLACED = 32, /* OpenGL: place_x, scale_x and center_x below */
     /* OpenGL: gr_wide_feedback_rect. A triangle of it is one rectangle, its first
      * two vertices the opposite corners. texture_version is a wide snapshot, uv
-     * its native pixels and color[0..2] of the first vertex the modulation. Of
-     * the material, only RAW_TEXTURE, semi and clip count beside that. */
+     * its native pixels: v as in WsFeedbackCopy, src_y and src_y + src_h, and the
+     * uv of the third vertex are from and to. color[0..2] of the first vertex is
+     * the modulation. Of the material, only RAW_TEXTURE, semi and clip count beside that. */
     PSX_PRESENTATION_WIDE_SOURCE = 64
 };
 /* Added to a material's filter, OpenGL. LOD: 3D, so [video] texture_lod applies.
