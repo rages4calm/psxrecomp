@@ -634,6 +634,73 @@ void split_coalesce_copy_parts(const fs::path& root) {
     check(hashed_texture_pack_match_draw(pack.get(),&q,0,&match) == HD_TEXTURE_LOOKUP_NONE,"single-cover API preserves native fallback for composed draw");
 }
 
+/* A copy over the borders of uploads, as in scrolling water made of blocks. */
+void copy_across_uploads(const fs::path& root) {
+    std::vector<uint16_t> vram(1024*512), after;
+    place(vram,64,0,32,words(32*128));
+    const auto copy = [](std::vector<uint16_t>& v,unsigned sx,unsigned sy,unsigned dx,unsigned dy,unsigned w,unsigned h) {
+        const auto old = v;
+        for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) v[(dy+y)*1024+dx+x] = old[(sy+y)*1024+sx+x];
+    };
+    const auto name = [](const std::vector<uint16_t>& v,unsigned y,unsigned h) {
+        HashedTextureKey k{}; k.depth = 2; k.source_width_words = k.width = 32; k.source_height = k.height = uint16_t(h);
+        k.source_hash = hashed_texture_hash_rect(v.data(),v.size(),64,uint16_t(y),32,uint16_t(h)); return filename(k);
+    };
+    const auto open = [&](const fs::path& at) {
+        auto pack = create(at);
+        for (unsigned y = 0; y < 128; y += 32) hashed_texture_pack_track_upload(pack.get(),64,uint16_t(y),32,32,vram.data(),vram.size());
+        return pack;
+    };
+    const auto shown = [&](Pack& pack,std::vector<uint16_t>& v,unsigned y,unsigned rows = 32,unsigned x = 0) {
+        HashedTextureMatch match{};
+        auto q = query(v,64,0,2,uint8_t(x),31,uint8_t(y),uint8_t(y+rows-1));
+        return hashed_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND;
+    };
+    /* 16x40 at (72,20): the first two blocks, neither holds all of it. */
+    after = vram; copy(after,72,64,72,20,16,40);
+    for (const char* mode : {"on","off","split","split_old"}) {
+        const fs::path at = root/mode; const std::string m = mode;
+        config(at,m == "off" ? "MaxVRAMWriteSplits: 0\n" : m == "on" ? "ConvertCopiesToWrites: true\n"
+                             : "ConvertCopiesToWrites: true\nMaxVRAMWriteSplits: 4\n");
+        for (unsigned y = 0; y < 128; y += 32) png(at/"replacements"/name(vram,y,32),32,32);
+        if (m != "split_old") for (unsigned y = 0; y < 64; y += 32) png(at/"replacements"/name(after,y,32),32,32);
+        auto pack = open(at); auto v = vram;
+        for (unsigned y = 0; y < 128; y += 32) check(shown(pack,v,y),"every block has its picture before the copy");
+        check(hashed_texture_pack_begin_copy(pack.get(),72,64,72,20,16,40,v.data(),v.size()) == 1,"the copy begins");
+        v = after;
+        check(hashed_texture_pack_end_copy(pack.get(),v.data(),v.size()) == 1,"the copy ends");
+        const bool whole = m == "on" || m == "split";
+        check(shown(pack,v,0) == whole && shown(pack,v,32) == whole,"blocks the copy crossed show their new pictures");
+        check(shown(pack,v,64) && shown(pack,v,96),"the other blocks keep theirs");
+        if (m == "split_old") check(shown(pack,v,0,20) && shown(pack,v,20,12,24),"without a new picture the split parts stay");
+        check(hashed_texture_pack_upload_count(pack.get()) == (m == "off" ? 2u : m == "split_old" ? 8u : 4u),
+              "one record for each block or part");
+        if (m == "on") {
+            /* Again and again, also over a whole block, back to the start. */
+            for (int i = 0; i < 3; ++i) {
+                hashed_texture_pack_begin_copy(pack.get(),200,0,64,0,32,64,v.data(),v.size());
+                v = i & 1 ? after : vram;
+                hashed_texture_pack_end_copy(pack.get(),v.data(),v.size());
+                check(shown(pack,v,0) && shown(pack,v,32),"every step of a movement finds its pictures");
+            }
+            hashed_texture_pack_invalidate(pack.get(),64,30,32,4);
+            check(!shown(pack,v,0) && !shown(pack,v,32) && shown(pack,v,64),"a plain write still ends them");
+        }
+    }
+    /* An upload goes on in the next one also when a copy came between. */
+    const fs::path at = root/"join";
+    config(at,"ConvertCopiesToWrites: true\nMaxVRAMWriteCoalesceHeight: 64\n");
+    png(at/"replacements"/name(vram,64,64),32,64);
+    auto pack = create(at);
+    hashed_texture_pack_track_upload(pack.get(),64,0,32,16,vram.data(),vram.size());
+    hashed_texture_pack_track_upload(pack.get(),200,0,32,16,vram.data(),vram.size());
+    hashed_texture_pack_track_upload(pack.get(),64,64,32,32,vram.data(),vram.size());
+    hashed_texture_pack_begin_copy(pack.get(),300,0,64,8,32,16,vram.data(),vram.size());
+    hashed_texture_pack_end_copy(pack.get(),vram.data(),vram.size());
+    hashed_texture_pack_track_upload(pack.get(),64,96,32,32,vram.data(),vram.size());
+    check(shown(pack,vram,64,64),"the last upload still joins its next part after a copy elsewhere");
+}
+
 void release_while_another_source_splits(const fs::path& root) {
     config(root,"MaxVRAMWriteSplits: 4\nDumpC16Textures: true\nDumpTextureWidthThreshold: 1\nDumpTextureHeightThreshold: 1\n");
     std::vector<uint16_t> vram(1024*512);
@@ -721,7 +788,7 @@ int main(int argc, char** argv) {
         official_binary_oracle(root/"official-oracle"); defaults_and_options(root/"defaults");
         immutable_palettes_and_pages(root/"snapshots"); split_coalesce_copy_parts(root/"lifecycle"); copied_pack_ownership(root/"ownership");
         resident_checkpoint(root/"resident"); preload(root/"preload"); preload_pool();
-        release_while_another_source_splits(root/"release-split");
+        release_while_another_source_splits(root/"release-split"); copy_across_uploads(root/"across");
         /* Every artifact is created beneath this fresh, explicitly named test
          * root. No user-provided paths participate in recursive cleanup. */
         if (argc > 1 && !std::strcmp(argv[1],"--keep-artifacts")) std::printf("ARTIFACT_ROOT: %s\n",psx_path::utf8(root).c_str());

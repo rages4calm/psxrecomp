@@ -166,7 +166,8 @@ struct Source {
 };
 struct Upload { std::shared_ptr<Source> source; Rect active{}; unsigned splits = 0; };
 struct PageSource { std::shared_ptr<Source> source; uint8_t depth = 0; uint16_t clut_x = 0, clut_y = 0; };
-struct CopyUpdate { Rect original, active; unsigned splits; };
+/* An upload that a copy writes into. `last`: the one a next upload may join. */
+struct CopyUpdate { std::shared_ptr<Source> source; Rect active; unsigned splits; bool inside, last, used; };
 struct RectHash { Rect rect; uint64_t hash; const uint16_t* vram; };
 struct PageGroup {
     Rect texels;
@@ -1025,8 +1026,10 @@ int hashed_texture_pack_begin_copy(HashedTexturePack* p, uint16_t sx, uint16_t s
         if (p->config.convert_copies_to_writes) {
             for (const auto& upload : p->uploads) if (intersects(upload.active,destination)) {
                 if (!finalize_source(*p,*upload.source)) return 0;
-                if (contains(upload.active,destination))
-                    p->copy_updates.push_back({upload.source->rect,upload.active,upload.splits});
+                const bool inside = contains(upload.active,destination);
+                if (inside || contains(upload.active,upload.source->rect))
+                    p->copy_updates.push_back({upload.source,upload.active,upload.splits,inside,
+                                               &upload == &p->uploads.back(),upload.source->used});
             }
             p->uploads.erase(std::remove_if(p->uploads.begin(),p->uploads.end(),[&](const Upload& upload) {
                 return contains(upload.active,destination);
@@ -1042,9 +1045,23 @@ int hashed_texture_pack_end_copy(HashedTexturePack* p, const uint16_t* vram, siz
     p->copy_pending = false;
     try {
         for (const auto& update : p->copy_updates) {
-            auto replacement = capture_source(*p,update.original,vram,HASHED_TEXTURE_UPLOAD);
+            const Rect whole = update.source->rect;
+            if (!update.inside) {
+                /* A copy over its border may have left split parts, which still
+                 * match the old words. They give way only to a replacement. */
+                const auto part = [&](const Upload& u) { return u.source == update.source; };
+                if (std::any_of(p->uploads.begin(),p->uploads.end(),part)) {
+                    if (!has_upload_replacement(*p,hashed_texture_hash_rect(vram,count,uint16_t(whole.x),uint16_t(whole.y),
+                                                                            uint16_t(whole.w),uint16_t(whole.h)),whole)) continue;
+                    p->uploads.erase(std::remove_if(p->uploads.begin(),p->uploads.end(),part),p->uploads.end());
+                    retire_unused(*p);
+                }
+            }
+            auto replacement = capture_source(*p,whole,vram,HASHED_TEXTURE_UPLOAD);
             if (!replacement) { p->copy_updates.clear(); return 0; }
-            p->uploads.push_back({replacement,update.active,update.splits});
+            replacement->used = update.used;
+            /* The next upload joins the one it would have joined before. */
+            p->uploads.insert(update.last ? p->uploads.end() : p->uploads.begin(),{replacement,update.active,update.splits});
         }
         p->copy_updates.clear(); p->match_cache.clear(); ++p->revision;
         return 1;

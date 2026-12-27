@@ -124,9 +124,11 @@ off. Splits retain the immutable original source hash and words. Exceeding a
 split limit finalizes observed usage and drops the remaining tracked identity.
 Coalescing accepts unused, unsplit uploads adjacent to the right or below,
 within the configured incoming-write dimensions. Copies normally invalidate
-their destination; `ConvertCopiesToWrites` can refresh an existing destination
-source's original extent when its active region contains the copy. It does not
-clone the source identity. A same-session pack reload
+their destination; `ConvertCopiesToWrites` can refresh, at its original extent,
+an existing destination source whose active region contains the copy, and every
+whole one the copy touches, so a copy may cross the borders between uploads.
+Where splitting kept parts of such a source, they stay unless the pack has a
+replacement for the new words. It does not clone the source identity. A same-session pack reload
 can copy intact upload identities into the newly indexed pack. Loading a
 savestate clears them; an upload the pack replaces is tracked again when the
 restored VRAM still holds its words (see [HD texture packs](HD_TEXTURE_PACKS.md)),

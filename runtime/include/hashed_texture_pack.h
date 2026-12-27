@@ -143,9 +143,10 @@ void hashed_texture_pack_reset_tracking(HashedTexturePack* pack);
 int hashed_texture_pack_copy_tracking(HashedTexturePack* destination,
                                     const HashedTexturePack* source);
 /* Begin before changing native VRAM, end after PSX mask semantics. Default
- * copies invalidate destination identities. ConvertCopiesToWrites updates an
- * existing destination write's original extent when its active region covers
- * the copy; it does not clone the source upload into the destination. */
+ * copies invalidate destination identities. ConvertCopiesToWrites updates, at
+ * their original extent, the destination write whose active region covers the
+ * copy and every whole write the copy touches; it does not clone the source
+ * upload into the destination. */
 int hashed_texture_pack_begin_copy(HashedTexturePack* pack,
                                  uint16_t source_x, uint16_t source_y,
                                  uint16_t destination_x, uint16_t destination_y,
