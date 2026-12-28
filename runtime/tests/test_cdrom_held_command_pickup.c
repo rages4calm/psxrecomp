@@ -314,7 +314,56 @@ static void snapshot_keeps_command_latency(void) {
     free(wire); free(after);
 }
 
+static void send(uint8_t cmd, int count, uint8_t a, uint8_t b) {
+    cdrom_write(0x1f801800, 0);
+    if (count > 0) cdrom_write(0x1f801802, a);
+    if (count > 1) cdrom_write(0x1f801802, b);
+    cdrom_write(0x1f801801, cmd);
+}
+/* A guest sends Setfilter while its Pause is still finishing. Whenever it does
+ * so, the next answer is Setfilter's: the Pause's second one does not come in
+ * the time the new command waits to run. A driver that took it for the answer
+ * would send its next command over the one that waits. */
+static void a_new_command_ends_the_older_answer_at_once(void) {
+    int lost = 0, stale = 0;
+    for (uint32_t left = 200; left <= 60000; left += 200) {
+        setup(); filter_file = filter_channel = 0;
+        read_delay = 1000000;                     /* no sector before the Pause */
+        send(0x09, 0, 0, 0);
+        while (irq_flag != CDIRQ_ACK) run(100);
+        ack();
+        CHECK(pending.pending && pending.cmd == 0x09);
+        psx_cycle_count = pending.due_cyc - left;
+        cdrom_advance(0);
+        CHECK(irq_flag == 0);
+        send(0x0D, 2, 1, 4);
+        for (int n = 0; n < 2000 && !irq_flag; n++) run(100);
+        if (irq_flag == CDIRQ_COMPLETE) { stale++; ack(); send(0x09, 0, 0, 0); }
+        else CHECK(irq_flag == CDIRQ_ACK);
+        for (int n = 0; n < 2000; n++) run(100);
+        lost += filter_file != 1 || filter_channel != 4;
+    }
+    printf("Setfilter in a Pause: %d of 300 lost, %d older answers\n", lost, stale);
+    CHECK(lost == 0 && stale == 0);
+
+    /* With nothing sent the Pause is answered, and an answer that is up when
+     * the command is written stays up: the command waits for its acknowledge. */
+    setup(); read_delay = 1000000;
+    send(0x09, 0, 0, 0);
+    while (irq_flag != CDIRQ_ACK) run(100);
+    ack();
+    for (int n = 0; n < 40000 && !irq_flag; n++) run(100);
+    CHECK(irq_flag == CDIRQ_COMPLETE);
+    send(0x0D, 2, 1, 4);
+    run(CDROM_CMD_LATENCY_MAX);
+    CHECK(irq_flag == CDIRQ_COMPLETE && queued_cmd.pending);
+    ack();
+    run(CDROM_IRQ_PRESENT_DELAY);
+    CHECK(irq_flag == CDIRQ_ACK && filter_file == 1 && filter_channel == 4);
+}
+
 int main(void) {
+    a_new_command_ends_the_older_answer_at_once();
     command_waits_for_its_latency();
     snapshot_keeps_command_latency();
     held_command_picked_up_after_ack();

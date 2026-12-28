@@ -2217,6 +2217,35 @@ static uint64_t queued_run_due(void) {
     return queued_due_cyc > queued_release_due ? queued_due_cyc : queued_release_due;
 }
 
+/* A new command CANCELS the previous command's outstanding second
+ * response: once a new command is accepted, the superseded command's
+ * INT2 is never delivered. Follows a reference emulator's handling;
+ * scheduled for replacement, see docs/PROVENANCE.md.
+ * PSX-SPX cdromdrive does not settle this. "BUSYSTS flag" says Stop's
+ * second response is dropped and a Pause sequence is not; the runs in
+ * "Double Commands (Pause then Getloc)" include one where the second
+ * Pause response is lost and one where it arrives; "Second
+ * Responses (INT2) (or INT5 if failed)" calls the result of a command
+ * sent between the two responses "probably totally unpredictable".
+ *
+ * Without this, a Pause(0x09) INT2 scheduled ~1.1M cycles out (see
+ * pause_complete_delay_cycles) survives into the guest's next
+ * Setmode/Setloc/ReadN sequence and fires MID-READ as a stale
+ * COMPLETE. LIBDS drivers treat that as a read failure: MOHU Mission 1
+ * wedged in a phase-locked DsRead FATAL/retry loop on its single-sector
+ * marker reads, corrupting the streamed resource chain
+ * (medal-of-honor-underground DEVLOG 2026-08-05). GT1 race loading
+ * shows the same stale-Pause overlap during ReadS streaming.
+ *
+ * Accepted means written. An INT2 that still came in the new command's own
+ * latency was taken for its answer; the driver's next command then replaced
+ * the one still waiting, which never ran (a Setfilter: silent XA music). */
+static void cancel_second_response(void) {
+    if (!pending.pending) return;
+    trace_cdrom('X', 0, pending.cmd, 0);
+    pending.pending = 0;
+}
+
 static void try_execute_queued_command(void) {
     if (!queued_cmd.pending || irq_flag != 0) return;
     if (psx_cycle_count < queued_run_due()) return;
@@ -2243,6 +2272,7 @@ static void try_execute_queued_command(void) {
  * also waits for the acknowledge and the pickup deadline after it. A command
  * written while another one is still queued replaces it, as in Beetle. */
 static void queue_command(uint8_t cmd) {
+    cancel_second_response();
     queued_cmd.cmd = cmd;
     queued_cmd.param_count = param_count;
     if (queued_cmd.param_count < 0) queued_cmd.param_count = 0;
@@ -2323,32 +2353,7 @@ static void exec_command(uint8_t cmd) {
     trace_cdrom('C', 0, cmd, 0);
     /* ENQUEUE: a CD command was issued (aux = command byte). */
     event_ring_record_aux(EV_ENQ, (uint8_t)SRC_CD_CMD, (uint32_t)cmd);
-    /* A new command CANCELS the previous command's outstanding second
-     * response: once a new command is accepted, the superseded command's
-     * INT2 is never delivered. Follows a reference emulator's handling;
-     * scheduled for replacement, see docs/PROVENANCE.md.
-     * PSX-SPX cdromdrive does not settle this. "BUSYSTS flag" says Stop's
-     * second response is dropped and a Pause sequence is not; the runs in
-     * "Double Commands (Pause then Getloc)" include one where the second
-     * Pause response is lost and one where it arrives; "Second
-     * Responses (INT2) (or INT5 if failed)" calls the result of a command
-     * sent between the two responses "probably totally unpredictable".
-     * Two-phase handlers below already overwrite `pending`;
-     * this clears it for single-phase commands (GetStat/Setmode/Setloc/…)
-     * and for ReadN/ReadS, which do not use `pending` at all.
-     *
-     * Without this, a Pause(0x09) INT2 scheduled ~1.1M cycles out (see
-     * pause_complete_delay_cycles) survives into the guest's next
-     * Setmode/Setloc/ReadN sequence and fires MID-READ as a stale
-     * COMPLETE. LIBDS drivers treat that as a read failure: MOHU Mission 1
-     * wedged in a phase-locked DsRead FATAL/retry loop on its single-sector
-     * marker reads, corrupting the streamed resource chain
-     * (medal-of-honor-underground DEVLOG 2026-08-05). GT1 race loading
-     * shows the same stale-Pause overlap during ReadS streaming. */
-    if (pending.pending) {
-        trace_cdrom('X', 0, pending.cmd, 0);
-        pending.pending = 0;
-    }
+    cancel_second_response();   /* one that an older saved state still has */
     /* Snapshot the param FIFO before handlers consume it, so the
      * command-history record at the end sees the original params. */
     uint8_t cmd_params[PARAM_FIFO_SIZE];
