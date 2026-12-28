@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 int psx_rewind_needs_present(void) {return 0;}
+int psx_capture_active(void) {return 0;}
 int psx_savestate_menu_needs_present(void) {return 0;}
 #define CHECK(x) do {if(!(x)) {fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 1;}} while(0)
 int main(void) {

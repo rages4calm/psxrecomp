@@ -8,6 +8,7 @@
 #include "speedrun.h"
 #endif
 #include "host_osd_wrap.h"
+#include "psx_capture.h"
 #include "psx_rewind.h"
 #include "psx_savestate_menu.h"
 #include "psx_host_menu.h"
@@ -580,6 +581,8 @@ void host_osd_present_done(void) {
 void host_osd_draw_sdl(struct SDL_Renderer *renderer) {
 #ifndef PSX_SDL_NO_RENDER
     if (!renderer) return;
+    /* An unattended capture shows the game's own picture, as in OpenGL. */
+    const int capture = psx_capture_active();
 #if HOST_OSD_VISUAL
     {
         const uint32_t *px;
@@ -600,10 +603,10 @@ void host_osd_draw_sdl(struct SDL_Renderer *renderer) {
                           rect[0], rect[1], rect[2], rect[3]);
         }
 #endif
-        if (host_osd_image(&px, &w, &h) && px)
+        if (!capture && host_osd_image(&px, &w, &h) && px)
             sdl_blit_argb(renderer, &s_sdl_tex, &s_sdl_tw, &s_sdl_th, px, w, h,
                           margin, margin, w * ui, h * ui);
-        if (host_osd_volume_image(&px, &w, &h) && px) {
+        if (!capture && host_osd_volume_image(&px, &w, &h) && px) {
             const int dw = w * ui, dh = h * ui;
             int x = (lw > dw + margin) ? (lw - dw - margin) : margin;
             int y = (lh > dh) ? ((lh - dh) / 2) : margin;
@@ -613,7 +616,7 @@ void host_osd_draw_sdl(struct SDL_Renderer *renderer) {
     }
     host_osd_present_done();
 #endif
-    {
+    if (!capture) {
         const uint32_t *px = NULL;
         int w = 0, h = 0;
         if (psx_rewind_overlay_image(&px, &w, &h) && px) {

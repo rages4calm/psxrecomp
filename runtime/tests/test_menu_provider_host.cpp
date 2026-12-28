@@ -98,6 +98,9 @@ static void freeze_heartbeat_set_paused(int) {}
 static void psx_sdl_audio_set_paused(unsigned, int) {}
 static void debug_server_poll() {}
 static void refresh_player_devices() {}
+static void memcard_settle() {}
+static void player_one_takes_pressed_pad() {}
+static bool spare_pad_event(const SDL_Event &) { return false; }
 static struct { int deadzone; } g_players[1];
 static int controller_deadzone;
 static void close_controller() {}
@@ -120,7 +123,7 @@ static int ensure_sw_sdl_present() {
     return sdl_renderer ? 0 : 1;
 }
 static int capturing;
-static int psx_capture_active() { return capturing; }
+extern "C" int psx_capture_active(void) { return capturing; }
 static int ensure_sdl_present_texture(int, int) { return 1; }
 /* A GL context that can be replaced, without OpenGL: only its number. */
 static char contexts[8];

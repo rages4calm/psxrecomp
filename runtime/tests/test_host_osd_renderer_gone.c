@@ -1,6 +1,7 @@
 /* The software picture's SDL renderer is destroyed and made again (a phone
  * comes back to the game, a rematch) while messages are on the screen: every
- * layer of host_osd.c must show the same pixels on the new renderer. Software
+ * layer of host_osd.c must show the same pixels on the new renderer. An
+ * unattended capture shows none of them, only the game's picture. Software
  * renderer on SDL's dummy video driver; no window appears. */
 #include "host_osd.h"
 #include "psx_sdl.h"
@@ -13,7 +14,8 @@ enum { W = 640, H = 480, STRIP_H = 96 };
 #define GAME 0xFF00A000u
 
 static uint32_t menu[W * H], strip[W * STRIP_H];
-static int menu_on, strip_on;
+static int menu_on, strip_on, capture_on;
+int psx_capture_active(void) { return capture_on; }
 int psx_rewind_overlay_image(const uint32_t **p, int *w, int *h) { *p = strip; *w = W; *h = STRIP_H; return strip_on; }
 float psx_rewind_slide(void) { return 1.0f; }
 int psx_rewind_needs_present(void) { return 0; }
@@ -91,6 +93,14 @@ int main(void) {
     Seen before[3], after[3];
     show_all(before);
     if (!before[0].white || !before[1].strip || before[2].menu != W * H) fail("the first renderer shows them");
+    capture_on = 1;
+    show_all(after);
+    capture_on = 0;
+    for (int i = 0; i < 3; i++)
+        if (after[i].game != W * H) {
+            fprintf(stderr, "FAIL a capture shows only the game: picture %d has %d of %d\n", i, after[i].game, W * H);
+            ++failures;
+        }
     /* What a kept texture's address holds next depends on the heap: ask often. */
     for (int round = 0; round < 20; round++) {
         SDL_DestroyTexture(picture);
