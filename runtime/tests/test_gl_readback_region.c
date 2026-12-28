@@ -14,6 +14,20 @@ const char *gl_batch_policy_name(void){return test_batch_hle?"HLE":"LLE";}
 #include "gpu_timeline.c"
 uint64_t psx_cycle_count=0;
 static int test_full_composite;
+int g_psx_render_pass_active;
+int psx_host_vblank(uint64_t *last_vblank_ns,uint64_t *period_ns){(void)last_vblank_ns;(void)period_ns;return 0;}
+void gpu_hd_textures_begin_copy(int sx,int sy,int dx,int dy,int w,int h){
+    (void)sx;(void)sy;(void)dx;(void)dy;(void)w;(void)h;
+}
+void gpu_hd_textures_begin_upload(int x,int y,int w,int h){(void)x;(void)y;(void)w;(void)h;}
+void gpu_hd_textures_end_copy(void){}
+void gpu_hd_textures_invalidate(int x,int y,int w,int h){(void)x;(void)y;(void)w;(void)h;}
+void gpu_hd_textures_track_upload(int x,int y,int w,int h,const uint16_t *words){
+    (void)x;(void)y;(void)w;(void)h;(void)words;
+}
+int psx_presentation_grid_slot(uint64_t midpoint_ns,uint64_t native_ns,uint64_t display_interval_ns,
+    unsigned slot_index,PsxPresentationSlot *slot){
+    (void)midpoint_ns;(void)native_ns;(void)display_interval_ns;(void)slot_index;(void)slot;return 0;}
 int gpu_ws_background_requires_full_composite(void){return test_full_composite;}
 uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t n,uint32_t a){(void)n;(void)a;return 0;}
 /* mod_texture_banks.c refuses inside a netplay host-output hook (mod_runtime.cpp); none here. */
