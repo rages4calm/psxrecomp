@@ -356,7 +356,25 @@ static void es_read_pixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format
             while (es_GetError() != GL_NO_ERROR) {}
         }
         if (s_es_read_u16) {
-            es_ReadPixels(x, y, w, h, format, type, out);
+            /* Rows with a gap between them go through a buffer without one.
+             * With the GL of LDPlayer 9 the memory in the gaps did not stay as
+             * it was: old pictures stood beside the area read. */
+            const size_t line = ((size_t)w * 2u + 3u) & ~(size_t)3u;
+            EsPack pack = { 4, 0, 0, 0 };
+            uint8_t *rows = NULL;
+            es_pack_take(&pack);
+            if (pack.row > 0 && pack.row != w) rows = (uint8_t *)malloc(line * (size_t)h);
+            if (!rows) {
+                es_pack_put(&pack);
+                es_ReadPixels(x, y, w, h, format, type, out);
+            } else {
+                /* Filled first: a read that fails leaves the caller what it has. */
+                for (GLsizei r = 0; r < h; ++r) memcpy(rows + (size_t)r * line, es_pack_row(&pack, out, w, 2, r), (size_t)w * 2u);
+                es_ReadPixels(x, y, w, h, format, type, rows);
+                es_pack_put(&pack);
+                for (GLsizei r = 0; r < h; ++r) memcpy(es_pack_row(&pack, out, w, 2, r), rows + (size_t)r * line, (size_t)w * 2u);
+                free(rows);
+            }
             /* Some drivers advertise the format and then refuse it. */
             if (!first || es_GetError() == GL_NO_ERROR) return;
             s_es_read_u16 = 0;
