@@ -21,6 +21,8 @@ static struct {
     int max_height;          /* a higher surface runs out of memory when it is cleared */
     int bad_fbo;             /* framebuffers are incomplete from this one on */
     int no_aniso;            /* no anisotropic filtering: asking for it is an error */
+    int reads_u16;           /* it offers 16-bit integers, and writes between the rows it reads too */
+    int reads_nothing;       /* a read leaves the memory as it is, as a lost context does */
 } driver;
 static int refused_now, asked_for_3_1, second_colour_used;
 static void (APIENTRY *real_source)(GLuint, GLsizei, const char *const *, const GLint *);
@@ -100,9 +102,32 @@ static void APIENTRY fake_blit(GLint a, GLint b, GLint c, GLint d, GLint e, GLin
     used(0); used(1); fb.unsent = 1;
     real_blit(a, b, c, d, e, f, g, h, m, l);
 }
+static void (APIENTRY *real_get)(GLenum, GLint *);
+static void APIENTRY fake_get(GLenum what, GLint *v) {
+    if (driver.reads_u16 && what == 0x8B9B /* COLOR_READ_FORMAT */) *v = 0x8D94;
+    else if (driver.reads_u16 && what == 0x8B9A /* COLOR_READ_TYPE */) *v = GL_UNSIGNED_SHORT;
+    else real_get(what, v);
+}
+static int u16_reads;
+static void read_u16(GLint x, GLint y, GLsizei w, GLsizei h, uint16_t *out) {
+    static uint32_t px[1024 * 512 * 4];
+    GLint row = 0, align = 4;
+    real_get(0x0D02 /* PACK_ROW_LENGTH */, &row);
+    real_get(GL_PACK_ALIGNMENT, &align);
+    const size_t texels = (((size_t)(row ? row : w) * 2 + (size_t)align - 1) & ~((size_t)align - 1)) / 2;
+    u16_reads++;
+    if (driver.reads_nothing) return;
+    glPixelStorei(0x0D02, 0);
+    real_read(x, y, w, h, 0x8D99 /* RGBA_INTEGER */, GL_UNSIGNED_INT, px);
+    glPixelStorei(0x0D02, row);
+    for (GLsizei r = 0; r < h; r++)
+        for (size_t i = 0; i < (r < h - 1 ? texels : (size_t)w); i++)
+            out[(size_t)r * texels + i] = i < (size_t)w ? (uint16_t)px[((size_t)r * w + i) * 4] : 0x5a5a;
+}
 static void APIENTRY fake_read(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, void *p) {
     used(1);
     fb.late += fb.read && fb.unsent;
+    if (driver.reads_u16 && f == 0x8D94 /* RED_INTEGER */) { read_u16(x, y, w, h, p); return; }
     real_read(x, y, w, h, f, t, p);
 }
 static void APIENTRY fake_delete_fbo(GLsizei n, const GLuint *f) {
@@ -136,6 +161,7 @@ static void *driver_proc(const char *name) {
     if (!strcmp(name, "glBindFramebuffer")) { real_bind = p; return fake_bind; }
     if (!strcmp(name, "glDrawArrays")) { real_draw = p; return fake_draw; }
     if (!strcmp(name, "glBlitFramebuffer")) { real_blit = p; return fake_blit; }
+    if (!strcmp(name, "glGetIntegerv")) { real_get = p; return fake_get; }
     if (!strcmp(name, "glReadPixels")) { real_read = p; return fake_read; }
     if (!strcmp(name, "glDeleteFramebuffers")) { real_delete_fbo = p; return fake_delete_fbo; }
     if (!strcmp(name, "glDeleteRenderbuffers")) { real_delete_rb = p; return fake_delete_rb; }
@@ -339,6 +365,54 @@ static void title_reads(void) {
     gl_renderer_shutdown();
 }
 
+/* A part of video memory is read back between columns that stay as they are,
+ * also by a driver that writes there. */
+static void reads_only_its_part(void) {
+    static uint16_t whole[1024 * 512];
+    int beside = 0, inside = 0;
+    driver.reads_u16 = 1;
+    u16_reads = 0;
+    check(gl_renderer_init_context(win) == 1, "start");
+    for (int i = 0; i < 1024 * 512; i++) whole[i] = (uint16_t)(i * 7 + (i >> 10));
+    gr_vram_transfer_in(0, 0, 1024, 512, whole);
+    gl_renderer_sync_cpu();
+    for (int part = 0; part < 2; part++) {
+        const int x = part ? 101 : 0, y = part ? 33 : 0, w = part ? 77 : 320, h = part ? 50 : 480;
+        const uint16_t colour = part ? 0x03e0 : 0x001f;
+        gr_set_draw_area(0, 0, 1023, 511);
+        flush_flat_batch(); flush_tex_batch();
+        flush_cpu_upload();
+        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
+        gr_fill_rect(x, y, w, h, colour);
+        rect_clear(&s_cpu_dirty);
+        rect_add(&s_cpu_dirty, x, y, x + w - 1, y + h - 1);
+        s_gpu_dirty = 1;
+        const int before = u16_reads;
+        gl_renderer_sync_cpu();
+        check(u16_reads == before + 1, "it was read as 16-bit integers");
+        for (int r = y; r < y + h; r++) for (int c = x; c < x + w; c++) whole[r * 1024 + c] = colour;
+        for (int i = 0; i < 1024 * 512; i++) {
+            const int c = i & 1023, r = i >> 10;
+            if (vram[i] == whole[i]) continue;
+            if (c >= x && c < x + w && r >= y && r < y + h) inside++; else beside++;
+        }
+    }
+    printf("read back in part: %d reads, %d wrong inside, %d wrong beside\n", u16_reads, inside, beside);
+    check(inside == 0, "the part read is right");
+    check(beside == 0, "nothing beside it changes");
+
+    /* A context lost before the read: the console's memory stays as it is. */
+    driver.reads_nothing = 1;
+    rect_add(&s_cpu_dirty, 0, 0, 319, 479);
+    s_gpu_dirty = 1;
+    gl_renderer_sync_cpu();
+    driver.reads_nothing = 0;
+    check(memcmp(vram, whole, sizeof whole) == 0, "a read that brings nothing changes nothing");
+    check(glGetError() == GL_NO_ERROR, "no error is left");
+    gl_renderer_shutdown();
+    driver.reads_u16 = 0;
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -395,6 +469,7 @@ int main(void) {
     driver.no_aniso = 0;
     bindings();
     title_reads();
+    reads_only_its_part();
     check(!asked_for_3_1, "nothing beyond OpenGL ES 3.0 is asked for");
 
     SDL_DestroyWindow(win);
