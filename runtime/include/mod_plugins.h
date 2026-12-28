@@ -1597,6 +1597,19 @@ int psx_mod_set_local_mouse_persistent_capture(int enabled);
  * native right-stick takeover and Escape still release. Never auto-acquires. */
 int psx_mod_set_local_mouse_capture_across_transitions(int enabled);
 
+/* ---- One palette colour that some pictures do not show --------------------
+ * For a title whose sprites carry something in their texture that a mod draws
+ * better itself, such as a round shadow under the feet. After this call bit 15
+ * of the page word (PSX_MOD_PALETTE_LEAVE_OUT_PAGE) of a flat textured quad
+ * (GP0 2Ch-2Fh) means: where its 8-bit texture has palette index `index`,
+ * nothing is drawn. The console ignores the bit, so the title sets it itself on
+ * the packets it means, before the list is sent. -1: off (default), and the bit
+ * is ignored as on the console. Returns 1 if the renderer does it (OpenGL),
+ * else 0 and nothing changes. The guest can read no difference except in the
+ * pixels of the picture. */
+#define PSX_MOD_PALETTE_LEAVE_OUT_PAGE 0x8000u
+int psx_mod_set_palette_leave_out(int index);
+
 /* ---- Smooth motion for games that draw 30 or 20 pictures per second ------
  * ([video] smooth_motion, off by default; docs/FRAME_GENERATION.md.) The
  * runtime keeps the draw lists of two frames and draws the pictures between
@@ -1620,6 +1633,10 @@ void psx_mod_draw_owner_range(uint32_t first, uint32_t end, uint64_t owner, uint
  * newer list's colours and textures. No partner is looked for. Further than
  * max_move: not moved. Called and replaced like psx_mod_draw_owner_range(). */
 void psx_mod_draw_owner_moved(uint32_t first, uint32_t end, int32_t dx, int32_t dy);
+/* The same, and how much further away it is now (GTE SZ, 16.16), so that its
+ * distance on the way fits the camera's on the way. */
+#define PSX_MOD_DRAW_OWNER_MOVED_FAR 1
+void psx_mod_draw_owner_moved_far(uint32_t first, uint32_t end, int32_t dx, int32_t dy, int32_t dz);
 /* Optional. max_move: a primitive with a corner that moved more native pixels
  * than this in one frame is not blended (0 = 48). lists_per_frame: how many
  * DrawOTag calls make one picture (0 = as many as the last picture took). */

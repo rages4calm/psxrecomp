@@ -93,7 +93,7 @@ static struct {
     int u, v;
     uint16_t clut_x, clut_y, texpage;
 } last_textured_rect;
-static struct { int calls, x, y, w, h, u0, v0, u1, v1; } last_scaled_rect;
+static struct { int calls, x, y, w, h, u0, v0, u1, v1, texpage; } last_scaled_rect;
 
 /* PGXP stub state: the quad case in main() switches geometry correction on
  * and makes the packet words in a bitmask (bit n = word n at g_test_quad_base)
@@ -395,6 +395,8 @@ void gr_draw_textured_rect(int x, int y, int w, int h, int u, int v,
     last_textured_rect.clut_y = clut_y;
     last_textured_rect.texpage = texpage;
 }
+static uint16_t palette_leave_out_bit;     /* what psx_mod_set_palette_leave_out() turned on */
+uint16_t gr_palette_leave_out_bit(void) { return palette_leave_out_bit; }
 void gr_draw_textured_rect_scaled(int x, int y, int w, int h,
                                   int u0, int v0, int u1, int v1,
                                   uint16_t clut_x, uint16_t clut_y,
@@ -404,6 +406,7 @@ void gr_draw_textured_rect_scaled(int x, int y, int w, int h,
     last_scaled_rect.w=w; last_scaled_rect.h=h;
     last_scaled_rect.u0=u0; last_scaled_rect.v0=v0;
     last_scaled_rect.u1=u1; last_scaled_rect.v1=v1;
+    last_scaled_rect.texpage=texpage;
     (void)v1; (void)clut_x; (void)clut_y; (void)texpage;
 }
 void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t color) {

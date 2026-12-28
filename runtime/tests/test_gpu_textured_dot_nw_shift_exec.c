@@ -290,6 +290,22 @@ int main(void) {
                 assert(g_test_rect_partial == 0);
             }
         }
+        /* Bit 15 of the page word goes on to the renderer only while
+         * psx_mod_set_palette_leave_out() is on, and never into the GPU's state. */
+        for (int on = 0; on < 2; on++) {
+            reset_gpu_state_for_test();
+            g_test_geometry_correction = 0;
+            memcpy(gp0_cmd_buf, quad, sizeof quad);
+            gp0_cmd_buf[4] |= 0x80000000u;
+            palette_leave_out_bit = on ? 0x8000u : 0;
+            memset(&last_textured_rect, 0, sizeof last_textured_rect);
+            memset(&last_scaled_rect, 0, sizeof last_scaled_rect);
+            gp0_exec_textured_quad();
+            assert(last_textured_rect.calls + last_scaled_rect.calls == 1);
+            assert((last_textured_rect.texpage | last_scaled_rect.texpage) == (0x0039 | (on ? 0x8000 : 0)));
+            assert(current_texpage() == 0x0039);
+        }
+        palette_leave_out_bit = 0;
         g_test_geometry_correction = 0;
         g_test_quad_base = 0xFFFFFFFFu;
         g_test_precise_words = 0;

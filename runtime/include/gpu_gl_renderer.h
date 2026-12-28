@@ -437,6 +437,8 @@ void gl_renderer_set_pgxp_color_perspective(int on);
 int  gl_renderer_get_pgxp_color_perspective(void);
 void gl_renderer_set_pgxp_seam(int mode);
 int  gl_renderer_get_pgxp_seam(void);
+/* psx_mod_set_palette_leave_out(): the colour that a draw with PSX_MOD_PALETTE_LEAVE_OUT_PAGE in its page does not show, -1 = none. */
+void gl_renderer_set_palette_leave_out(int index);
 void gl_renderer_set_pgxp_depth_threshold(float sz);
 /* What decides, for a triangle in the drawing order, whether the depth buffer
  * tests it, when that buffer is cleared, and which triangles go to it together.

@@ -6436,6 +6436,7 @@ static void gp0_exec_textured_quad(void) {
     uint16_t tpage_word = (uint16_t)(gp0_cmd_buf[4] >> 16);
     uint16_t tpage = effective_tpage(tpage_word);
     set_tpage_from_poly(tpage_word);   /* latches even for size-rejected polys */
+    const uint16_t page = (uint16_t)(tpage | (tpage_word & gr_palette_leave_out_bit()));
     int rej_a = gpu_triangle_rejected(vx, vy, 0, 1, 2);
     int rej_b = gpu_triangle_rejected(vx, vy, 2, 1, 3);
     if (rej_a && rej_b) return;
@@ -6468,7 +6469,7 @@ static void gp0_exec_textured_quad(void) {
                                          reveal_bands[i].y + draw_offset_y,
                                          reveal_bands[i].w, reveal_bands[i].h,
                                          u[0], v[0], u[0], v[0],
-                                         clut_x, clut_y, tpage);
+                                         clut_x, clut_y, page);
     }
 
     for (int i = 0; i < 4; i++) {
@@ -6505,11 +6506,11 @@ static void gp0_exec_textured_quad(void) {
         if (w > 0 && h > 0) {
             if (right_u - left_u == w && bot_v - top_v == h)
                 gr_draw_textured_rect(x, y, w, h, left_u, top_v,
-                                      clut_x, clut_y, tpage);
+                                      clut_x, clut_y, page);
             else
                 gr_draw_textured_rect_scaled(x, y, w, h, left_u, top_v,
                                              right_u, bot_v,
-                                             clut_x, clut_y, tpage);
+                                             clut_x, clut_y, page);
             if (right_u - left_u == w && !gp0_beside)
                 ws_feedback_rect_reveal(x, y, w, h, left_u, top_v, bot_v - top_v,
                                         color24, semi_trans, raw_texture);
@@ -6525,7 +6526,7 @@ static void gp0_exec_textured_quad(void) {
         gr_draw_textured_triangle(vx[0], vy[0], u[0], v[0],
                                   vx[1], vy[1], u[1], v[1],
                                   vx[2], vy[2], u[2], v[2],
-                                  clut_x, clut_y, tpage);
+                                  clut_x, clut_y, page);
     }
     if (!rej_b) {
         int32_t tx[3] = { vx[2], vx[1], vx[3] };
@@ -6535,7 +6536,7 @@ static void gp0_exec_textured_quad(void) {
         gr_draw_textured_triangle(vx[2], vy[2], u[2], v[2],
                                   vx[1], vy[1], u[1], v[1],
                                   vx[3], vy[3], u[3], v[3],
-                                  clut_x, clut_y, tpage);
+                                  clut_x, clut_y, page);
     }
 }
 

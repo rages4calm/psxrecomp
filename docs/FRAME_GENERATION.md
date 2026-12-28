@@ -127,6 +127,9 @@ dy)` gives it (new minus old place, 16.16 native pixels) and no partner is looke
 for. The range moves as one rigid piece. That is for a figure made of several
 quads whose animation changes: quad k may then be another part of the body, so
 pairing it with the older quad k would be wrong.
+`psx_mod_draw_owner_moved_far()` also takes how much further away the figure is now
+(GTE SZ, 16.16). Give it when the figure is drawn with a depth: otherwise the pictures
+in between move its place but keep its newest distance, and it can sink into the ground.
 
 What is drawn:
 

@@ -218,6 +218,84 @@ static void sprites(uint16_t *out) {
     gr_vram_transfer_out(0, 0, 1024, 512, out);
 }
 
+/* psx_mod_set_palette_leave_out(): in an 8-bit picture whose page word has the
+ * bit, one palette index is not drawn; with the call off, or without the bit,
+ * it is. Also under replacement pictures that lie over it. */
+enum { LO_SIDE = 64, LO_INDEX = 200, LO_PAGE = 8 | 16 | 1 << 7 };
+static int lo_kind;
+static int lo_picture(uint16_t tp, const int limits[4], GpuHdTextureImage *image) {
+    static uint8_t px[2][256 * 256 * 4];
+    (void)limits;
+    check(tp == LO_PAGE, "the pack is asked for the page without the bit");
+    if (!lo_kind) return 0;
+    for (int i = 0; i < 256 * 256; ++i) {       /* one colour, and one that is all index LO_INDEX */
+        uint8_t *a = px[0] + i * 4, *b = px[1] + i * 4;
+        a[0] = 0; a[1] = 255; a[2] = 0; a[3] = 255;
+        b[0] = LO_INDEX; b[1] = b[2] = 0; b[3] = 255;
+    }
+    image->rgba = px[lo_kind == 5];
+    image->width = image->height = 256; image->stride = 1024;
+    image->cache_key = 100u + (uint64_t)lo_kind; image->generation = 1;
+    image->source_width = image->source_height = 256;
+    image->alpha_mode = lo_kind;
+    return 1;
+}
+/* Pixels of the picture at (x, y) that show nothing: in the left half, whose texels have the index, and right. */
+static void lo_holes(int scale, int x, int y, long out[2]) {
+    static uint32_t img[320 * 4 * 240 * 4];
+    int ow = 0, oh = 0;
+    out[0] = out[1] = 0;
+    if (gl_renderer_read_display_hires(0, 0, 320, 240, img, 320 * 4 * 240 * 4, &ow, &oh) <= 0) { check(0, "read"); return; }
+    for (int j = 0; j < LO_SIDE * scale; ++j)
+        for (int i = 0; i < LO_SIDE * scale; ++i)
+            out[i >= LO_SIDE / 2 * scale] += !(img[(y * scale + j) * ow + x * scale + i] & 0xffffff);
+}
+static void palette_leave_out_scene(int scale) {
+    static uint16_t tex[LO_SIDE / 2 * LO_SIDE], palette[256];
+    const long half = (long)LO_SIDE / 2 * LO_SIDE * scale * scale;
+    for (int y = 0; y < LO_SIDE; ++y)
+        for (int x = 0; x < LO_SIDE / 2; ++x)
+            tex[y * LO_SIDE / 2 + x] = (uint16_t)((x < LO_SIDE / 4 ? LO_INDEX : 1 + (x + y) % 100) * 0x0101);
+    for (int i = 0; i < 256; ++i) palette[i] = (uint16_t)(0x1084 + i);
+    static const int kinds[] = { 0, 1, 2, 3, 4, 5 };
+    for (int k = 0; k < 6; ++k) {
+        lo_kind = kinds[k];
+        test_hd_image = lo_picture;
+        gl_renderer_set_hd_texture_mode(lo_kind != 0);
+        for (int on = 0; on < 3; ++on) {        /* off, this index, another one */
+            check(psx_mod_set_palette_leave_out(on == 0 ? -1 : on == 1 ? LO_INDEX : 199) == 1, "OpenGL does it");
+            check(gr_palette_leave_out_bit() == (on ? PSX_MOD_PALETTE_LEAVE_OUT_PAGE : 0), "the bit means something only when it is on");
+            clear_all();
+            gr_vram_transfer_in(512, 256, LO_SIDE / 2, LO_SIDE, tex);
+            gr_vram_transfer_in(0, 500, 256, 1, palette);
+            gr_set_color_modulation(128, 128, 128, 1);
+            for (int bit = 0; bit < 2; ++bit) {
+                const uint16_t page = (uint16_t)(LO_PAGE | (bit ? PSX_MOD_PALETTE_LEAVE_OUT_PAGE : 0));
+                gr_draw_textured_rect(10 + bit * 80, 10, LO_SIDE, LO_SIDE, 0, 0, 0, 500, page);
+                gr_draw_textured_triangle(10 + bit * 80, 100, 0, 0, 10 + LO_SIDE + bit * 80, 100, LO_SIDE, 0,
+                                          10 + bit * 80, 100 + LO_SIDE, 0, LO_SIDE, 0, 500, page);
+                gr_draw_textured_triangle(10 + LO_SIDE + bit * 80, 100, LO_SIDE, 0, 10 + LO_SIDE + bit * 80, 100 + LO_SIDE, LO_SIDE, LO_SIDE,
+                                          10 + bit * 80, 100 + LO_SIDE, 0, LO_SIDE, 0, 500, page);
+            }
+            for (int bit = 0; bit < 2; ++bit)
+                for (int quad = 0; quad < 2; ++quad) {
+                    long holes[2];
+                    lo_holes(scale, 10 + bit * 80, quad ? 100 : 10, holes);
+                    const int out = bit && on == 1;
+                    /* The all-index picture has it on both sides. */
+                    const long right = out && lo_kind == 5 ? half : 0;
+                    if (holes[0] != (out ? half : 0) || holes[1] != right)
+                        printf("at %dx kind %d on %d bit %d quad %d: %ld and %ld pixels empty of %ld\n",
+                               scale, lo_kind, on, bit, quad, holes[0], holes[1], half);
+                    check(holes[0] == (out ? half : 0) && holes[1] == right, "only the palette index is left out");
+                }
+        }
+        gl_renderer_set_hd_texture_mode(0);
+        test_hd_image = NULL;
+    }
+    psx_mod_set_palette_leave_out(-1);
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
 #if defined(PSX_GL_ES)
@@ -260,6 +338,7 @@ int main(void) {
             vertex_grid(bits, scale);
         }
         if (scale > 1) thick_lines(scale);
+        palette_leave_out_scene(scale);
     }
     if (bits >= 8) short_lines();
     long_lines();

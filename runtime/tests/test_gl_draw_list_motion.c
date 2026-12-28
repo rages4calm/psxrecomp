@@ -38,6 +38,7 @@ static int s_on, s_res, s_buf, s_wide_on, s_packet;
 static int s_deep;                      /* a scene for the depth buffer */
 static int s_post;                      /* a post effect reads mask and depth */
 static int s_trail;                     /* 1..: blend mode + 1 of a trail, 9 one moved aside, 10 one above raw */
+static int s_leave;                     /* a sprite has a palette index that is not drawn */
 static int s_store;                     /* the next picture stores the one on screen */
 static int s_down;                      /* the first buffer starts at this line */
 static int s_below;                     /* buffers one above the other, else side by side */
@@ -310,6 +311,10 @@ static void picture(int m) {
     gr_set_texture_window(0);
     gr_set_dither(0);
     cmd(0x64, 1); gr_draw_textured_rect(bx + 60 + m, by + 20, 48, 40, 3, 5, 704, 256, 0x000B);
+    if (s_leave) {
+        cmd(0x2C, 1); gr_draw_textured_rect(bx + 180 + m, by + 20, 48, 24, 3, 64, 704, 300, 0x808B);
+        s_packet += 2;
+    }
     cmd(0x2C, 1); gr_draw_textured_rect_scaled(bx + 120, by + 20, 40, 30, 40, 5, 8, 35, 704, 256, 0x000B);
     cmd(0x40, 1); gr_draw_line(bx + 10, by + 150, bx + 70 + m, by + 172, 0x7FFF);
     cmd(0x40, 1); gr_draw_line(bx + 80, by + 175, bx + 72, by + 150, 0x7C1F);
@@ -889,6 +894,21 @@ int main(void) {
     no_room();
     trails();
     three_screens();
+    static uint16_t sprite[64 * 24], colours[256];
+    for (int i = 0; i < 64 * 24; i++) sprite[i] = (uint16_t)(i / 64 & 4 ? 0x0907 : 0x0709);
+    for (int i = 0; i < 256; i++) colours[i] = (uint16_t)(0x1084 + i * 33);
+    cpu_upload(704, 64, 64, 24, sprite);
+    cpu_upload(704, 300, 256, 1, colours);
+    s_leave = 1;
+    check(psx_mod_set_palette_leave_out(7) == 1, "an index is left out");
+    both(0, 1, 0); both(1, 4, 0); both(0, 4, 1);
+    s_hd = 1; test_hd_image = hd_picture;
+    gl_renderer_set_hd_texture_mode(1);
+    for (s_hd_turn = 0; s_hd_turn < 6; ++s_hd_turn) both(0, 1, 0);
+    gl_renderer_set_hd_texture_mode(0);
+    s_hd = s_hd_turn = 0; test_hd_image = NULL;
+    psx_mod_set_palette_leave_out(-1);
+    s_leave = 0;
     replacements();
     const int max_dim = s_gl_max_dim;
     s_gl_max_dim = 2048;                    /* less than all of VRAM at 4x */

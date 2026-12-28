@@ -36,6 +36,8 @@ void gr_init(uint16_t *vram);
 void gr_display_mode_changed(void);
 void gr_set_scale(int scale);
 int  gr_scale(void);
+/* psx_mod_set_palette_leave_out(): the bit of a packet's page word that means something now, 0 = none. */
+uint16_t gr_palette_leave_out_bit(void);
 
 /* Compile-time ceiling for the OpenGL backend's internal-resolution scale. The
  * effective scale is decided at GL context init from the driver's size limits

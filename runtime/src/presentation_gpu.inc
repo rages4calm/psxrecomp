@@ -886,7 +886,7 @@ static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle 
         out[0]=(float)v->x;out[1]=(float)v->y;out[2]=v->uv[0];out[3]=v->uv[1];
         for(unsigned k=0;k<3;++k)out[4+k]=v->color[k];out[7]=1;
         out[8]=(m->texpage&15)*64;out[9]=((m->texpage>>4)&1)*256;
-        out[10]=m->clut_x;out[11]=m->clut_y;out[12]=(m->texpage>>7)&3;
+        out[10]=m->clut_x;out[11]=m->clut_y+palette_leave_out(m->texpage);out[12]=(m->texpage>>7)&3;
         out[13]=(m->flags&PSX_PRESENTATION_RAW_TEXTURE)!=0;
         for(unsigned k=0;k<4;++k)out[14+k]=m->uv_limits[k];
         out[18]=(m->semi<0?0:m->semi+1)+((m->flags&PSX_PRESENTATION_DITHER)?8:0);

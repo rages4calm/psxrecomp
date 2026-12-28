@@ -82,7 +82,7 @@ typedef struct Command {
     uint16_t kind;
     uint8_t named, flags, moved;
     uint8_t lone;                   /* newer frame: no partner, stands still */
-    float move[2];                  /* moved: new minus old place, native pixels */
+    float move[3];                  /* moved: new minus old place, native pixels, and distance */
     uint32_t match;                 /* newer frame: 1 + the older command */
 } Command;
 typedef struct Material { PsxPresentationMaterial m; uint32_t epoch; } Material;
@@ -138,7 +138,7 @@ typedef struct Name {
     uint64_t owner;
     uint32_t id, first, flags, flip;
     uint32_t used;                  /* the picture whose list used it, 0 = none yet */
-    int32_t dx, dy;
+    int32_t dx, dy, dz;
     uint8_t moved;
 } Name;
 static Name *s_names;
@@ -169,10 +169,13 @@ void psx_mod_draw_owner_range(uint32_t first, uint32_t end, uint64_t owner, uint
     n.owner = owner; n.flags = flags;
     name_range(first, end, n);
 }
-void psx_mod_draw_owner_moved(uint32_t first, uint32_t end, int32_t dx, int32_t dy) {
+void psx_mod_draw_owner_moved_far(uint32_t first, uint32_t end, int32_t dx, int32_t dy, int32_t dz) {
     Name n = { 0 };
-    n.moved = 1; n.dx = dx; n.dy = dy;
+    n.moved = 1; n.dx = dx; n.dy = dy; n.dz = dz;
     name_range(first, end, n);
+}
+void psx_mod_draw_owner_moved(uint32_t first, uint32_t end, int32_t dx, int32_t dy) {
+    psx_mod_draw_owner_moved_far(first, end, dx, dy, 0);
 }
 
 /* A name is for the lists of one picture, the first that uses it: this one or,
@@ -201,7 +204,7 @@ static struct {
     /* the current command */
     uint32_t address;
     uint8_t opcode, stretch, named, name_flags, moved;
-    float move[2];
+    float move[3];
     uint64_t owner;
     uint32_t sub;
     int open;                       /* its Command exists */
@@ -326,7 +329,7 @@ static int command_open(void) {
     c->owner = R.owner; c->sub = R.sub; c->first = f->draw_count;
     c->kind = R.opcode >> 2;        /* without the blend and raw-texture bits */
     c->named = R.named; c->flags = R.name_flags;
-    c->moved = R.moved; c->move[0] = R.move[0]; c->move[1] = R.move[1];
+    c->moved = R.moved; c->move[0] = R.move[0]; c->move[1] = R.move[1]; c->move[2] = R.move[2];
     R.open = 1;
     return 1;
 }
@@ -795,6 +798,7 @@ static void tap_command(uint32_t address, uint8_t opcode) {
     R.moved = n ? n->moved : 0;
     R.move[0] = n ? (float)n->dx / 65536.0f : 0;
     R.move[1] = n ? (float)n->dy / 65536.0f : 0;
+    R.move[2] = n ? (float)n->dz / 65536.0f : 0;
     R.sub = n ? ((address & 0x1FFFFFFFu) - n->first) / 4u : 0;
     /* As bd_prim_gate, asked while the command is the current one. */
     R.stretch = 0;
@@ -1312,7 +1316,7 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
         v[j].uv[0] = d->u[j] - (from ? (float)from->x : 0); v[j].uv[1] = d->v[j] - (from ? (float)from->y : 0);
         if (d->depth) {
             const float far_z = d->z[j] > 65535.0f ? 2147483648.0f : 65535.0f;
-            now[3] = d->z[j] + (o && o->depth ? out->back * (d->z[j] - o->z[j]) : 0);
+            now[3] = d->z[j] + (o && o->depth ? out->back * (d->z[j] - o->z[j]) : move ? out->back * move[2] : 0);
             now[3] = now[3] < 1 ? 1 : now[3] > far_z ? far_z : now[3];
         }
         memcpy(v[j].color, now, sizeof now);

@@ -780,6 +780,16 @@ int main(void) {
     }
     assert(tris[2].vertices[0].x == 15.0 && tris[2].vertices[0].color[3] == 2050.0f);
     assert(tris[3].vertices[2].color[3] == 2000.0f && tris[6].vertices[0].color[3] == 1.0f);
+    /* A given movement can include the distance; without it that stays the newest. */
+    for (int far = 0; far < 2; ++far) {
+        flip(); begin_list();
+        if (far) psx_mod_draw_owner_moved_far(OT, OT + 32, 6 * 65536, 0, 100 * 65536);
+        else psx_mod_draw_owner_moved(OT, OT + 32, 6 * 65536, 0);
+        world(OT + 0, 100, 2000, 1);
+        cmd->list(0);
+        assert(!vblank(0) && vblank(0) && tri_count == 3);
+        assert(tris[2].vertices[0].x == 97.0 && tris[2].vertices[0].color[3] == (far ? 1950.0f : 2000.0f));
+    }
     rules.on = 0;                           /* off: known, not tested */
     flip(); depth_scene(20); (void)vblank(0); (void)vblank(0);
     flip(); depth_scene(30); assert(!vblank(0) && vblank(0) && deep(0) == Z && deep(4) == 0 && deep(9) == Z);

@@ -15,6 +15,8 @@
 #include "gpu_render_record.h"
 #include "gpu_hd_textures.h"
 #include "gpu_uv.h"
+#include "gpu_gl_renderer.h"
+#include "mod_plugins.h"
 #include "psx_board_config.h"
 #include "ws_feedback_rect.h"
 #include "ws_kept_sides.h"
@@ -117,6 +119,17 @@ void gr_set_tap_only(int on) {
         state = g_ds; semi = g_hd_semi; perspective = g_hd_perspective;
         g_ds.tap_only = 1;
     } else { g_ds = state; g_hd_semi = semi; g_hd_perspective = perspective; }
+}
+/* Only the OpenGL renderer knows it. For the others the bit never gets past the packet. */
+static int g_palette_leave_out = -1;
+uint16_t gr_palette_leave_out_bit(void) {
+    return g_palette_leave_out >= 0 && g_effective == GR_BACKEND_OPENGL ? PSX_MOD_PALETTE_LEAVE_OUT_PAGE : 0;
+}
+int psx_mod_set_palette_leave_out(int index) {
+    g_palette_leave_out = index >= 0 && index < 256 ? index : -1;
+    if (g_effective != GR_BACKEND_OPENGL) return 0;
+    gl_renderer_set_palette_leave_out(g_palette_leave_out);
+    return 1;
 }
 static void hd_observe_triangle(int x0,int y0,int u0,int v0,int x1,int y1,int u1,int v1,
     int x2,int y2,int u2,int v2,uint16_t cx,uint16_t cy,uint16_t tp) {

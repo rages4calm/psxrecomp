@@ -2352,6 +2352,12 @@ static const char *TEX_VS =
     "  vec2 ndc = vec2((xb+shift+u_xoff)/u_xhalf - 1.0, (a_pos.y+shift)/(" PSX_GPU_VRAM_HEIGHT_GLSL ".0 * 0.5) - 1.0);\n"
     "  gl_Position = vec4(ndc * w, zn * w, w);\n"
     "  LINEAR_OUT(v_col); LINEAR_OUT(v_b3d); LINEAR_OUT(v_npos); LINEAR_OUT(v_uv); }\n";
+/* psx_mod_set_palette_leave_out(): the index, plus one, rides above the
+ * palette's row, which is masked wherever a colour is read. */
+static int s_palette_leave_out = -1;
+static int palette_leave_out(uint32_t texpage) {
+    return texpage & PSX_MOD_PALETTE_LEAVE_OUT_PAGE ? 4096 * (s_palette_leave_out + 1) : 0;
+}
 static const char *TEX_FS =
     "#version 330\n"
     PSX_LINEAR_GLSL
@@ -2411,7 +2417,9 @@ static const char *TEX_FS =
     "    return palette_at(v_clut.x + ((px >> ((u & 3) * 4)) & 0xF), v_clut.y);\n"
     "  } else if (v_depth == 1) {\n"
     "    int px = vram_at(v_tpage.x + (u >> 1), v_tpage.y + v);\n"
-    "    return palette_at(v_clut.x + ((px >> ((u & 1) * 8)) & 0xFF), v_clut.y);\n"
+    "    int index = (px >> ((u & 1) * 8)) & 0xFF;\n"
+    "    if ((v_clut.y >> 12) == index + 1) return 0;   /* psx_mod_set_palette_leave_out */\n"
+    "    return palette_at(v_clut.x + index, v_clut.y);\n"
     "  }\n"
     "  return vram_at(v_tpage.x + u, v_tpage.y + v);\n"
     "}\n"
@@ -2440,6 +2448,23 @@ static const char *TEX_FS =
     "    if(raw!=0 && ((raw>>15)&1)==stp) sum+=vec4(col5(raw),1.0)*w;\n"
     "  }\n"
     "  return sum;\n"
+    "}\n"
+    /* The same for a replacement picture, which has its own colours: the texel
+     * of the native texture under it tells. Its outline is finer and can reach
+     * into a texel that is transparent there: then the nearest ones tell. */
+    "int native_index(ivec2 p){\n"
+    "  p &= ivec2(255);\n"
+    "  ivec4 tw=ivec4(v_twin&31,(v_twin>>5)&31,(v_twin>>10)&31,(v_twin>>15)&31);\n"
+    "  if((tw.x|tw.y)!=0) p=(p & ~(tw.xy*8)) | ((tw.zw & tw.xy)*8); else p=clamp(p,v_limits.xy,v_limits.zw);\n"
+    "  return (vram_at(v_tpage.x+(p.x>>1),v_tpage.y+p.y)>>((p.x&1)*8))&0xFF;\n"
+    "}\n"
+    "bool left_out(vec2 uv){\n"
+    "  if(v_clut.y<4096 || v_depth!=1) return false;\n"
+    "  int no=(v_clut.y>>12)-1; ivec2 p=ivec2(floor(uv)); int i=native_index(p);\n"
+    "  if(i==no) return true;\n"
+    "  if(palette_at(v_clut.x+i,v_clut.y)!=0) return false;\n"
+    "  vec2 f=fract(uv); ivec2 to=ivec2(f.x<0.5?-1:1,f.y<0.5?-1:1);\n"
+    "  return native_index(p+ivec2(to.x,0))==no || native_index(p+ivec2(0,to.y))==no || native_index(p+to)==no;\n"
     "}\n"
     "vec4 hd_texel(vec2 uv){\n"
     "  ivec2 p=ivec2(floor(uv)); vec2 f=fract(uv);\n"
@@ -2588,12 +2613,14 @@ static const char *TEX_FS =
     "    for(int j=0;j<n;++j) for(int i=0;i<n;++i){\n"
     "      vec2 o=dx*((float(i)+0.5)/float(n)-0.5)+dy*((float(j)+0.5)/float(n)-0.5);\n"
     "      vec4 t=hd_texel(uv+o);\n"
-    "      int raw=t.a<0.5 ? 0 : palette_at(v_clut.x+int(t.r*255.0+0.5),v_clut.y);\n"
+    "      int index=int(t.r*255.0+0.5);\n"
+    "      int raw=t.a<0.5 || (v_clut.y>>12)==index+1 ? 0 : palette_at(v_clut.x+index,v_clut.y);\n"
     "      if(raw!=0){ sum+=col5(raw); if(hit==0) stp=(raw>>15)&1; ++hit; }\n"
     "    }\n"
     "    if(hit*2<n*n) discard;\n"
     "    rgb=sum/float(hit);\n"
     "  } else if (v_hd_mode != 0) {\n"
+    "    if(left_out(uv0)) discard;\n"
     "    vec4 hd=fmode!=0 ? hd_texel_filtered(uv,dx,dy) : hd_texel(uv);\n"
     "    rgb=hd.rgb;\n"
     "    if(v_hd_mode==1){\n"
@@ -3913,6 +3940,10 @@ void gl_renderer_set_pgxp_color_perspective(int on) {
     pgxp_render_wanted_update();
 }
 int  gl_renderer_get_pgxp_color_perspective(void) { return s_pgxp_cpersp; }
+void gl_renderer_set_palette_leave_out(int index) {
+    GL_RT_SYNC("set_palette_leave_out");
+    s_palette_leave_out = index >= 0 && index < 256 ? index : -1;
+}
 void gl_renderer_set_pgxp_seam(int mode) {
     GL_RT_SYNC("set_pgxp_seam");
     s_pgxp_seam = mode < 0 ? 0 : mode > 2 ? 2 : mode;
@@ -4202,6 +4233,7 @@ static void hd_tag_lookup(uint32_t tag, uint16_t texpage, uint16_t clut_x, uint1
     GpuHdTextureImage hd = {0};
     const uint32_t window = (uint32_t)(s_tw_mask_x | s_tw_mask_y << 5 | s_tw_off_x << 10 | s_tw_off_y << 15);
     if (!s_raster_ok || !s_hd_native_authority) return;
+    texpage &= (uint16_t)~PSX_MOD_PALETTE_LEAVE_OUT_PAGE;
     if (gpu_hd_textures_acquire_gl_draw(texpage, clut_x, clut_y, lim, window, semi, &hd) && !hd_gl_texture(&hd))
         hd.alpha_mode = 0;
     s_hd_tag_drawn = tag;
@@ -5369,6 +5401,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
                                   const float *col, uint16_t texpage,
                                   uint16_t clut_x, uint16_t clut_y, int rawtex,
                                   int semi, const int *lim) {
+    const int leave_out = palette_leave_out(texpage);
+    texpage &= (uint16_t)~PSX_MOD_PALETTE_LEAVE_OUT_PAGE;
     /* PS1 dithering: texture-modulated polygons only (never raw texels or
      * rectangles), while E1 bit 9 is set. */
     const int dither_tex = s_dither_mode && s_dither_bit && !rawtex && !s_prim_rect;
@@ -5505,7 +5539,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             vp[3] = s_projected_uv_valid ? s_projected_v[i] : (float)vs[i];
             vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2];   vp[7] = 1.0f;
             vp[8]  = (float)base_x;  vp[9]  = (float)base_y;        /* a_tpage  */
-            vp[10] = (float)clut_x;  vp[11] = (float)clut_y;        /* a_clut   */
+            vp[10] = (float)clut_x;  vp[11] = (float)(clut_y + leave_out);        /* a_clut   */
             vp[12] = (float)depth;   vp[13] = (float)rawtex;        /* a_depth, a_raw */
             vp[14] = (float)lim[0];  vp[15] = (float)lim[1];        /* a_limits */
             vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
