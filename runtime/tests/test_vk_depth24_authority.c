@@ -85,6 +85,35 @@ static void movie_read(const char *phase) {
     check(!bad_rgb,"production RGB888 scanout preserves CPU movie");
     vk_renderer_present_cpu(scanout,320,240,0,1);
 }
+/* A copy that passes an edge of video memory goes on at the other side, in
+ * its source and in its destination, and reads what was there before it. */
+static void copies_past_the_edges(void) {
+    static uint16_t before[1024*512], want[1024*512], got[1024*512];
+    static const int copies[][6]={
+        {898,124,512,0,256,199},{100,50,960,300,200,60},{300,480,40,490,120,100},{1000,500,1010,100,90,40},
+        {990,470,950,495,300,80},{20,10,1014,502,1024,512},{700,200,712,203,64,32}};
+    long wrong=0;
+    for(int mask=0;mask<4;++mask)for(size_t c=0;c<sizeof copies/sizeof copies[0];++c){
+        const int *k=copies[c];long off=0;
+        vkb_set_mask_bits(0,0);
+        for(int i=0;i<1024*512;++i)before[i]=(uint16_t)(((unsigned)i*2654435761u)>>13);
+        vkb_vram_transfer_in(0,0,1024,512,before);
+        vkb_set_mask_bits(mask&1,mask>>1);
+        vkb_copy_rect(k[0],k[1],k[2],k[3],k[4],k[5]);
+        memcpy(want,before,sizeof want);
+        for(int y=0;y<k[5];++y)for(int x=0;x<k[4];++x){
+            uint16_t *to=&want[((k[3]+y)&511)*1024+((k[2]+x)&1023)];
+            if(mask>>1&&*to&0x8000)continue;
+            *to=before[((k[1]+y)&511)*1024+((k[0]+x)&1023)]|(mask&1?0x8000:0);
+        }
+        vkb_vram_transfer_out(0,0,1024,512,got);
+        for(int i=0;i<1024*512;++i)off+=got[i]!=want[i];
+        if(off)printf("copy %d, mask %d: %ld words wrong\n",(int)c,mask,off);
+        wrong+=off;
+    }
+    vkb_set_mask_bits(0,0);
+    check(!wrong,"copies go on at the other side");
+}
 int main(void) {
     if(SDL_Init(SDL_INIT_VIDEO)!=0)return 77;
     SDL_Window *win=SDL_CreateWindow("Vulkan depth24 hidden test",0,0,128,128,SDL_WINDOW_VULKAN|SDL_WINDOW_HIDDEN);
@@ -128,6 +157,7 @@ int main(void) {
     printf("return-to-15 queued atlas changed=%u\n",bad_atlas);
     check(!bad_atlas,"queued texture upload survives movie exit");
     check(vkb_vram_read(8,8)==0x03e0,"15-bit GPU draws own guest readback again");
+    copies_past_the_edges();
     vk_renderer_shutdown();SDL_DestroyWindow(win);SDL_Quit();
     printf("Vulkan depth24 failures=%d\n",failures);return failures?1:0;
 }

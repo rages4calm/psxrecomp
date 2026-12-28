@@ -296,6 +296,53 @@ static void palette_leave_out_scene(int scale) {
     psx_mod_set_palette_leave_out(-1);
 }
 
+/* A copy that passes an edge of video memory goes on at the other side, in
+ * its source and in its destination. What it writes is what was there before
+ * the copy, also where the two overlap. */
+static void copies_past_the_edges(int scale) {
+    static uint16_t before[1024 * 512], want[1024 * 512];
+    static const int copies[][6] = {
+        { 898, 124, 512, 0, 256, 199 },      /* source, across */
+        { 100, 50, 960, 300, 200, 60 },      /* destination, across */
+        { 300, 480, 40, 490, 120, 100 },     /* both, down */
+        { 1000, 500, 1010, 100, 90, 40 },    /* all but one */
+        { 990, 470, 950, 495, 300, 80 },     /* everywhere, over itself */
+        { 20, 10, 1014, 502, 1024, 512 },    /* all of it */
+        { 700, 200, 712, 203, 64, 32 },      /* none, over itself */
+    };
+    long wrong = 0;
+    gr_set_draw_area(0, 0, 1023, 511);
+    for (int mask = 0; mask < 4; mask++) {
+        gr_set_mask_bits(0, 0);
+        for (int i = 0; i < 1024 * 512; i++) before[i] = (uint16_t)((i * 2654435761u) >> 13);
+        gr_vram_transfer_in(0, 0, 1024, 512, before);
+        gr_set_mask_bits(mask & 1, mask >> 1);
+        for (size_t c = 0; c < sizeof copies / sizeof copies[0]; c++) {
+            const int *k = copies[c];
+            long off = 0;
+            gr_copy_rect(k[0], k[1], k[2], k[3], k[4], k[5]);
+            memcpy(want, before, sizeof want);
+            for (int y = 0; y < k[5]; y++) for (int x = 0; x < k[4]; x++) {
+                uint16_t *to = &want[((k[3] + y) & 511) * 1024 + ((k[2] + x) & 1023)];
+                if (mask >> 1 && *to & 0x8000) continue;
+                *to = before[((k[1] + y) & 511) * 1024 + ((k[0] + x) & 1023)] | (mask & 1 ? 0x8000 : 0);
+            }
+            gl_renderer_sync_cpu();
+            gr_vram_transfer_out(0, 0, 1024, 512, nat);
+            for (int i = 0; i < 1024 * 512; i++) off += nat[i] != want[i];
+            if (off) printf("at %dx: copy %d, mask %d: %ld pixels wrong\n", scale, (int)c, mask, off);
+            wrong += off;
+            memcpy(before, want, sizeof before);
+            gr_set_mask_bits(0, 0);
+            gr_vram_transfer_in(0, 0, 1024, 512, before);
+            gr_set_mask_bits(mask & 1, mask >> 1);
+        }
+    }
+    gr_set_mask_bits(0, 0);
+    gr_fill_rect(0, 0, 1024, 512, 0);
+    check(wrong == 0, "copies go on at the other side");
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
 #if defined(PSX_GL_ES)
@@ -339,6 +386,7 @@ int main(void) {
         }
         if (scale > 1) thick_lines(scale);
         palette_leave_out_scene(scale);
+        copies_past_the_edges(scale);
     }
     if (bits >= 8) short_lines();
     long_lines();

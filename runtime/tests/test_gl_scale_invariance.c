@@ -853,6 +853,9 @@ static int sbs_main(int scale) {
     glb_draw_flat_rect(300, 404, 500, 30, 0x1f3c);
     glb_copy_rect(8, 400, 0, 420, 1000, 16);
     glb_copy_rect(0, 440, 6, 444, 1000, 20);
+    /* Past the edges: from the right one on at the left, and the other way. */
+    glb_copy_rect(960, 410, 300, 330, 160, 40);
+    glb_copy_rect(200, 405, 980, 334, 120, 50);
     /* The band across both tiles (see the header). */
     glb_draw_gouraud_triangle(0, 482, 0xf80000, 1023, 486, 0x0000f8, 512, 509, 0x00f800);
     sbs_show(0);

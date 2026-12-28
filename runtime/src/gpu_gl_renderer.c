@@ -62,8 +62,8 @@
  *   - Both interpolate Gouraud colours from the 8-bit vertex colours, but
  *     undithered Gouraud pixels keep 8 bits here (smoother gradients;
  *     readback re-quantizes to 5-bit) where software truncates to 5 bits.
- *   - VRAM-wrapping draws are clamped, except GP0(02h) fills which split
- *     into wrapped segments. Wrapping copies/draws are unused by real SDKs.
+ *   - VRAM-wrapping draws are clamped, except fills and copies, which split
+ *     into wrapped segments.
  *
  * INTERNAL SCALE LIMITS. S is clamped at init to the driver's texture,
  * renderbuffer and viewport limits and to a memory budget (gl_scale_limits.h),
@@ -780,7 +780,7 @@ static int  make_fbo(GLuint *out_fbo, GLuint color_tex, GLuint stencil_rb);
 static GLenum s_last_fbo_status;
 static void hiw_clear_rect(int x, int y, int w, int h, float r, float g, float b,
                            float a, int stencil);
-static void hiw_mirror_copy(int sx, int sy, int dx, int dy, int w, int h);
+static void hiw_mirror_copy(int sx, int sy, int dx, int dy, int w, int h, int ox, int oy, int from_tiles);
 
 static GLuint        s_present_tex = 0;    /* CPU-readout present path (24bpp) */
 static int           s_present_w = 0, s_present_h = 0;
@@ -858,6 +858,13 @@ static int pass_journal_protect(int x, int y, int w, int h);
 static int pass_refuse_write(const char *what, int x, int y, int w, int h) {
     int policy;
     if (!s_pass_active) return 0;
+    /* What passes an edge goes on at the other side. */
+    if (x < VRAM_W && x + w > VRAM_W)
+        return pass_refuse_write(what, x, y, VRAM_W - x, h) ||
+               pass_refuse_write(what, 0, y, x + w - VRAM_W, h);
+    if (y < VRAM_H && y + h > VRAM_H)
+        return pass_refuse_write(what, x, y, w, VRAM_H - y) ||
+               pass_refuse_write(what, x, 0, w, y + h - VRAM_H);
     policy = render_pass_vram_policy(&s_pj_cpu, s_pass_x, s_pass_y, s_pass_w,
                                      s_pass_h, VRAM_W, VRAM_H, 1,
                                      &x, &y, &w, &h);
@@ -3389,15 +3396,15 @@ static void hiw_mirror_uploads(const DirtyRect *rects, int nrects) {
  * whose source column lies in a tile take it at S: every tile holding part
  * of the source stages it into the window scratch at ((c - a) * S, 0) before
  * anything is drawn. The rest take the 1x source the canonical copy staged
- * at the shared scratch origin, upscaled nearest. Two passes by source bit15,
- * so each tile's stencil tracks the mask. */
+ * at (ox, oy) of the shared scratch, upscaled nearest. Two passes by source
+ * bit15, so each tile's stencil tracks the mask. */
 static int s_hiw_scratch_refused_logged = 0;
 static void hiw_mirror_copy_chunk(int a, int b, int shift, int sy, int dx, int dy,
-                                  int h) {
+                                  int h, int ox, int oy, int from_tiles) {
     static uint8_t hi_src[VRAM_W];
     int S = s_out_scale, staged = 0;
     memset(hi_src + a, 0, (size_t)(b - a));
-    for (int t = 0; t < s_hiw_n; t++) {
+    for (int t = 0; from_tiles && t < s_hiw_n; t++) {
         const HiwTile *T = &s_hiw_t[t];
         int s0 = a + shift > T->x0 ? a + shift : T->x0;
         int s1 = b + shift < T->x1 ? b + shift : T->x1;
@@ -3437,7 +3444,7 @@ static void hiw_mirror_copy_chunk(int a, int b, int shift, int sy, int dx, int d
                             hiw_blit_begin(T, s_hiw_scratch_tex, 1, -(a - T->x0) * S,
                                            -dy * S, s_mask_set);
                         else           /* texel = frag/S + tile origin - dest */
-                            hiw_blit_begin(T, s_scratch_tex, S, T->x0 - dx, -dy,
+                            hiw_blit_begin(T, s_scratch_tex, S, T->x0 - dx + ox, oy - dy,
                                            s_mask_set);
                         began = 1;
                     }
@@ -3454,13 +3461,14 @@ static void hiw_mirror_copy_chunk(int a, int b, int shift, int sy, int dx, int d
 }
 
 /* VRAM->VRAM copy into the tiles. The canonical copy (1x) has just staged its
- * source at the shared scratch origin. The dest columns any tile holds are
+ * source at (ox, oy) of the shared scratch. The dest columns any tile holds are
  * copied in chunks narrow enough for the window scratch at S (the GPU limit),
  * in memmove order: a source right of its dest walks the chunks left to
  * right, one left of it right to left, so no chunk overwrites a later chunk's
  * source and an overlapping copy reads pre-copy pixels like the canonical
- * one. */
-static void hiw_mirror_copy(int sx, int sy, int dx, int dy, int w, int h) {
+ * one. from_tiles 0 takes all of it from the 1x source: the pieces of a copy
+ * that wraps have no such order when it overlaps itself. */
+static void hiw_mirror_copy(int sx, int sy, int dx, int dy, int w, int h, int ox, int oy, int from_tiles) {
     if (!hiw_on()) return;
     hiw_flush_queue();
     int S = s_out_scale, shift = sx - dx, lo = VRAM_W, hi = 0;
@@ -3476,7 +3484,7 @@ static void hiw_mirror_copy(int sx, int sy, int dx, int dy, int w, int h) {
     for (int k = 0; k < n; k++) {
         int i = shift < 0 ? n - 1 - k : k;
         int a = lo + i * cols, b = a + cols < hi ? a + cols : hi;
-        hiw_mirror_copy_chunk(a, b, shift, sy, dx, dy, h);
+        hiw_mirror_copy_chunk(a, b, shift, sy, dx, dy, h, ox, oy, from_tiles);
     }
 }
 
@@ -5746,6 +5754,23 @@ static void gpu_fill(int x,int y,int w,int h,uint16_t c) {
     coh_record(GL_COH_FILL, x, y, x + w - 1, y + h - 1);
 }
 
+/* The part of a copy at (ox, oy) of it up to where its source or destination
+ * reaches an edge of VRAM, past which it goes on at the other side. */
+typedef struct { int sx, sy, dx, dy, w, h; } CopyPiece;
+static CopyPiece copy_piece(int sx, int sy, int dx, int dy, int w, int h, int ox, int oy) {
+    CopyPiece p = { (sx + ox) & (VRAM_W - 1), (sy + oy) & (VRAM_H - 1),
+                    (dx + ox) & (VRAM_W - 1), (dy + oy) & (VRAM_H - 1), w - ox, h - oy };
+    if (p.w > VRAM_W - p.sx) p.w = VRAM_W - p.sx;
+    if (p.w > VRAM_W - p.dx) p.w = VRAM_W - p.dx;
+    if (p.h > VRAM_H - p.sy) p.h = VRAM_H - p.sy;
+    if (p.h > VRAM_H - p.dy) p.h = VRAM_H - p.dy;
+    return p;
+}
+static int spans_meet(int a, int b, int n, int size) {
+    const int d = (b - a) & (size - 1);
+    return d < n || size - d < n;
+}
+
 /* VRAM->VRAM copy: blit the source region to the scratch texture (resolves
  * overlap), then draw it back at the destination through the BLIT program so
  * mask set/check and the stencil mirror apply, exactly like sw_copy_rect. */
@@ -5754,15 +5779,11 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
     flush_flat_batch();
     flush_tex_batch();
     flush_cpu_upload();
-    /* Clamp to bounds (the software path wraps; wrapping copies are unused
-     * in practice — see the file header). */
-    if (sx < 0) sx = 0; if (sy < 0) sy = 0;
-    if (dx < 0) dx = 0; if (dy < 0) dy = 0;
-    if (sx + w > VRAM_W) w = VRAM_W - sx;
-    if (dx + w > VRAM_W) w = VRAM_W - dx;
-    if (sy + h > VRAM_H) h = VRAM_H - sy;
-    if (dy + h > VRAM_H) h = VRAM_H - dy;
-    if (w <= 0 || h <= 0) return;
+    if (w > VRAM_W) w = VRAM_W;
+    if (h > VRAM_H) h = VRAM_H;
+    CopyPiece p = copy_piece(sx, sy, dx, dy, w, h, 0, 0);
+    const int whole = p.w == w && p.h == h;
+    const int from_tiles = whole || !spans_meet(sx, dx, w, VRAM_W) || !spans_meet(sy, dy, h, VRAM_H);
 
     int S = s_hr_scale;
     /* Stage the source at the scratch ORIGIN (not at its own hr coords), so
@@ -5775,43 +5796,58 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_scratch_fbo);
     glDisable(GL_SCISSOR_TEST);
-    p_glBlitFramebuffer(sx*S, sy*S, (sx+w)*S, (sy+h)*S,
-                        0, 0, w*S, h*S,
-                        GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    /* All of the source before any of it is written. */
+    for (int oy = 0; oy < h; oy += p.h)
+        for (int ox = 0; ox < w; ox += p.w) {
+            p = copy_piece(sx, sy, dx, dy, w, h, ox, oy);
+            p_glBlitFramebuffer(p.sx*S, p.sy*S, (p.sx+p.w)*S, (p.sy+p.h)*S,
+                                ox*S, oy*S, (ox+p.w)*S, (oy+p.h)*S,
+                                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
 
     hr_begin(0);   /* copies ignore the draw area */
-    glScissor(dx*S, dy*S, w*S, h*S);
     glDisable(GL_BLEND);
     p_glUseProgram(s_blit_prog);
     p_glActiveTexture(PSXGL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, s_scratch_tex);
     p_glUniform1i(s_uBlitSrc, 0);
     p_glUniform1i(s_uBlitMaskset, s_mask_set);
-    /* Scratch holds the source at its origin: texel = frag - dst*S. */
     p_glUniform1i(s_uBlitSrcDiv, 1);
-    p_glUniform2i(s_uBlitSrcOff, -dx * S, -dy * S);
-    float fx0 = (float)dx, fy0 = (float)dy, fx1 = (float)(dx + w), fy1 = (float)(dy + h);
-    float verts[6 * 2] = {
-        fx0, fy0,  fx1, fy0,  fx0, fy1,
-        fx1, fy0,  fx0, fy1,  fx1, fy1,
-    };
     p_glBindVertexArray(s_blit_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_blit_vbo);
-    p_glBufferData(PSXGL_ARRAY_BUFFER, sizeof verts, verts, PSXGL_STREAM_DRAW);
-    /* Two passes split by source bit15 so stencil tracks the copied mask. */
-    mask_stencil(s_mask_set); p_glUniform1i(s_uBlitPass, 1); glDrawArrays(GL_TRIANGLES, 0, 6);
-    mask_stencil(1);          p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
+    for (int oy = 0; oy < h; oy += p.h)
+        for (int ox = 0; ox < w; ox += p.w) {
+            p = copy_piece(sx, sy, dx, dy, w, h, ox, oy);
+            glScissor(p.dx*S, p.dy*S, p.w*S, p.h*S);
+            /* Scratch holds the source at its origin: texel = frag - dst*S. */
+            p_glUniform2i(s_uBlitSrcOff, (ox - p.dx) * S, (oy - p.dy) * S);
+            float fx0 = (float)p.dx, fy0 = (float)p.dy, fx1 = (float)(p.dx + p.w), fy1 = (float)(p.dy + p.h);
+            float verts[6 * 2] = {
+                fx0, fy0,  fx1, fy0,  fx0, fy1,
+                fx1, fy0,  fx0, fy1,  fx1, fy1,
+            };
+            p_glBufferData(PSXGL_ARRAY_BUFFER, sizeof verts, verts, PSXGL_STREAM_DRAW);
+            /* Two passes split by source bit15 so stencil tracks the copied mask. */
+            mask_stencil(s_mask_set); p_glUniform1i(s_uBlitPass, 1); glDrawArrays(GL_TRIANGLES, 0, 6);
+            mask_stencil(1);          p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
+        }
     hr_end();
-    hiw_mirror_copy(sx, sy, dx, dy, w, h);   /* scratch still holds the 1x source */
 
-    rect_add(&s_pack_dirty, dx, dy, dx + w - 1, dy + h - 1);
-    if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, dx, dy, dx + w - 1, dy + h - 1);
+    for (int oy = 0; oy < h; oy += p.h)
+        for (int ox = 0; ox < w; ox += p.w) {
+            p = copy_piece(sx, sy, dx, dy, w, h, ox, oy);
+            /* Scratch still holds the 1x source. */
+            hiw_mirror_copy(p.sx, p.sy, p.dx, p.dy, p.w, p.h, ox, oy, from_tiles);
+            const int x1 = p.dx + p.w - 1, y1 = p.dy + p.h - 1;
+            rect_add(&s_pack_dirty, p.dx, p.dy, x1, y1);
+            if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, p.dx, p.dy, x1, y1);
+            coh_record(GL_COH_COPY_SRC, p.sx, p.sy, p.sx + p.w - 1, p.sy + p.h - 1);
+            coh_record(GL_COH_COPY,     p.dx, p.dy, x1, y1);
+        }
     if (!cpu_vram_authoritative())
         s_gpu_dirty = 1;
-    coh_record(GL_COH_COPY_SRC, sx, sy, sx + w - 1, sy + h - 1);
-    coh_record(GL_COH_COPY,     dx, dy, dx + w - 1, dy + h - 1);
 }
 
 /* ---- backend vtable wrappers ------------------------------------------- */

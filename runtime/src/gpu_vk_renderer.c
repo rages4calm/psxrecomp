@@ -5227,6 +5227,19 @@ static void vkb_draw_textured_rect_scaled(int x,int y,int w,int h,int u0,int v0,
     gpu_textured_rect(x,y,w,h, u0,v0, u1,v1, cx,cy,tp, s_semi_en?s_semi_mode:-1);
 }
 
+/* The part of a copy at (ox, oy) of it up to where its source or destination
+ * reaches an edge of VRAM, past which it goes on at the other side. */
+typedef struct { int sx, sy, dx, dy, w, h; } CopyPiece;
+static CopyPiece copy_piece(int sx, int sy, int dx, int dy, int w, int h, int ox, int oy) {
+    CopyPiece p = { (sx + ox) & (VRAM_W - 1), (sy + oy) & (VRAM_H - 1),
+                    (dx + ox) & (VRAM_W - 1), (dy + oy) & (VRAM_H - 1), w - ox, h - oy };
+    if (p.w > VRAM_W - p.sx) p.w = VRAM_W - p.sx;
+    if (p.w > VRAM_W - p.dx) p.w = VRAM_W - p.dx;
+    if (p.h > VRAM_H - p.sy) p.h = VRAM_H - p.sy;
+    if (p.h > VRAM_H - p.dy) p.h = VRAM_H - p.dy;
+    return p;
+}
+
 /* VRAM->VRAM copy: blit the source hr region to scratch (resolves overlap),
  * then blit scratch -> dest with STP/mask split. Mirrors the GL backend. */
 static void vkb_copy_rect(int sx,int sy,int dx,int dy,int w,int h){
@@ -5235,11 +5248,8 @@ static void vkb_copy_rect(int sx,int sy,int dx,int dy,int w,int h){
     flush_cpu_upload();   /* the copy source may include pending CPU writes */
     if (s_depth24_skip_up) sw_copy_rect(sx,sy,dx,dy,w,h);
     flush_tex_batch(); flush_geometry();
-    if (sx + w > VRAM_W) w = VRAM_W - sx;
-    if (dx + w > VRAM_W) w = VRAM_W - dx;
-    if (sy + h > VRAM_H) h = VRAM_H - sy;
-    if (dy + h > VRAM_H) h = VRAM_H - dy;
-    if (w <= 0 || h <= 0) return;
+    if (w > VRAM_W) w = VRAM_W;
+    if (h > VRAM_H) h = VRAM_H;
     s_perf_cur.copy_rects++;
     int S = s_scale;
 
@@ -5250,21 +5260,31 @@ static void vkb_copy_rect(int sx,int sy,int dx,int dy,int w,int h){
     VkImageCopy ic = {0};
     ic.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ic.srcSubresource.layerCount = 1;
     ic.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ic.dstSubresource.layerCount = 1;
-    ic.srcOffset.x = sx * S; ic.srcOffset.y = sy * S;
-    ic.dstOffset.x = sx * S; ic.dstOffset.y = sy * S;
-    ic.extent.width = w * S; ic.extent.height = h * S; ic.extent.depth = 1;
-    p_vkCmdCopyImage(cb, s_vram_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                     s_scratch_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
+    ic.extent.depth = 1;
+    CopyPiece p;
+    for (int oy = 0; oy < h; oy += p.h)
+        for (int ox = 0; ox < w; ox += p.w) {
+            p = copy_piece(sx, sy, dx, dy, w, h, ox, oy);
+            ic.srcOffset.x = ic.dstOffset.x = p.sx * S; ic.srcOffset.y = ic.dstOffset.y = p.sy * S;
+            ic.extent.width = p.w * S; ic.extent.height = p.h * S;
+            p_vkCmdCopyImage(cb, s_vram_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             s_scratch_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
+        }
     end_oneshot(cb);
 
     /* stage 2: blit scratch -> dest (hr-res source: src_div=1, offset (sx-dx)*S). */
-    blit_region(dx, dy, w, h, s_scratch_view, s_scratch_img, &s_scratch_layout,
-                1, (sx - dx) * S, (sy - dy) * S, 0, 1);
+    for (int oy = 0; oy < h; oy += p.h)
+        for (int ox = 0; ox < w; ox += p.w) {
+            p = copy_piece(sx, sy, dx, dy, w, h, ox, oy);
+            blit_region(p.dx, p.dy, p.w, p.h, s_scratch_view, s_scratch_img, &s_scratch_layout,
+                        1, (p.sx - p.dx) * S, (p.sy - p.dy) * S, 0, 1);
+        }
 
     if (s_vram && !s_depth24_skip_up) {   /* 24-bit copy already updated CPU */
         for (int row = 0; row < h; row++)
             for (int col = 0; col < w; col++)
-                s_vram[(dy + row) * VRAM_W + (dx + col)] = s_vram[(sy + row) * VRAM_W + (sx + col)];
+                s_vram[((dy + row) & (VRAM_H - 1)) * VRAM_W + ((dx + col) & (VRAM_W - 1))] =
+                    s_vram[((sy + row) & (VRAM_H - 1)) * VRAM_W + ((sx + col) & (VRAM_W - 1))];
     }
 }
 
