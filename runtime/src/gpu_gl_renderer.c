@@ -3722,6 +3722,25 @@ static int cpu_vram_authoritative(void) {
     return s_cpu_auth_dual || s_hd_native_authority || s_depth24_skip_up;
 }
 
+/* The title's menu, HUD layer and post textures make GL calls of their own. They
+ * may read video memory (gpu_vram_peek) in between: that draws and reads back
+ * here, and leaves the title everything as it had set it. */
+static int s_title_draws;
+static void title_draws_begin(void) {
+#if defined(PSX_GL_ES)
+    es_title_begin();
+#endif
+    s_title_draws = 1;
+}
+static void title_draws_end(void) {
+    s_title_draws = 0;
+#if defined(PSX_GL_ES)
+    es_title_end();
+#endif
+}
+static int title_state_keep(void);
+static void title_state_put_back(void);
+
 static void ensure_cpu(void) {
     extern int psx_netplay_active(void);
     if (!s_raster_ok || !s_gpu_dirty) return;
@@ -3738,6 +3757,7 @@ static void ensure_cpu(void) {
         rect_clear(&s_cpu_dirty);
         return;
     }
+    const int title = s_title_draws && title_state_keep();
     flush_flat_batch();
     flush_tex_batch();   /* realise queued textured draws before reading the FBO back */
     flush_cpu_upload();
@@ -3758,7 +3778,7 @@ static void ensure_cpu(void) {
     s_gpu_dirty = 0;
     rect_clear(&s_cpu_dirty);
     coh_record(GL_COH_ENSURE, rx, ry, rx + rw - 1, ry + rh - 1);
-
+    if (title) title_state_put_back();
 }
 
 /* ---- GPU primitives ------------------------------------------------------ */
@@ -10716,16 +10736,12 @@ int gl_renderer_present_thread_json(char *out, size_t cap) {
 static void gl_swap_now(int generated);
 
 
-/* The title's HUD layer and in-game overlay make GL calls of their own. */
+/* The title's HUD layer and in-game overlay. */
 static void gl_host_draw(int ww, int wh, int overlay) {
-#if defined(PSX_GL_ES)
-    es_fb_out();
-#endif
+    title_draws_begin();
     psx_host_hud_draw(ww, wh);
     if (overlay) psx_host_overlay_draw(ww, wh);
-#if defined(PSX_GL_ES)
-    es_fb_in();
-#endif
+    title_draws_end();
 }
 
 static void gl_swap_with_osd(void) {

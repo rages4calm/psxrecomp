@@ -150,6 +150,7 @@ static void *driver_proc(const char *name) {
 
 #define PSX_TEST_SCENE_ONLY
 #include "test_gl_dithering.c"
+#include "host_overlay.h"
 
 static SDL_Window *win;
 static GLuint wanted(int read) { return s_es_want[read]; }
@@ -206,7 +207,8 @@ static void fails(const char *what, const char *reason, int names_driver) {
  * missing or an older error is still waiting. */
 static void uploads_once(const char *what) {
     static const uint8_t rgba[4 * 4 * 4];
-    GpuHdTextureImage image = { rgba, 4, 4, 16, 7, 1, 0, 0, 4, 4, 1, NULL };
+    GpuHdTextureImage image = { .rgba = rgba, .width = 4, .height = 4, .stride = 16, .cache_key = 7, .generation = 1,
+                                .source_width = 4, .source_height = 4, .alpha_mode = 1 };
     check(gl_renderer_init_context(win) == 1, what);
     gl_renderer_set_texture_lod(0, 8);
     bad_enum = 1;
@@ -275,6 +277,68 @@ static void bindings(void) {
     check(fb.late == 0, "drawing is sent off before a surface is read back or deleted");
 }
 
+/* The title's menu or HUD reads the console's video memory while it draws: the
+ * renderer then packs and reads back its own surfaces in between. What the
+ * title draws next, with GL calls of its own, still goes where it went before,
+ * with the settings it had made. */
+static struct { int runs, reads; GLuint own; } title;
+static void title_draws(int w, int h, void *ctx) {
+    static const GLfloat magenta[4] = {1, 0, 1, 1};
+    GLint view[4];
+    uint8_t px[4] = {0};
+    (void)ctx;
+    title.runs++;
+    for (int own = 0; own < 2; own++) {
+        const GLuint target = own ? title.own : 0;
+        const int binds = fb.binds;
+        fake_bind(0x8D40, target);
+        es_Viewport(1, 2, w - 1, h - 2);
+        es_Enable(GL_BLEND);
+        es_Disable(GL_SCISSOR_TEST);
+        s_gpu_dirty = 1;        /* as after drawing that nothing has read yet */
+        rect_add(&s_pack_dirty, 0, 0, 319, 239);
+        check(gr_vram_read(5, 5) == 0x001f, "video memory is read");
+        title.reads += fb.binds > binds + 1;
+        check(fb.draw == target && fb.read == target, "the title's framebuffer is bound after the read");
+        es_GetIntegerv(GL_VIEWPORT, view);
+        check(view[0] == 1 && view[1] == 2 && view[2] == w - 1 && view[3] == h - 2, "the title's viewport is kept");
+        check(es_IsEnabled(GL_BLEND) && !es_IsEnabled(GL_SCISSOR_TEST), "the title's blending is kept");
+        es_ClearColor(magenta[0], magenta[1], magenta[2], magenta[3]);
+        es_Clear(GL_COLOR_BUFFER_BIT);
+        fake_bind(0x8D40, target);
+        real_read(5, 5, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        check(px[0] == 255 && px[1] == 0 && px[2] == 255, "the title's drawing is in its framebuffer");
+    }
+    es_Disable(GL_BLEND);
+    fake_bind(0x8D40, 0);
+}
+static void title_reads(void) {
+    GLuint tex = 0;
+    memset(&fb, 0, sizeof fb);
+    check(gl_renderer_init_context(win) == 1, "start");
+    es_GenTextures(1, &tex);
+    es_BindTexture(GL_TEXTURE_2D, tex);
+    es_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    es_GenFramebuffers(1, &title.own);
+    fake_bind(0x8D40, title.own);
+    es_FramebufferTexture2D(0x8D40, 0x8CE0, GL_TEXTURE_2D, tex, 0);
+    fake_bind(0x8D40, 0);
+    psx_host_overlay_set_draw_cb(title_draws, NULL);
+    for (int i = 0; i < 3; i++) {
+        gr_fill_rect(0, 0, 320, 240, 0x001f);
+        gl_renderer_present_vram(0, 0, 320, 240, 0, 1);
+        check(gr_vram_read(5, 5) == 0x001f, "the title drew nothing into the console's picture");
+        s_gpu_dirty = 1;
+        gr_vram_transfer_out(0, 0, 320, 240, nat);
+        for (int p = 0; p < 320 * 240; p++) if (nat[p] != 0x001f) { check(0, "the picture is whole"); break; }
+    }
+    psx_host_overlay_set_draw_cb(NULL, NULL);
+    printf("title: %d runs, %d reads, %d wrong\n", title.runs, title.reads, fb.wrong);
+    check(title.runs == 3 && title.reads == 6 && fb.wrong == 0, "the title read while it drew");
+    check(glGetError() == GL_NO_ERROR, "no error is left");
+    gl_renderer_shutdown();
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -330,6 +394,7 @@ int main(void) {
     uploads_once("replacement pictures without it");
     driver.no_aniso = 0;
     bindings();
+    title_reads();
     check(!asked_for_3_1, "nothing beyond OpenGL ES 3.0 is asked for");
 
     SDL_DestroyWindow(win);

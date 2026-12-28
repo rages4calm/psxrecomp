@@ -94,6 +94,7 @@ static int es_has_float_target(void) { return s_es_float_target; }
  * bound, and some do so at the bind itself. The renderer binds the window after
  * every batch; the driver only hears of a binding that something uses. */
 static GLuint s_es_want[2], s_es_bound[2];   /* draw, read */
+static int s_es_title;   /* the title's code draws now: es_title_begin */
 static void es_fb_use(int read) {
     if (s_es_bound[read] == s_es_want[read]) return;
     es_BindFramebuffer(read ? ES_READ_FB : ES_DRAW_FB, s_es_want[read]);
@@ -102,9 +103,13 @@ static void es_fb_use(int read) {
 static void APIENTRY es_bind_framebuffer(GLenum target, GLuint fbo) {
     if (target != ES_READ_FB) s_es_want[0] = fbo;
     if (target != ES_DRAW_FB) s_es_want[1] = fbo;
+    if (!s_es_title) return;
+    es_BindFramebuffer(target, fbo);
+    if (target != ES_READ_FB) s_es_bound[0] = fbo;
+    if (target != ES_DRAW_FB) s_es_bound[1] = fbo;
 }
-/* Around code that makes its own GL calls (the title's menu), and before a
- * swap: the driver's bindings are the renderer's, and the other way round. */
+/* Before other code uses GL, such as a swap: the driver's bindings are the
+ * renderer's, and the other way round. */
 static void es_fb_out(void) { es_fb_use(0); es_fb_use(1); }
 static void es_fb_in(void) {
     GLint draw = 0, read = 0;
@@ -113,8 +118,16 @@ static void es_fb_in(void) {
     s_es_want[0] = s_es_bound[0] = (GLuint)draw;
     s_es_want[1] = s_es_bound[1] = (GLuint)read;
 }
+/* Around the title's own drawing (its menu). That may call the renderer, for
+ * example to read video memory, and goes on with GL calls that nothing here
+ * sees: until the end a binding is made at once and asked of the driver. */
+static void es_title_begin(void) { es_fb_out(); s_es_title = 1; }
+static void es_title_end(void) { s_es_title = 0; es_fb_in(); }
+/* After a shim bound something for itself. */
+static void es_title_settle(void) { if (s_es_title) es_fb_out(); }
 static void es_get_integerv(GLenum name, GLint *out) {
-    if (name == 0x8CA6) *out = (GLint)s_es_want[0];
+    if (s_es_title) es_GetIntegerv(name, out);
+    else if (name == 0x8CA6) *out = (GLint)s_es_want[0];
     else if (name == 0x8CAA) *out = (GLint)s_es_want[1];
     else es_GetIntegerv(name, out);
 }
@@ -182,6 +195,7 @@ static void APIENTRY es_delete_framebuffers(GLsizei n, const GLuint *fbos) {
     for (GLsizei i = 0; i < n; ++i)
         for (int k = 0; k < 2; ++k) if (s_es_want[k] == fbos[i]) s_es_want[k] = 0;
     es_DeleteFramebuffers(n, fbos);
+    es_title_settle();
 }
 static void APIENTRY es_blit_framebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0,
                                          GLint dx1, GLint dy1, GLbitfield mask, GLenum filter) {
@@ -249,7 +263,7 @@ static const char *es_load(void) {
     memset(s_es_want, 0, sizeof s_es_want);
     memset(s_es_bound, 0, sizeof s_es_bound);
     memset(s_es_copy, 0, sizeof s_es_copy);
-    s_es_copy_next = s_es_drawn_n = 0;
+    s_es_copy_next = s_es_drawn_n = s_es_title = 0;
     s_es_spare_fbo = 0;
     {
         const char *vendor = (const char *)es_GetString(GL_VENDOR);
@@ -394,6 +408,7 @@ static void es_copy_tex_sub_image(GLenum target, GLint level, GLint dx, GLint dy
     s_es_want[0] = es_fbo_of((GLuint)tex);
     es_blit_framebuffer(x, y, x + w, y + h, dx, dy, dx + w, dy + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     s_es_want[0] = draw;
+    es_title_settle();
     if (scissor) es_Enable(GL_SCISSOR_TEST);
 }
 static void es_copy_tex_image(GLenum target, GLint level, GLenum internal, GLint x, GLint y,
@@ -410,6 +425,7 @@ static void es_get_tex_image(GLint w, GLint h, GLenum format, GLenum type, void 
     s_es_want[1] = es_fbo_of((GLuint)tex);
     es_read_pixels(0, 0, w, h, format, type, out);
     s_es_want[1] = read;
+    es_title_settle();
 }
 
 /* The whole buffer, for reading: the one use the renderer has. */

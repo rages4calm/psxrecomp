@@ -43,6 +43,8 @@ void psx_host_pause_request_service(void);  /* runtime side, main thread */
  * swap, with the drawable size in pixels. It runs on the thread that owns the
  * GL context (the render thread when it is on, else the main thread), with the
  * window framebuffer bound. The callback must leave GL state as it found it.
+ * It may read video memory (gpu_vram_peek): its own GL state is kept, but the
+ * first read of a frame waits for the GPU, so read outside it where you can.
  * Vulkan and the SDL renderer never call it. NULL unregisters.
  *
  * Lifetime contract: the registrant owns ctx. psx_host_overlay_set_draw_cb

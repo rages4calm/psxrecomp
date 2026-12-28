@@ -183,6 +183,20 @@ static void pfx_title_state_restore(const PfxTitleState *s,PfxBindSampler sample
     glDepthFunc((GLenum)s->depth_func);glClearDepth(s->clear_depth);
     pgpu_state_restore(&s->gl);
 }
+/* What the title has set, around a readback that it asked for while it draws. */
+static PfxTitleState s_title_state;
+static PfxBindSampler s_title_sampler;
+static int title_state_keep(void) {
+    if(!pgpu_stencil_entry_points())return 0;
+    s_title_sampler=(PfxBindSampler)SDL_GL_GetProcAddress("glBindSampler");
+    glcap_forget();                 /* the title set them past the cache, and will again */
+    pfx_title_state_save(&s_title_state,s_title_sampler!=NULL);
+    return 1;
+}
+static void title_state_put_back(void) {
+    pfx_title_state_restore(&s_title_state,s_title_sampler);
+    glcap_forget();
+}
 static int pfx_title_textures(PfxStage *st,int lw,int lh) {
     PfxTitleState saved;
     int all=1;
@@ -190,16 +204,12 @@ static int pfx_title_textures(PfxStage *st,int lw,int lh) {
     const PfxBindSampler sampler=(PfxBindSampler)SDL_GL_GetProcAddress("glBindSampler");
     pfx_title_state_save(&saved,sampler!=NULL);
     s_pfx_title_w=lw;s_pfx_title_h=lh;
-#if defined(PSX_GL_ES)
-    es_fb_out();
-#endif
+    title_draws_begin();
     for(int i=0;i<st->chain.ntitle && all;++i) {
         st->title[i]=(GLuint)psx_host_post_texture(st->chain.title[i],lw,lh);
         all=st->title[i]!=0;
     }
-#if defined(PSX_GL_ES)
-    es_fb_in();
-#endif
+    title_draws_end();
     pfx_title_state_restore(&saved,sampler);
     return all;
 }
