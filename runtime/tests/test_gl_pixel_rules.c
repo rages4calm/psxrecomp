@@ -10,7 +10,8 @@
  * Texels: OpenGL lets a GPU round vertices to 1/16 pixel. Drawn as for such a
  * GPU, a sprite (turned round either way or not) has the same pixels.
  *
- * Subtractive polygons drawn together show what they show one by one.
+ * Subtractive polygons drawn together show what they show one by one, and so
+ * do all polygons of a picture in between (presentation_gpu.inc).
  * Original source-owned scene; no retail payload. */
 #define GL_FIXTURE_BATCH_TIER
 #define main rt_fixture_main
@@ -437,6 +438,114 @@ static void subtract_together(int scale) {
     gr_wide_configure(0, 0);
 }
 
+/* A picture in between, the triangles each alone or together as the tier has
+ * it: 0 a shadow laid tile by tile; 1 anything over anything, textured or not,
+ * every blend mode, 2D, 3D and depth-tested, mask bit set or not, two clips;
+ * 2 the same where some read the mask bit; 3 shadows over each other.
+ * Pixels, mask bits (alpha) and the marks for post effects. Of polygons that
+ * add over each other in one draw all feed the glow, native ones too; with
+ * marks these have no solid texels, which alone would take one away. */
+static PFN_glBufferData real_buffer_data;
+static int uploads;
+static void APIENTRY count_buffer_data(GLenum target, ptrdiff_t size, const void *data, GLenum usage) {
+    uploads += target == PSXGL_ARRAY_BUFFER;
+    real_buffer_data(target, size, data, usage);
+}
+enum { BETWEEN = 900 };
+static PsxPresentationTriangle between[BETWEEN];
+static PsxPresentationMaterial between_mat[BETWEEN];
+static int between_list(int kind, uint64_t version, int marks) {
+    const int count = kind ? BETWEEN : 576;
+    int textured = 1, mask = 0, clip = 0, tested = 0;
+    memset(between, 0, sizeof between); memset(between_mat, 0, sizeof between_mat);
+    seed = 11u + (unsigned)kind;
+    for (int i = 0; i < count; ++i) {
+        PsxPresentationTriangle *t = &between[i];
+        PsxPresentationMaterial *m = &between_mat[i];
+        if (kind && !pick(12)) { textured = pick(4) != 0; mask = !pick(3); clip = !pick(4); }
+        m->semi = (int16_t)(kind % 3 ? pick(5) - 1 : 2);
+        m->texture_version = version; m->texpage = marks && (m->semi == 1 || m->semi == 3) ? 0x0109 : 0x0108;
+        m->uv_limits[2] = m->uv_limits[3] = 63;
+        m->clip[0] = m->clip[1] = (int16_t)(clip * 30); m->clip[2] = (int16_t)(319 - clip * 40); m->clip[3] = 239;
+        m->flags = (textured ? PSX_PRESENTATION_TEXTURED : 0) | (mask ? PSX_PRESENTATION_MASK_SET : 0) |
+                   (kind == 2 && !pick(9) ? PSX_PRESENTATION_MASK_CHECK : 0);
+        t->resource = (uint32_t)i;
+        t->flags = PSX_PRESENTATION_AFFINE_UV | PSX_PRESENTATION_GAME_LIST;
+        if (kind && !pick(3)) {
+            t->flags |= PSX_PRESENTATION_DEPTH;
+            if (m->semi < 0 && pick(2)) {
+                t->flags |= PSX_PRESENTATION_DEPTH_TEST;
+                if (!tested++ || !pick(6)) t->flags |= PSX_PRESENTATION_DEPTH_RUN | PSX_PRESENTATION_DEPTH_CLEAR;
+            }
+        }
+        const float x = kind ? (float)(pick(330) - 20) : (float)(i / 2 % 24 * 13), y = kind ? (float)(pick(240) - 20) : (float)(i / 48 * 17);
+        for (int j = 0; j < 3; ++j) {
+            const int k = i & 1 ? 3 - j : j;       /* the two halves of a tile */
+            PsxPresentationDrawVertex *v = &t->vertices[j];
+            v->x = x + (k & 1) * (kind ? 40 : 13) + (kind ? pick(160) / 16.0f : 0);
+            v->y = y + (k >> 1) * (kind ? 40 : 17) + (kind ? pick(160) / 16.0f : 0);
+            v->uv[0] = (float)((k & 1) * 40 + i % 20); v->uv[1] = (float)((k >> 1) * 40 + i % 17);
+            for (int c = 0; c < 3; ++c) v->color[c] = (float)(60 + pick(150)) / 255.0f;
+            v->color[3] = (float)(1500 + pick(900));
+        }
+    }
+    return count;
+}
+static void between_read(uint32_t *out, uint32_t *marks) {
+    const int S = s_pgpu_scale, r[4] = { 0, 0, 320 * S, 240 * S };
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_pgpu_fbo);
+    glReadPixels(0, 0, r[2], r[3], GL_RGBA, GL_UNSIGNED_BYTE, out);
+    if (!s_mask_prog) (void)pfx_mask_build(0, 320, 240);
+    s_smask[0].rb = 0;
+    pfx_surf_mask(0, s_pgpu_stencil, s_pgpu_w * S, s_pgpu_h * S, r);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_smask[0].fbo);
+    glReadPixels(0, 0, r[2], r[3], GL_RGBA, GL_UNSIGNED_BYTE, marks);
+    s_smask[0].rb = 0;
+}
+static void between_together(int scale) {
+    static uint32_t shown[2][320 * 240 * 16], marks[2][320 * 240 * 16];
+    static uint16_t page[64 * 64], clear[64 * 64];
+    static const char *const name[] = { "tiles", "mixed", "mixed, mask read", "shadows" };
+    for (int i = 0; i < 64 * 64; ++i) {
+        const int cell = (i % 64 / 3 + i / 64 / 3) % 3;
+        page[i] = cell == 2 ? 0 : (uint16_t)((i * 0x1357u & 0x7fff) | (cell ? 0x8000 : 0) | 1);
+        clear[i] = page[i] & 0x8000 ? page[i] : 0;
+    }
+    clear_all();
+    gr_vram_transfer_in(512, 0, 64, 64, page);
+    gr_vram_transfer_in(576, 0, 64, 64, clear);
+    psx_presentation_gpu_set_area(0, 0, 320, 240);
+    const uint64_t version = psx_presentation_gpu_snapshot();
+    const int bcls = s_bcls_on;
+    real_buffer_data = p_glBufferData; p_glBufferData = count_buffer_data;
+    for (int kind = 0; kind < 4; ++kind) for (s_bcls_on = 0; s_bcls_on < 2; ++s_bcls_on) {
+        const int count = between_list(kind, version, s_bcls_on);
+        const size_t n = (size_t)320 * 240 * scale * scale;
+        int draws[2];
+        long differ = 0, marked = 0, lit = 0;
+        for (tier_hle = 0; tier_hle < 2; ++tier_hle) {
+            uploads = 0;
+            check(psx_presentation_gpu_render(between, count, between_mat, count) == 1, "a picture in between is drawn");
+            draws[tier_hle] = uploads;
+            between_read(shown[tier_hle], marks[tier_hle]);
+        }
+        tier_hle = 0;
+        for (size_t i = 0; i < n; ++i) {
+            differ += shown[0][i] != shown[1][i]; lit += (shown[0][i] & 0xffffff) != 0;
+            if (s_bcls_on) marked += marks[0][i] != marks[1][i];
+        }
+        printf("at %dx: in between, %s, marks %d: %d uploads, together %d, %ld of %ld pixels differ, %ld marks\n",
+               scale, name[kind], s_bcls_on, draws[0], draws[1], differ, lit, marked);
+        check((lit || !kind) && differ == 0 && marked == 0, "a picture in between is the same drawn together");
+        check(kind ? draws[1] <= draws[0] : draws[1] * 50 < draws[0], "triangles in between are drawn together");
+    }
+    s_bcls_on = bcls;
+    p_glBufferData = real_buffer_data;
+    psx_presentation_gpu_release(version);
+    psx_presentation_gpu_set_area(0, 0, 0, 0);
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
 #if defined(PSX_GL_ES)
@@ -483,6 +592,7 @@ int main(void) {
         palette_leave_out_scene(scale);
         copies_past_the_edges(scale);
         subtract_together(scale);
+        between_together(scale);
     }
     if (bits >= 8) short_lines();
     long_lines();

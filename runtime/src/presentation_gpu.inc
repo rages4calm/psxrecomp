@@ -996,6 +996,67 @@ static uint32_t pgpu_run_length(const PsxPresentationTriangle *tri,uint32_t coun
     }
     return n;
 }
+/* What two triangles of one draw have in common, besides their blend mode. */
+static int pgpu_same_state(const PsxPresentationTriangle *a,const PsxPresentationMaterial *m,
+    const PsxPresentationTriangle *b,const PsxPresentationMaterial *next) {
+    const uint32_t kind=PSX_PRESENTATION_TEXTURED|PSX_PRESENTATION_WIDE_SOURCE|
+        PSX_PRESENTATION_MASK_SET|PSX_PRESENTATION_MASK_CHECK;
+    return !((next->flags^m->flags)&kind) && !(b->flags&PSX_PRESENTATION_DEPTH_TEST) &&
+        !memcmp(next->clip,m->clip,sizeof m->clip) && pgpu_same_place(next,m) &&
+        !(s_bcls_on && ((a->flags^b->flags)&PSX_PRESENTATION_DEPTH));
+}
+/* The textured triangles from the first one on that one draw takes, in
+ * s_pgpu_run: grouped as the build groups native ones (gl_batch_policy.h, and
+ * gpu_textured_triangle for the marks of 2D ones). Nothing in the picture may
+ * read the mask bit. *key is the run's, -1 while all of it is opaque. */
+static uint32_t pgpu_textured_run(const PsxPresentationTriangle *tri,uint32_t count,
+    const PsxPresentationMaterial *mat,int *key) {
+    static ApartTri held[TB_APART_MAX];
+    const PsxPresentationMaterial *m=&mat[tri->resource];
+    const GlBatchClass first=gl_batch_classify(m->semi,0,0);
+    const int marks_2d=s_bcls_on && !(tri->flags&PSX_PRESENTATION_DEPTH);
+    float x0=1,y0=0,x1=0,y1=0;   /* box of those that add, none yet */
+    uint32_t n=0;
+    *key=-1;
+    for(;n<count && n<PGPU_RUN;++n) {
+        const PsxPresentationMaterial *next=&mat[tri[n].resource];
+        const GlBatchClass own=gl_batch_classify(next->semi,0,0);
+        if(n && (first.isolate || own.isolate || own.key!=first.key || !pgpu_same_state(tri,m,&tri[n],next) ||
+            next->texture_version!=m->texture_version || !pgpu_same_replacement(next,m)))break;
+        float *v=s_pgpu_run+n*3*TEXV;
+        pgpu_texture_vertices(v,&tri[n],next);pgpu_depth_vertices(v,&tri[n],next);
+        if(own.apart || marks_2d) {
+            const ApartTri at=apart_tri(v[0],v[1],v[TEXV],v[TEXV+1],v[2*TEXV],v[2*TEXV+1]);
+            const int adds=next->semi==1 || next->semi==3;
+            if(marks_2d && !adds && at.x0<=x1 && at.x1>=x0 && at.y0<=y1 && at.y1>=y0 && x0<=x1)break;
+            if(own.apart) {
+                if(apart_overlaps(held,(int)n,&at))break;
+                held[n]=at;
+            }
+            if(marks_2d && adds) {
+                const int none=x0>x1;
+                if(none || at.x0<x0)x0=at.x0;
+                if(none || at.x1>x1)x1=at.x1;
+                if(none || at.y0<y0)y0=at.y0;
+                if(none || at.y1>y1)y1=at.y1;
+            }
+        }
+        if(next->semi>=0)*key=first.key;
+    }
+    return n;
+}
+/* The same for flat and Gouraud ones: one pass, so any of one blend mode. */
+static uint32_t pgpu_flat_run(const PsxPresentationTriangle *tri,uint32_t count,const PsxPresentationMaterial *mat) {
+    const PsxPresentationMaterial *m=&mat[tri->resource];
+    uint32_t n=0;
+    for(;n<count && n<PGPU_RUN;++n) {
+        const PsxPresentationMaterial *next=&mat[tri[n].resource];
+        if(n && (next->semi!=m->semi || !pgpu_same_state(tri,m,&tri[n],next)))break;
+        float *v=s_pgpu_run+n*18;
+        pgpu_geometry_vertices(v,&tri[n],next);pgpu_depth_vertices(v,&tri[n],next);
+    }
+    return n;
+}
 /* One run: colour tested with a bias toward the camera, then its own depth
  * (depth_apply_ex, depth_restore_ex). Its vertices and program are set up. */
 static void pgpu_draw_run(int textured,GLsizei vertices,int mask,int check,int stencil) {
@@ -1112,53 +1173,46 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             i+=run-1;continue;
         }
         if(m->flags&PSX_PRESENTATION_TEXTURED) {
-            float vertices[128*3*TEXV];uint32_t batch=1;
-            pgpu_texture_vertices(vertices,&tri[i],m);pgpu_depth_vertices(vertices,&tri[i],m);
-            if(!needs_stencil && m->semi<0) {
-                // Preserve command order. When this entire private image has
-                // no destination-mask reads, opaque STP classes can share one
-                // draw; alpha still comes from the exact shader STP/mask bit.
-                while(batch<128 && i+batch<count) {
-                    const PsxPresentationMaterial *next=&mat[tri[i+batch].resource];
-                    if(!(next->flags&PSX_PRESENTATION_TEXTURED) || next->semi>=0 ||
-                        (tri[i+batch].flags&PSX_PRESENTATION_DEPTH_TEST) ||
-                        next->texture_version!=m->texture_version ||
-                        ((next->flags^m->flags)&PSX_PRESENTATION_MASK_SET) || memcmp(next->clip,m->clip,sizeof m->clip) ||
-                        (s_bcls_on && ((tri[i+batch].flags^tri[i].flags)&PSX_PRESENTATION_DEPTH)) ||
-                        !pgpu_same_place(next,m) || !pgpu_same_replacement(next,m))break;
-                    pgpu_texture_vertices(vertices+batch*3*TEXV,&tri[i+batch],next);
-                    pgpu_depth_vertices(vertices+batch*3*TEXV,&tri[i+batch],next);++batch;
-                }
-            }
+            // Preserve command order. When this entire private image has no
+            // destination-mask reads, neighbours can share one draw; alpha
+            // still comes from the exact shader STP/mask bit.
+            uint32_t batch=1;int key=m->semi;
+            if(needs_stencil) {
+                pgpu_texture_vertices(s_pgpu_run,&tri[i],m);pgpu_depth_vertices(s_pgpu_run,&tri[i],m);
+            } else batch=pgpu_textured_run(tri+i,count-i,mat,&key);
+            const GLsizei n=(GLsizei)(batch*3);
             p_glUseProgram(s_pgpu_tex_prog);pgpu_place(s_pgpu_place[1],place[1],m);
-            p_glUniform1i(s_pgpu_maskset,mask);p_glUniform1i(s_pgpu_semimode,m->semi<0?0:m->semi);
+            p_glUniform1i(s_pgpu_maskset,mask);p_glUniform1i(s_pgpu_semimode,key<0?0:key);
             pgpu_bind_textures(m);
             p_glBindVertexArray(s_pgpu_tex_vao);p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_pgpu_tex_vbo);
-            p_glBufferData(PSXGL_ARRAY_BUFFER,batch*3*TEXV*sizeof(float),vertices,PSXGL_STREAM_DRAW);
-            if(!needs_stencil && m->semi<0) {
-                glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);
-                p_glUniform1i(s_pgpu_semipass,0);glDrawArrays(GL_TRIANGLES,0,(GLsizei)(batch*3));
-                pgpu_marks(1,(GLsizei)(batch*3),m->semi,is3d);
-                i+=batch-1;continue;
+            p_glBufferData(PSXGL_ARRAY_BUFFER,batch*3*TEXV*sizeof(float),s_pgpu_run,PSXGL_STREAM_DRAW);
+            if(!needs_stencil && (key<0 || key==4)) {
+                glDisable(GL_STENCIL_TEST);p_glUniform1i(s_pgpu_semipass,0);
+                if(key<0) { glDisable(GL_BLEND);glDrawArrays(GL_TRIANGLES,0,n); }
+                else tex_mixed_calls(s_pgpu_semimode,n,1);
+            } else {
+                // Explicit STP classes keep the private stencil exact, including
+                // destination masking, without deferred native-stencil state.
+                glDisable(GL_BLEND);
+                if(needs_stencil)mask_stencil_ex(mask,check);else glDisable(GL_STENCIL_TEST);
+                p_glUniform1i(s_pgpu_semipass,1);glDrawArrays(GL_TRIANGLES,0,n);
+                if(key>=0)apply_psx_blend(key);
+                if(needs_stencil)mask_stencil_ex(1,check);
+                p_glUniform1i(s_pgpu_semipass,2);glDrawArrays(GL_TRIANGLES,0,n);
             }
-            // Explicit STP classes keep the private stencil exact, including
-            // destination masking, without deferred native-stencil state.
-            glDisable(GL_BLEND);mask_stencil_ex(mask,check);
-            p_glUniform1i(s_pgpu_semipass,1);glDrawArrays(GL_TRIANGLES,0,3);
-            if(m->semi<0)glDisable(GL_BLEND);else apply_psx_blend(m->semi);
-            mask_stencil_ex(1,check);p_glUniform1i(s_pgpu_semipass,2);
-            glDrawArrays(GL_TRIANGLES,0,3);
-            pgpu_marks(1,3,m->semi,is3d);
+            pgpu_marks(1,n,key,is3d);
+            i+=batch-1;
         } else {
-            float vertices[18];
-            pgpu_geometry_vertices(vertices,&tri[i],m);pgpu_depth_vertices(vertices,&tri[i],m);
+            const uint32_t batch=pgpu_flat_run(tri+i,count-i,mat);
+            const GLsizei n=(GLsizei)(batch*3);
             p_glUseProgram(s_pgpu_geo_prog);pgpu_place(s_pgpu_place[0],place[0],m);
             p_glBindVertexArray(s_pgpu_geo_vao);p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_pgpu_geo_vbo);
-            p_glBufferData(PSXGL_ARRAY_BUFFER,sizeof vertices,vertices,PSXGL_STREAM_DRAW);
+            p_glBufferData(PSXGL_ARRAY_BUFFER,batch*18*sizeof(float),s_pgpu_run,PSXGL_STREAM_DRAW);
             if(m->semi<0)glDisable(GL_BLEND);else apply_psx_blend(m->semi);
             mask_stencil_ex(mask,check);
-            glDrawArrays(GL_TRIANGLES,0,3);
-            pgpu_marks(0,3,m->semi,is3d);
+            glDrawArrays(GL_TRIANGLES,0,n);
+            pgpu_marks(0,n,m->semi,is3d);
+            i+=batch-1;
         }
     }
     if(s_pgpu_output_fence && p_glDeleteSync)p_glDeleteSync(s_pgpu_output_fence);
