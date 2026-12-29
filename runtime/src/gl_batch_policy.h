@@ -7,8 +7,9 @@
  * Contract, both tiers: classify one textured primitive from its blend mode
  * (semi: -1 opaque, 0..3 the PS1 modes), the destination mask-check state
  * (GP0(E6h) bit 1) and whether an opted-in immutable texture bank already
- * permits dual-source batching. Returns its batch key and whether it must be
- * drawn alone. Keys: -1 opaque passes; 0..3 the two-pass STP split with that
+ * permits dual-source batching. Returns its batch key, whether it must be
+ * drawn alone, and whether it may only join primitives it shares no area with
+ * (apart; the renderer compares them). Keys: -1 opaque passes; 0..3 the two-pass STP split with that
  * blend; 4 the single-pass dual-source draw, which blends modes 0/1/3 per
  * fragment and gives opaque texels (STP=0 or an opaque primitive) destination
  * factor zero. The renderer still splits batches on every other key (mask-set,
@@ -20,10 +21,15 @@
  * HLE: opaque primitives and modes 0/1/3 share one painter-ordered
  *      dual-source draw while mask checking is off. GL blends the primitives
  *      of one draw in order, so the result equals drawing them one by one.
- *      Mode 2 (subtractive) and mask-checked draws keep the LLE behaviour. */
+ *      Mode 2 (subtractive) needs a blend equation of its own, so its run is
+ *      two passes: the solid texels of all its primitives, then the blended
+ *      ones. That is painter order where no two of them share a pixel, so it
+ *      batches apart (a shadow laid tile by tile). Mask-checked draws keep the
+ *      LLE behaviour. */
 typedef struct {
     int key;
     int isolate;
+    int apart;
 } GlBatchClass;
 
 GlBatchClass gl_batch_policy_lle(int semi, int mask_check, int bank_batch);

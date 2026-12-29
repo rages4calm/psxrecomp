@@ -36,7 +36,9 @@
 #include "mod_texture_banks.c"
 #include "gl_batch_policy_lle.c"
 #include "gl_batch_policy_hle.c"
+#ifndef GL_FIXTURE_BATCH_TIER   /* an embedding fixture may switch the tier itself */
 #include "gl_batch_policy_select.c"
+#endif
 /* gpu_render.c (the facade) observes draws for HD texture packs: no pack here. */
 int gpu_hd_textures_active(void){return 0;}
 int gpu_hd_textures_dump_enabled(void){return 0;}

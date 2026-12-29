@@ -20,5 +20,6 @@ GlBatchClass gl_batch_policy_lle(int semi, int mask_check, int bank_batch) {
      * alone, let opaque prims keep batching. Cost is one draw per semi prim.
      * An opted-in immutable bank may batch the single-pass dual-source cases. */
     c.isolate = semi >= 0 && !bank_batch;
+    c.apart = 0;
     return c;
 }

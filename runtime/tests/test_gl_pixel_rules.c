@@ -9,10 +9,19 @@
  *
  * Texels: OpenGL lets a GPU round vertices to 1/16 pixel. Drawn as for such a
  * GPU, a sprite (turned round either way or not) has the same pixels.
+ *
+ * Subtractive polygons drawn together show what they show one by one.
  * Original source-owned scene; no retail payload. */
+#define GL_FIXTURE_BATCH_TIER
 #define main rt_fixture_main
 #include "test_gl_render_thread.c"
 #undef main
+static int tier_hle;
+GlBatchClass gl_batch_classify(int semi, int mask_check, int bank_batch) {
+    return tier_hle ? gl_batch_policy_hle(semi, mask_check, bank_batch)
+                    : gl_batch_policy_lle(semi, mask_check, bank_batch);
+}
+const char *gl_batch_policy_name(void) { return tier_hle ? "HLE" : "LLE"; }
 
 static uint16_t nat[1024 * 512], want[1024 * 512];
 static uint32_t seed = 1;
@@ -343,6 +352,91 @@ static void copies_past_the_edges(int scale) {
     check(wrong == 0, "copies go on at the other side");
 }
 
+/* Mode 2 polygons over a bright ground, from a page of solid, subtracted and
+ * empty texels: 0 a shadow laid tile by tile, 1 the same turned, its corners
+ * between pixels, 2 anywhere, over each other, 3 tiles that overlap by a
+ * pixel. Drawn by both tiers, into the frame and the native-wide margins. */
+static void subtract_quad(const float p[4][2], int u, int v, uint32_t c) {
+    static const int order[2][3] = { { 0, 1, 2 }, { 1, 3, 2 } };
+    for (int t = 0; t < 2; ++t) {
+        int x[3], y[3], fx[3], fy[3], tu[3], tv[3];
+        for (int i = 0; i < 3; ++i) {
+            const int k = order[t][i];
+            fx[i] = (int)(p[k][0] * 65536.0f); fy[i] = (int)(p[k][1] * 65536.0f);
+            x[i] = (int)floorf(p[k][0]); y[i] = (int)floorf(p[k][1]);
+            tu[i] = u + (k & 1) * 15; tv[i] = v + (k >> 1) * 15;
+        }
+        gr_set_precise_triangle(1, fx[0], fy[0], fx[1], fy[1], fx[2], fy[2]);
+        gr_draw_shaded_textured_triangle(x[0], y[0], tu[0], tv[0], c, x[1], y[1], tu[1], tv[1], c,
+                                         x[2], y[2], tu[2], tv[2], c, 0, 0, 0x0108, 0);
+    }
+}
+static int subtract_scene(int kind, uint32_t *wide, uint16_t *frame) {
+    static uint16_t page[64 * 64];
+    static float at[21][33][2];
+    int w, h;
+    seed = 5u + (unsigned)kind;
+    for (int i = 0; i < 64 * 64; ++i) {
+        const int cell = (i % 64 / 3 + i / 64 / 3) % 3;
+        page[i] = cell == 2 ? 0 : (uint16_t)((pick(12) | pick(12) << 5 | pick(12) << 10) | (cell ? 0x8000 : 0) | 1);
+    }
+    clear_all();
+    gr_wide_clear(0, 0, 512, 0);
+    gr_vram_transfer_in(512, 0, 64, 64, page);
+    gr_set_draw_area(0, 0, 319, 239);
+    gr_draw_flat_rect(-53, 0, 426, 240, 0x6b5a);
+    gr_set_semi_transparency(1, 2);
+    flush_flat_batch();
+    const int before = s_cw_batches;
+    if (kind == 2) for (int i = 0; i < 300; ++i) {
+        float p[4][2];
+        const float x = (float)(pick(400) - 60), y = (float)pick(220);
+        for (int k = 0; k < 4; ++k) {
+            p[k][0] = x + (k & 1) * 24 + pick(256) / 16.0f; p[k][1] = y + (k >> 1) * 24 + pick(256) / 16.0f;
+        }
+        subtract_quad(p, pick(48), pick(48), bright());
+    } else {
+        for (int j = 0; j < 13; ++j) for (int i = 0; i < 25; ++i) {
+            const float x = (float)(i * 16 - 40), y = (float)(j * 16 + 10);
+            at[j][i][0] = kind == 1 ? x * 0.93f + y * 0.21f : x;
+            at[j][i][1] = kind == 1 ? y * 0.89f - x * 0.13f + 20.0f : y;
+        }
+        for (int j = 0; j < 12; ++j) for (int i = 0; i < 24; ++i) {
+            float p[4][2];
+            for (int k = 0; k < 4; ++k) for (int e = 0; e < 2; ++e) p[k][e] = at[j + (k >> 1)][i + (k & 1)][e];
+            if (kind == 3) { p[1][0] += 1; p[3][0] += 1; p[2][1] += 1; p[3][1] += 1; }
+            subtract_quad(p, i * 7 % 48, j * 5 % 48, bright());
+        }
+    }
+    flush_tex_batch();
+    const int batches = s_cw_batches - before;
+    gr_set_semi_transparency(0, 0);
+    check(gr_wide_dump_full(wide, 426 * 512, &w, &h, 0) == 426 * 512, "native-wide surface read");
+    gl_renderer_sync_cpu();
+    gr_vram_transfer_out(0, 0, 1024, 512, frame);
+    return batches;
+}
+static void subtract_together(int scale) {
+    static uint32_t wide[2][426 * 512];
+    static uint16_t frame[2][1024 * 512];
+    static const char *const name[] = { "tiles", "turned tiles", "anywhere", "overlapping tiles" };
+    gr_wide_configure(426, 53);
+    gr_wide_set_target(0);
+    for (int kind = 0; kind < 4; ++kind) {
+        int batches[2];
+        long differ = 0;
+        for (tier_hle = 0; tier_hle < 2; ++tier_hle) batches[tier_hle] = subtract_scene(kind, wide[tier_hle], frame[tier_hle]);
+        tier_hle = 0;
+        for (int i = 0; i < 1024 * 512; ++i) differ += frame[0][i] != frame[1][i];
+        for (int i = 0; i < 426 * 512; ++i) differ += wide[0][i] != wide[1][i];
+        printf("at %dx: subtractive %s: %d batches, together %d, %ld pixels differ\n", scale, name[kind], batches[0], batches[1], differ);
+        check(differ == 0, "subtractive polygons drawn together look the same");
+        check(kind < 2 ? batches[1] * 50 < batches[0] : batches[1] <= batches[0], "subtractive polygons are drawn together");
+    }
+    gr_wide_disable_target();
+    gr_wide_configure(0, 0);
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
 #if defined(PSX_GL_ES)
@@ -382,11 +476,13 @@ int main(void) {
             printf("at %dx: sprites with vertices on 1/16 pixel: %ld of %ld pixels differ\n", scale, differ, lit);
             check(lit > 20000 && differ == 0, "a coarse vertex grid shows the same texels");
             if (scale > 1) thick_lines(scale);
+            subtract_together(scale);
             vertex_grid(bits, scale);
         }
         if (scale > 1) thick_lines(scale);
         palette_leave_out_scene(scale);
         copies_past_the_edges(scale);
+        subtract_together(scale);
     }
     if (bits >= 8) short_lines();
     long_lines();

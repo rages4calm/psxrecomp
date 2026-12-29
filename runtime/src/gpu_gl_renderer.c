@@ -4324,6 +4324,49 @@ static void bind_textured_resources(GLuint source, GLuint palette, GLuint hd, co
 static int   s_tb_twin[4] = {0, 0, 0, 0};
 static uint64_t s_batch_total = 0, s_batch_reason[8];
 
+/* Whether a triangle shares area with one in the open textured batch, which
+ * holds only triangles kept here (GlBatchClass.apart). A common edge or corner
+ * is no area, for the rasterizer either. After TB_APART_MAX triangles the
+ * answer is yes, which ends the batch: that bounds the search. */
+#define TB_APART_MAX 128
+typedef struct { float x[3], y[3], x0, y0, x1, y1; } ApartTri;
+static ApartTri s_tb_apart[TB_APART_MAX];
+static ApartTri tb_apart_tri(const int *xs, const int *ys) {
+    ApartTri t;
+    for (int i = 0; i < 3; i++) {
+        t.x[i] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
+        t.y[i] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
+    }
+    t.x0 = fminf(t.x[0], fminf(t.x[1], t.x[2])); t.x1 = fmaxf(t.x[0], fmaxf(t.x[1], t.x[2]));
+    t.y0 = fminf(t.y[0], fminf(t.y[1], t.y[2])); t.y1 = fmaxf(t.y[0], fmaxf(t.y[1], t.y[2]));
+    return t;
+}
+/* All of b lies on the outer side of one of a's edges. */
+static int tri_edge_parts(const ApartTri *a, const ApartTri *b) {
+    for (int i = 0; i < 3; i++) {
+        const int j = (i + 1) % 3, k = (i + 2) % 3;
+        const double ex = (double)a->x[j] - a->x[i], ey = (double)a->y[j] - a->y[i];
+        const double in = ex * ((double)a->y[k] - a->y[i]) - ey * ((double)a->x[k] - a->x[i]);
+        int out = 0;
+        for (int n = 0; n < 3; n++) {
+            const double d = ex * ((double)b->y[n] - a->y[i]) - ey * ((double)b->x[n] - a->x[i]);
+            out += in > 0 ? d <= 0 : d >= 0;
+        }
+        if (out == 3) return 1;
+    }
+    return 0;
+}
+static int tb_overlaps(const ApartTri *t) {
+    const int n = s_tb_n / 3;
+    if (n >= TB_APART_MAX) return 1;
+    for (int i = 0; i < n; i++) {
+        const ApartTri *o = &s_tb_apart[i];
+        if (t->x1 <= o->x0 || o->x1 <= t->x0 || t->y1 <= o->y0 || o->y1 <= t->y0) continue;
+        if (!tri_edge_parts(t, o) && !tri_edge_parts(o, t)) return 1;
+    }
+    return 0;
+}
+
 /* Texture-window batching ([video] texture_window_batching, OpenGL; off by
  * default). Off: a GP0(E2h) texture-window change ends the open textured batch
  * (batch reason 5), as before. On: prims with different windows share a batch,
@@ -4364,9 +4407,9 @@ void gl_renderer_batch_diag(uint64_t out[9]) {
  * only). Same draw count, order preserved, mask preserved.
  *
  * SEMI batch (semi >= 0): genuine two-pass — STP=0 texels opaque, STP=1 texels
- * blended per the PSX mode. Cross-prim order is kept by isolating semi prims to
- * one per batch (see gpu_textured_triangle), so this batch holds a single prim
- * whose two passes do not self-overlap. */
+ * blended per the PSX mode. Cross-prim order is kept because such a batch holds
+ * one prim, or (HLE, mode 2) prims that share no pixel: see
+ * gpu_textured_triangle. */
 /* ---- bloom source marking ([video] bloom; gl_postfx.inc) -------------------
  * With bloom on, every textured and untextured draw is followed by two
  * stencil-only passes of the same vertices that set stencil bit 1 (bit 0 is
@@ -4509,8 +4552,8 @@ static void tex_draw_passes_ex(int nverts, int semi, int tb_mask, int check,
     } else if (!check && semi == 4) {
         /* Modes 0/1/3 can select opaque-vs-semi behavior per fragment with
          * dual-source factors, so the whole painter-ordered batch is one draw.
-         * Mode 2 needs a different blend equation and stays on the conservative
-         * isolated path below. */
+         * Mode 2 needs a different blend equation and takes the two passes
+         * below. */
         tex_draw_mixed(nverts, tb_mask, check, 1);
         if (!tb_mask && track_stencil) s_stencil_valid = 0;
     } else {
@@ -5500,6 +5543,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         const int tdmode = pgxp_tri_depth_mode(semi);
         if (tdmode) depth_before_tri();
         int reason = -1;
+        ApartTri apart;
+        if (batch_class.apart) apart = tb_apart_tri(xs, ys);
         /* Marking a 2D primitive: its box, and whether it adds. */
         const int mark_2d = s_bcls_on && !pgxp_tri_is_3d(), mark_add = semi == 1 || semi == 3;
         float bx0 = 0.0f, by0 = 0.0f, bx1 = 0.0f, by1 = 0.0f;
@@ -5534,6 +5579,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
              * stays: particles overlap, and both feed the bloom.) */
             else if (mark_2d && !mark_add && bx0 <= s_tb_add_x1 && bx1 >= s_tb_add_x0 &&
                      by0 <= s_tb_add_y1 && by1 >= s_tb_add_y0) reason = 7;
+            else if (batch_class.apart && tb_overlaps(&apart)) reason = 0;
         }
         if (reason >= 0) {
             s_batch_reason[reason]++;
@@ -5550,6 +5596,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             s_tb_hd_tex = hd_tex; s_tb_hd_fade = hd_tex ? hd.fade : no_fade;
             s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
         }
+        if (batch_class.apart) s_tb_apart[s_tb_n / 3] = apart;
         if (mark_2d && mark_add) {
             const int first = s_tb_add_x0 > s_tb_add_x1;
             if (first || bx0 < s_tb_add_x0) s_tb_add_x0 = bx0;

@@ -80,7 +80,7 @@ static const int k_hud[2][4] = { { 204, 100, 40, 40 }, { 150, 110, 30, 20 } };
  * mode (-1 opaque) and the mark its strips must end with (-1: as before it).
  * The last two overlap: solid texels over an additive glow. */
 #define PLATE_PAGE 0x0108   /* 15-bit texels at (512, 0) */
-static const struct { int x, y, semi, check, want[3]; } k_plate[] = {
+static const struct { int x, y, semi, check, want[3], world; } k_plate[] = {
     {  20, 20, -1, 0, { 0, 0, 1 } },
     {  60, 20,  0, 0, { 0, 1, 1 } },
     { 100, 20,  1, 0, { 0, 1, 1 } },
@@ -97,6 +97,10 @@ static const struct { int x, y, semi, check, want[3]; } k_plate[] = {
     /* over the glow strip (blended texels at x 188..195) of the plate before */
     { 180, 110,  1, 0, { 0, -1, 0 } },
     { 188, 110,  0, 0, { 0, 0, 0 } },
+    /* subtractive ones side by side, the second a 3D polygon: a source */
+    {  20, 135,  2, 0, { 0, 0, 0 } },
+    {  60, 135,  2, 0, { 1, 1, 0 }, 1 },
+    { 100, 135,  2, 0, { 0, 0, 0 } },
 };
 enum { PLATE_N = (int)(sizeof k_plate / sizeof k_plate[0]) };
 static void plates(void) {
@@ -104,11 +108,18 @@ static void plates(void) {
     for (int i = 0; i < 24 * 16; i++) tex[i] = i % 24 < 8 ? 0x4210 : i % 24 < 16 ? 0xc210 : 0;
     glb_vram_transfer_in(512, 0, 24, 16, tex);
     glb_set_color_modulation(128, 128, 128, 0);
-    glb_draw_flat_rect(10, 100, 220, 40, 0x0842);
+    glb_draw_flat_rect(10, 100, 220, 60, 0x0842);
     for (int i = 0; i < PLATE_N; i++) {
         glb_set_semi_transparency(k_plate[i].semi >= 0, k_plate[i].semi < 0 ? 0 : k_plate[i].semi);
         glb_set_mask_bits(0, k_plate[i].check);
-        glb_draw_textured_rect(k_plate[i].x, k_plate[i].y, 24, 16, 0, 0, 0, 0, PLATE_PAGE);
+        const int x = k_plate[i].x, y = k_plate[i].y;
+        if (!k_plate[i].world) glb_draw_textured_rect(x, y, 24, 16, 0, 0, 0, 0, PLATE_PAGE);
+        else for (int t = 0; t < 2; t++) {
+            const int d = t * 24, e = t * 16;   /* the second one starts at the far corner */
+            glb_set_precise_triangle(1, (x + d) * 65536, (y + e) * 65536, (x + 24) * 65536, y * 65536, x * 65536, (y + 16) * 65536);
+            glb_set_depth_triangle(1, 2000.0f, 2000.0f, 2000.0f);
+            glb_draw_shaded_textured_triangle(x + d, y + e, d, e, 0x808080, x + 24, y, 24, 0, 0x808080, x, y + 16, 0, 16, 0x808080, 0, 0, PLATE_PAGE, 0);
+        }
     }
     glb_set_mask_bits(0, 0);
     glb_set_semi_transparency(0, 0);
