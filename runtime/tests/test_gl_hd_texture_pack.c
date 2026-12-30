@@ -559,6 +559,56 @@ static void fade_scene(const char* root) {
     gpu_hd_textures_shutdown();
 }
 
+/* A large animated sprite is a hundred small compositions for each of its
+ * pictures. While all of them fit the byte budget none is built twice. */
+static void animated_compositions_scene(void) {
+    enum { PICTURES = 1500 };
+    static uint64_t keys[PICTURES];
+    const uint16_t tp=12u|(2u<<7); const int bounds[4]={0,0,7,1};
+    GpuHdTextureDiag before,after;
+    state();gr_vram_transfer_in(768,0,8,2,part_words);
+    int ready=0;
+    for(int i=0;i<2000 && !ready;++i) {
+        GpuHdTextureImage image={0};
+        if(gpu_hd_textures_acquire_draw(tp,0,0,bounds,0,1,&image))
+            ready=image.alpha_mode==4 && image.width==32 && image.height==8 &&
+                image.rgba[8*4+2]>200 && image.rgba[8*4+3]==128;
+        gpu_hd_textures_release_image(&image);if(!ready) SDL_Delay(1);
+    }
+    check(ready,"parts of the animated picture are decoded");
+    int same=1,fresh=1;
+    for(int pass=0;pass<2;++pass) {
+        if(pass) gpu_hd_textures_get_diag(&before);
+        for(int i=0;i<PICTURES;++i) {
+            GpuHdTextureImage image={0};
+            gr_vram_write(775,0,(uint16_t)(0x0400+i));
+            const uint64_t key=gpu_hd_textures_acquire_draw(tp,0,0,bounds,0,1,&image)?image.cache_key:0;
+            if(!pass) { fresh&=key && (!i || key!=keys[i-1]); keys[i]=key; }
+            else same&=key==keys[i];
+            gpu_hd_textures_release_image(&image);
+        }
+    }
+    gpu_hd_textures_get_diag(&after);
+    check(fresh,"each picture of the animation has its own composition");
+    check(same && after.composition_builds==before.composition_builds,
+          "an animation that fits the budget is not composed again");
+    /* Past the limit the least recently used goes: one in use stays. */
+    int kept=1;
+    for(int i=0;i<5000;++i) for(int used=0;used<2;++used) {
+        GpuHdTextureImage image={0};
+        gr_vram_write(775,0,(uint16_t)(used?0x0400:0x2000+i));
+        const int got=gpu_hd_textures_acquire_draw(tp,0,0,bounds,0,1,&image);
+        if(used) kept&=got && image.cache_key==keys[0];
+        gpu_hd_textures_release_image(&image);
+    }
+    check(kept,"a picture in use outlives newer ones that are not");
+    GpuHdTextureImage image={0};
+    gr_vram_write(775,0,0x0401);
+    check(gpu_hd_textures_acquire_draw(tp,0,0,bounds,0,1,&image) && image.cache_key!=keys[1],
+          "the number of kept pictures is bounded");
+    gpu_hd_textures_release_image(&image);
+}
+
 static void cache_pressure_scene(const char* root) {
     uint16_t pressure_words[16]; for(int i=0;i<16;++i) pressure_words[i]=0x1234;
     HashedTextureKey key={0}; key.kind=HASHED_TEXTURE_UPLOAD;key.depth=HD_TEXTURE_DEPTH_16BPP;
@@ -736,7 +786,7 @@ int main(int argc,char** argv) {
     check(sample(17,24)[0]==0 && sample(17,24)[1]>200 && sample(17,24)[2]==0,
           "ST black alpha127 remains occupied semitransparent black");
     gr_set_semi_transparency(0,0);
-    composition_scene(argv[1]);state();wait_ready(0);wait_ready(1);
+    composition_scene(argv[1]);animated_compositions_scene();state();wait_ready(0);wait_ready(1);
     cache_pressure_scene(argv[1]);
 
     /* A queued draw must consume its source before a later source overwrite.

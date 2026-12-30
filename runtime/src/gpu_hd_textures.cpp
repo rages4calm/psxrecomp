@@ -15,17 +15,20 @@
 #include <deque>
 #include <set>
 #include <filesystem>
+#include <list>
 #include <memory>
 #include <new>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
 constexpr size_t kVramWords = 1024u * 512u;
 constexpr size_t kCompositionBudget = 64u * 1024u * 1024u;
-/* A tiled scene can use dozens of small compositions per frame. The byte
- * budget bounds memory; a sixteen-entry limit thrashed below that budget. */
-constexpr size_t kCompositionCount = 256;
+/* A tiled scene can use dozens of small compositions per frame, and a large
+ * animated sprite a hundred others for each of its pictures. The byte budget
+ * bounds memory; limits of 16 and of 256 entries thrashed below that budget. */
+constexpr size_t kCompositionCount = 4096;
 constexpr uint32_t kCompositionDimension = 8192;
 constexpr size_t kMaxParts = 64;
 /* Elective full preload of an installed pack: at most this much decoded RGBA
@@ -35,9 +38,10 @@ size_t preload_limit = PSX_HD_TEXTURES_PRELOAD_DEFAULT;
 constexpr unsigned kPreloadThreads = 4;
 struct Composition {
     std::vector<uint64_t> signature;
+    uint64_t hash = 0;           /* of the signature */
     std::vector<uint8_t> rgba;
     uint32_t width = 0, height = 0;
-    uint64_t cache_key = 0, last_use = 0;
+    uint64_t cache_key = 0;
     uint64_t ready_mask = 0;
 };
 struct Session {
@@ -51,9 +55,9 @@ struct Session {
     bool dump = false;
     bool dump_failed = false;
     bool copy_pending = false;
-    std::vector<std::shared_ptr<Composition>> compositions;
+    std::list<std::shared_ptr<Composition>> compositions;     /* least recently used first */
+    std::unordered_multimap<uint64_t, decltype(compositions)::iterator> composition_index;   /* by hash */
     size_t composition_bytes = 0;
-    uint64_t composition_clock = 0;
     std::string dump_error, extra_error;
     std::deque<std::string> diagnostics;
     /* Rectangles of uploads that had a replacement, last seen last, kept so a
@@ -274,13 +278,27 @@ std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
     }
     return signature;
 }
+uint64_t signature_hash(const std::vector<uint64_t>& signature) {
+    uint64_t h = signature.size();
+    for (const uint64_t word : signature) { h = (h ^ word) * UINT64_C(0x9E3779B97F4A7C15); h ^= h >> 32; }
+    return h;
+}
 std::shared_ptr<Composition> find_composition(const std::vector<uint64_t>& signature, uint64_t ready_mask) {
-    for (auto& cached : session->compositions)
-        if (cached->ready_mask == ready_mask && cached->signature == signature) {
+    auto& all = session->compositions;
+    const auto range = session->composition_index.equal_range(signature_hash(signature));
+    for (auto at = range.first; at != range.second; ++at)
+        if (const auto& cached = *at->second; cached->ready_mask == ready_mask && cached->signature == signature) {
             ++session->diag.composition_hits;
-            cached->last_use = ++session->composition_clock; return cached;
+            all.splice(all.end(), all, at->second); return cached;
         }
     return {};
+}
+void drop_oldest_composition() {
+    auto& all = session->compositions;
+    const auto range = session->composition_index.equal_range(all.front()->hash);
+    for (auto at = range.first; at != range.second; ++at)
+        if (at->second == all.begin()) { session->composition_index.erase(at); break; }
+    session->composition_bytes -= all.front()->rgba.size(); all.pop_front();
 }
 std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     const std::array<HashedTextureMatch,kMaxParts>& matches, const DecodedParts& decoded, size_t count,
@@ -307,14 +325,12 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     const size_t bytes = static_cast<size_t>(width) * height * 4u;
     if (bytes > kCompositionBudget) return {};
     while (!session->compositions.empty() && (session->compositions.size() >= kCompositionCount ||
-           session->composition_bytes + bytes > kCompositionBudget)) {
-        auto oldest = std::min_element(session->compositions.begin(), session->compositions.end(),
-            [](const auto& a, const auto& b) { return a->last_use < b->last_use; });
-        session->composition_bytes -= (*oldest)->rgba.size(); session->compositions.erase(oldest);
-    }
+           session->composition_bytes + bytes > kCompositionBudget))
+        drop_oldest_composition();
     auto result = std::make_shared<Composition>();
     ++session->diag.composition_builds;
     session->diag.composition_pixels += static_cast<uint64_t>(width) * height;
+    result->hash = signature_hash(signature);
     result->signature = std::move(signature); result->width = width; result->height = height;
     result->ready_mask = ready_mask;
     result->rgba.resize(bytes);
@@ -381,8 +397,8 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
         }
     }
     result->cache_key = (UINT64_C(1) << 63) | ++composition_serial;
-    result->last_use = ++session->composition_clock;
     session->compositions.push_back(result); session->composition_bytes += bytes;
+    session->composition_index.emplace(result->hash, std::prev(session->compositions.end()));
     return result;
 }
 bool dumps_suppressed = false;
@@ -603,7 +619,7 @@ extern "C" void gpu_hd_textures_reset_tracking(void) {
     if (originals) std::fill(originals->known.begin(), originals->known.end(), uint8_t(0));
     if (!session) return;
     gl_renderer_clear_hd_texture_cache();
-    session->compositions.clear(); session->composition_bytes = 0;
+    session->composition_index.clear(); session->compositions.clear(); session->composition_bytes = 0;
     session->copy_pending = false;
     hd_texture_pack_reset_tracking(session->beetle);
     hashed_texture_pack_reset_tracking(session->hashed);
