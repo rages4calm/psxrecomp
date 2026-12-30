@@ -115,7 +115,7 @@ was checked against the reference.
 The module accepts bounded replacement parts clipped to the draw query.
 It supports ordinary unchanged uploads and nonwrapping page subrectangles.
 OpenGL composes up to 64 matching parts over a native-pixel fallback, with at
-most 256 cached compositions, 64 MiB of composed RGBA, and 8192 pixels per side.
+most 4096 cached compositions, 64 MiB of composed RGBA, and 8192 pixels per side.
 `ReplacementScaleLinearFilter` enables color interpolation when scaling parts
 while keeping cutout, STP, and opaque classification discrete. The default is
 nearest scaling. Decode or composition limits retain native rendering.
@@ -197,7 +197,7 @@ image dimension to 8192 before decoding. Pixel leases survive eviction and
 pack destruction. Complete compositions retain their source pixels and can
 be reused after source PNGs leave the decoded cache. OpenGL also reuses
 GPU-resident full replacements without decoding them again; its image cache
-holds at most 256 entries within the existing 128 MiB budget. Decoding failure
+holds at most 4096 entries within `PSX_HD_GL_CACHE_MIB` (default 2048). Decoding failure
 leaves native rendering active.
 
 Dumps accumulate the union of word-aligned used rectangles per source and
