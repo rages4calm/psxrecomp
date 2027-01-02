@@ -68,8 +68,9 @@ typedef struct Draw {
     float z[3];
     uint32_t run, clear;            /* tested: its run and depth clear, counted */
     /* A polygon's corners as the game sent them: where two are the same, the
-     * polygons share that corner. */
-    uint8_t polygon;
+     * polygons share that corner. upright: a four-cornered one that is a plain
+     * rectangle in this picture (as_rect in gpu.c). */
+    uint8_t polygon, upright;
     int16_t px[3], py[3];
     /* Newer frame: how far each corner came, and whether that is a whole number
      * of native pixels. */
@@ -354,6 +355,26 @@ static void quad_push(int x, int y, int w, int h, const int uv[4], uint32_t colo
     const float x0 = (float)x, x1 = (float)(x + w), y0 = (float)y, y1 = (float)(y + h);
     const float u0 = uv ? (float)uv[0] : 0, v0 = uv ? (float)uv[1] : 0;
     const float u1 = uv ? (float)uv[2] : 0, v1 = uv ? (float)uv[3] : 0;
+    /* A four-cornered polygon that happens to be a rectangle (as_rect in gpu.c) is
+     * split as a slanted one is: it can be one in the next picture. */
+    if (R.opcode >= 0x20 && R.opcode < 0x40) {
+        const int16_t px[4] = { (int16_t)x, (int16_t)(x + w), (int16_t)x, (int16_t)(x + w) };
+        const int16_t py[4] = { (int16_t)y, (int16_t)y, (int16_t)(y + h), (int16_t)(y + h) };
+        static const uint8_t of[2][3] = { { 0, 1, 2 }, { 2, 1, 3 } };
+        base.shape = SHAPE_TRI;
+        base.polygon = base.upright = 1;
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                const int k = of[i][j];
+                base.px[j] = px[k]; base.py[j] = py[k];
+                base.x[j] = k & 1 ? x1 : x0; base.y[j] = k & 2 ? y1 : y0;
+                base.u[j] = k & 1 ? u1 : u0; base.v[j] = k & 2 ? v1 : v0;
+                base.color[j] = color;
+            }
+            draw_push(&base, m);
+        }
+        return;
+    }
     /* The native renderer's corner order (gpu_flat_rect, gpu_textured_rect). */
     const float xs[2][3] = { { x0, x1, x0 }, { x1, x0, x1 } }, ys[2][3] = { { y0, y0, y1 }, { y0, y1, y1 } };
     const float us[2][3] = { { u0, u1, u0 }, { u1, u0, u1 } }, vs[2][3] = { { v0, v0, v1 }, { v0, v1, v1 } };
@@ -1124,9 +1145,40 @@ static int move_corners(const Frame *a, Frame *b) {
     return 1;
 }
 
+/* An upright polygon was recorded from its top left corner on. The game may have
+ * sent a mirrored one, and then another corner is the first one of the slanted
+ * polygon it is in the other picture: take the order in which the corners come
+ * the shortest way. u: the upright one's two triangles, p: the other's. */
+static void turn_upright(const Frame *fu, Draw *u, const Frame *fp, const Draw *p) {
+    static const uint8_t of[2][3] = { { 0, 1, 2 }, { 2, 1, 3 } };
+    const Draw was[2] = { u[0], u[1] };
+    int best = 0;
+    float least = 0;
+    for (int turn = 0; turn < 4; ++turn) {          /* 1: left and right, 2: top and bottom */
+        float way = 0;
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 3; ++j) {
+                const int k = of[i][j] ^ turn, t = k == 3, c = t ? 2 : k;
+                way += fabsf(place_x(fu, &was[t], c) - place_x(fp, &p[i], j)) +
+                       fabsf(place_y(fu, &was[t], c) - place_y(fp, &p[i], j));
+            }
+        if (!turn || way < least) { best = turn; least = way; }
+    }
+    if (!best) return;
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 3; ++j) {
+            const int k = of[i][j] ^ best, t = k == 3, c = t ? 2 : k;
+            const Draw *from = &was[t];
+            u[i].x[j] = from->x[c]; u[i].y[j] = from->y[c]; u[i].px[j] = from->px[c]; u[i].py[j] = from->py[c];
+            u[i].u[j] = from->u[c]; u[i].v[j] = from->v[c]; u[i].q[j] = from->q[c]; u[i].z[j] = from->z[c];
+            u[i].color[j] = from->color[c];
+            u[i].mx[j] = from->mx[c]; u[i].my[j] = from->my[c]; u[i].whole_move[j] = from->whole_move[c];
+        }
+}
+
 /* Find each named command of b in a. The older frame's names are in a hash
  * table and the uses of one name in a chain: the k-th matches the k-th. */
-static int pair_frames(const Frame *a, Frame *b) {
+static int pair_frames(Frame *a, Frame *b) {
     if (b->paired == a->serial + 1u) return 1;
     uint32_t room = 1024;
     while (room < a->command_count * 2u) room *= 2u;
@@ -1171,6 +1223,12 @@ static int pair_frames(const Frame *a, Frame *b) {
         if (!found) { ++b->alone; c->lone = 1; continue; }
         const Command *o = &a->commands[found - 1u];
         if (o->draws != c->draws) { ++b->alone; c->lone = 1; continue; }
+        if (c->draws == 2) {
+            Draw *n = &b->draws[c->first], *p = &a->draws[o->first];
+            /* Two upright ones too: the older may have been turned to the one before it. */
+            if (n->upright && p->polygon) turn_upright(b, n, a, p);
+            else if (p->upright && n->polygon) turn_upright(a, p, b, n);
+        }
         int usable = 1, near_enough = 1;
         for (uint32_t k = 0; k < c->draws && usable; ++k) {
             const Draw *n = &b->draws[c->first + k], *p = &a->draws[o->first + k];
@@ -1352,7 +1410,7 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
     return 1;
 }
 
-static uint64_t render_between(const Frame *a, Frame *b, const Frame *at, double t, int wide) {
+static uint64_t render_between(Frame *a, Frame *b, const Frame *at, double t, int wide) {
     if (wide && (b->wide <= 0 || b->wide_width <= 2 * b->wide_offset)) return 0;
     if (!pair_frames(a, b)) return 0;
     const uint32_t room = b->draw_count * 4u + 2u;     /* two passes, lines are two each */

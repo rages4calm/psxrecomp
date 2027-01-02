@@ -853,6 +853,78 @@ static void replacements(void) {
     gl_renderer_set_hd_texture_mode(0);
     s_hd = 0; test_hd_image = NULL;
 }
+/* A four-cornered polygon is a rectangle in one picture and slanted in the next,
+ * also one sent mirrored: half way it is whole. The first pictures have none to come from. */
+static void turning_tiles(int wide, int scale) {
+    static const uint8_t slanted[] = { 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1 };
+    enum { SIZE = 32, SLANT = 6, STEPS = sizeof slanted };
+    s_wide_on = wide; s_res = scale; s_buf = 0;
+    gl_renderer_step_internal_scale_now(scale);
+    g_bg_full = 0;
+    gr_wide_set_view(0, 0, 0, 0);
+    if (wide) gr_wide_configure(WIDE, OFF); else { gr_wide_disable_target(); gr_wide_configure(0, 0); }
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
+    psx_mod_draw_interpolation_config(0, 0, 0);
+    psx_draw_list_vblank(0);
+    gr_set_semi_transparency(0, 0); gr_set_dither(0); gr_set_color_modulation(128, 128, 128, 0);
+    for (int f = 0; f < STEPS; ++f) {
+        const int bx = BX(s_buf ^ 1), by = BY(s_buf ^ 1);
+        list(1);
+        s_packet = 0;
+        gr_set_draw_area(bx, by, bx + W - 1, by + H - 1);
+        gr_set_draw_offset(bx, by);
+        if (wide) gr_wide_set_target(bx);
+        cmd(0x02, 0);
+        gr_fill_rect(bx, by, W, H, 0);
+        if (wide) gr_wide_clear(bx, by, H, 0);
+        for (int k = 0; k < 8; ++k) {       /* k & 3: mirrored, k & 4: textured */
+            int x[4], y[4], u[4], v[4];
+            for (int i = 0; i < 4; ++i) {   /* as the game sends them */
+                const int at = i ^ (k & 3);
+                u[i] = at & 1 ? SIZE : 0; v[i] = at & 2 ? SIZE : 0;
+                x[i] = bx + 20 + (k & 3) * 60 + u[i] + f; y[i] = by + 40 + (k >> 2) * 80 + v[i] + (slanted[f] && (at & 1) ? SLANT : 0);
+            }
+            const int left = bx + 20 + (k & 3) * 60 + f, top = by + 40 + (k >> 2) * 80;
+            cmd(k & 4 ? 0x2C : 0x28, 1);
+            if (!slanted[f]) {              /* gpu.c: as_rect */
+                if (k & 4) gr_draw_textured_rect(left, top, SIZE, SIZE, 0, 0, 704, 256, 0x000B);
+                else gr_draw_flat_rect(left, top, SIZE, SIZE, 0x7FFF);
+                continue;
+            }
+            for (int t = 0; t < 2; ++t) {
+                const int a = t * 2, c = t + 2;
+                if (k & 4) gr_draw_textured_triangle(x[a], y[a], u[a], v[a], x[1], y[1], u[1], v[1], x[c], y[c], u[c], v[c], 704, 256, 0x000B);
+                else gr_draw_flat_triangle(x[a], y[a], x[1], y[1], x[c], y[c], 0x7FFF);
+            }
+        }
+        list(0);
+        vblank(); vblank(); flip(); vblank();
+        if (f < 3) continue;
+        char name[64];
+        snprintf(name, sizeof name, "turning tiles, wide %d, step %d", wide, f);
+        GLuint fbo = s_hr_fbo;
+        for (int i = 0; wide && i < WIDE_MAX_SURF; ++i) if (s_wide_fbo[i] && s_wide_base[i] == BX(s_buf)) fbo = s_wide_fbo[i];
+        check(psx_draw_list_write_png("motion.png", 1.0), "turning tiles at t = 1");
+        compare(name, fbo, wide ? 0 : BX(s_buf), wide ? 0 : BX(s_buf), wide ? WIDE : W);
+        check(psx_draw_list_write_png("motion.png", 0.5), "turning tiles at t = 0.5");
+        const int w = wide ? WIDE : W;
+        uint8_t *p = grab(s_pgpu_fbo, wide ? 0 : BX(s_buf), w);
+        for (int k = 0; k < 4; ++k) {
+            int covered = 0;
+            for (int yy = 30 * scale; yy < 90 * scale; ++yy)
+                for (int xx = (10 + k * 60 + (wide ? OFF : 0)) * scale; xx < (70 + k * 60 + (wide ? OFF : 0)) * scale; ++xx)
+                    covered += p[(yy * w * scale + xx) * 4] > 200;
+            const int whole = SIZE * SIZE * scale * scale;
+            if (abs(covered - whole) > SIZE * scale) printf("  step %d, mirrored %d: %d of %d pixels\n", f, k, covered, whole);
+            check(abs(covered - whole) <= SIZE * scale, "a tile that turns is whole half way");
+        }
+        free(p);
+        char stats[2048];
+        check(psx_draw_list_stats_json(stats, sizeof stats) && strstr(stats, "\"jumped\":0"), "no tile counts as jumped");
+    }
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF);
+    psx_draw_list_vblank(0);
+}
 #ifndef MOTION_FIXTURE_ONLY             /* test_gl_post_picture.c draws with it */
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);       /* in order with the failures */
@@ -892,6 +964,7 @@ int main(void) {
     s_down = 0;
     gl_renderer_set_dithering(1);
     no_room();
+    for (int wide = 0; wide < 2; ++wide) { turning_tiles(wide, 1); turning_tiles(wide, 4); }
     trails();
     three_screens();
     static uint16_t sprite[64 * 24], colours[256];
